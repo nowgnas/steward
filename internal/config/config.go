@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -75,6 +76,11 @@ type Config struct {
 	CooldownMinutes int `json:"cooldownMinutes,omitempty"`
 	// Models는 `route --live`에서 CLI별 기본 모델을 덮어쓴다(키: claude·codex·agy).
 	Models map[string]string `json:"models,omitempty"`
+	// LimitPatterns는 `worker run`이 한도 오류로 볼 출력 정규식(Go RE2)이다. CLI별로 기본값을 통째로 바꾼다.
+	LimitPatterns map[string][]string `json:"limitPatterns,omitempty"`
+	// CLICommands는 `worker run`이 그 CLI로 인정하는 실행 파일 이름이다(기본은 CLI 이름 그대로).
+	// 예: {"agy": "agy-run"}
+	CLICommands map[string]string `json:"cliCommands,omitempty"`
 }
 
 // ResolveConfigPath는 STEWARD_CONFIG → $XDG_CONFIG_HOME/steward/config.json →
@@ -165,6 +171,31 @@ func (c *Config) normalize(configPath string) error {
 	// route --live에서만 쓰지만, 오타가 CLI 선택 단계에서야 드러나지 않도록 모든 명령에서 확인한다.
 	if err := ValidateModels(c.Models); err != nil {
 		return err
+	}
+	for cli, pats := range c.LimitPatterns {
+		if !IsKnownCLI(cli) {
+			return fmt.Errorf("limitPatterns: 모르는 CLI %q (가능한 값: %s)", cli, strings.Join(KnownCLIs(), ", "))
+		}
+		if len(pats) == 0 {
+			return fmt.Errorf("limitPatterns.%s가 비어 있습니다(기본값을 쓰려면 키를 빼세요)", cli)
+		}
+		for _, p := range pats {
+			if strings.TrimSpace(p) == "" {
+				return fmt.Errorf("limitPatterns.%s에 빈 정규식이 있습니다", cli)
+			}
+			if _, err := regexp.Compile(p); err != nil {
+				return fmt.Errorf("limitPatterns.%s의 정규식이 잘못되었습니다(%q): %w", cli, p, err)
+			}
+		}
+	}
+	for cli, name := range c.CLICommands {
+		if !IsKnownCLI(cli) {
+			return fmt.Errorf("cliCommands: 모르는 CLI %q (가능한 값: %s)", cli, strings.Join(KnownCLIs(), ", "))
+		}
+		// 경로가 아니라 실행 파일 이름만 받는다. worker run은 명령의 파일 이름(basename)과 비교한다.
+		if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
+			return fmt.Errorf("cliCommands.%s는 경로가 아닌 실행 파일 이름이어야 합니다: %q", cli, name)
+		}
 	}
 
 	switch {

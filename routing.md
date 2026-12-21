@@ -39,6 +39,7 @@ steward route report --cli claude --status ok
 ## 쿨다운과 `--live`
 
 한도 기록은 상태 폴더의 `limits.json`에 남습니다. 이 파일은 `steward` 명령만 씁니다(잠금 + 원자적 쓰기).
+헤드리스 워커를 `steward worker run`으로 실행하면 한도 오류를 자동으로 기록하고, 성공하면 쿨다운을 풉니다(README의 worker run 절). 대화형 실행이나 자동 감지가 틀린 경우는 `route report`로 직접 기록하거나 고칩니다.
 
 - `route report --status limited`: 그 CLI를 `--reset` 시각까지 쿨다운합니다. `--reset`이 없거나 해석할 수 없거나 이미 지났으면 기본 쿨다운(설정 `cooldownMinutes`, 기본 30분)을 적용합니다. 이미 쿨다운 중이면 더 늦은 시각을 남깁니다.
 - `route report --status ok`: 그 CLI의 쿨다운을 풉니다.

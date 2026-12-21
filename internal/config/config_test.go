@@ -349,3 +349,33 @@ func TestKnownCLIs(t *testing.T) {
 		t.Fatal("CLI 식별자는 claude·codex·agy 세 개")
 	}
 }
+
+func TestLoadWorkerRunSettings(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	writeConfig(t, `{"limitPatterns": {"claude": ["(?i)usage cap"]}, "cliCommands": {"agy": "agy-run"}}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LimitPatterns["claude"][0] != "(?i)usage cap" || cfg.CLICommands["agy"] != "agy-run" {
+		t.Fatalf("설정 = %+v", cfg)
+	}
+
+	bad := []string{
+		`{"limitPatterns": {"gemini": ["x"]}}`,
+		`{"limitPatterns": {"claude": []}}`,
+		`{"limitPatterns": {"claude": [""]}}`,
+		`{"limitPatterns": {"claude": ["(unclosed"]}}`,
+		`{"cliCommands": {"gemini": "g"}}`,
+		`{"cliCommands": {"agy": "/usr/bin/agy"}}`,
+		`{"cliCommands": {"agy": ""}}`,
+		`{"cliCommands": {"agy": ".."}}`,
+	}
+	for _, body := range bad {
+		writeConfig(t, body)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s는 설정 오류여야 함", body)
+		}
+	}
+}

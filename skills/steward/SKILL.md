@@ -11,7 +11,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 ## 할 수 있는 것
 
 - 읽기·조회: `Read`, `Grep`, `Glob`, `git status|log|diff|show`, `gh issue|pr view|list` 등
-- 관리 명령: `steward route`, `steward route report`, `steward wt create|list|clean`, `herdr`, `forge status|list|card|verify|task|confirm-plan`
+- 관리 명령: `steward route`, `steward route report`, `steward worker run`(경로 없이 CLI 이름만), `steward wt create|list|clean`, `herdr`, `forge status|list|card|verify|task|confirm-plan`
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 
 ## 흐름
@@ -20,8 +20,9 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 2. **의도 확인 (복잡한 요청만)** — 범위·완료 기준이 모호하거나 여러 해석이 가능할 때만 질문한다. 단순한 요청은 바로 다음 단계로 간다.
 3. **스펙 정리·승인** — 목표, 범위·비범위, 완료 기준, 검증 방법을 짧게 적고 승인을 받는다. 승인 전에는 워커를 띄우지 않는다.
 4. **CLI 선택** — `steward route --task <fix|impl|review|read> --live`로 쿨다운 중인 CLI를 건너뛴 추천 CLI·모델과 폴백을 받는다. 종료 코드 3이면 모든 후보가 쿨다운이니 알려 준 해제 시각까지 기다리거나 sangwon에게 묻는다. 배정 기준은 `routing.md`.
-   - 워커가 한도 오류(사용량 한도·429 등)로 멈추면 `steward route report --cli <cli> --status limited [--reset <RFC3339>]`로 기록하고, 한도가 풀린 것을 확인하면 `--status ok`로 해제한다.
-5. **worktree 생성·워커 위임** — `steward wt create <slug>`로 작업별 worktree를 만들고, 그 경로에서 워커 세션을 띄워 스펙을 넘긴다.
+   - 헤드리스 워커는 `steward worker run`으로 실행하면 한도 오류를 자동으로 기록한다(5단계).
+   - 대화형 워커가 한도 오류(사용량 한도·429 등)로 멈추면 `steward route report --cli <cli> --status limited [--reset <RFC3339>]`로 기록하고, 한도가 풀린 것을 확인하면 `--status ok`로 해제한다.
+5. **worktree 생성·워커 위임** — `steward wt create <slug>`로 작업별 worktree를 만들고, 그 경로에서 워커 세션을 띄워 스펙을 넘긴다. 헤드리스로 맡길 때는 `steward worker run --cli <cli> --dir <worktree 경로> -- <cli> <인자...>`로 실행한다(워커 CLI를 직접 실행하지 않는다). 종료 코드는 워커의 값 그대로다.
 6. **검증·리뷰 취합** — 워커의 테스트 결과와 diff를 확인하고, 리뷰는 `steward route --task review --impl <구현 CLI> --live`로 구현과 다른 계열에 맡긴다.
 7. **보고** — 아래 보고 규칙대로 짧게 알린다. 머지된 worktree는 `steward wt clean`(dry-run)으로 확인한 뒤 `--apply`로 정리한다.
 
