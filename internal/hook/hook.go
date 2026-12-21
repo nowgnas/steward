@@ -15,7 +15,8 @@ import (
 )
 
 // DenyOutput은 차단할 때 stdout에 쓰는 JSON이다.
-const DenyOutput = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 워커에 맡겨 주세요"}}`
+// 사유에 다음 행동(위임 방법)을 넣어 관리 세션이 스스로 우회로를 찾지 않게 한다.
+const DenyOutput = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 코드·문서 수정은 steward wt create <slug>로 worktree를 만든 뒤 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다."}}`
 
 // maxInput은 stdin에서 읽을 최대 크기다. 넘으면 판단 불가로 차단한다.
 const maxInput = 8 << 20
@@ -23,7 +24,10 @@ const maxInput = 8 << 20
 var readOnlyTools = map[string]bool{
 	"Read": true, "Grep": true, "Glob": true, "LS": true, "WebFetch": true, "WebSearch": true,
 	"TodoWrite": true, "TodoRead": true, "Task": true, "Agent": true, "AskUserQuestion": true,
-	"Skill": true,
+	"Skill": true, "NotebookRead": true, "ExitPlanMode": true, "EnterPlanMode": true,
+	// 이미 허용 판정을 받고 실행 중인 백그라운드 셸의 출력 조회·중지.
+	"BashOutput": true, "TaskOutput": true, "KillShell": true, "KillBash": true,
+	"ListMcpResourcesTool": true, "ReadMcpResourceTool": true,
 }
 
 // 쓰기 도구와 대상 경로가 들어 있는 tool_input 키.
@@ -88,7 +92,12 @@ func Evaluate(in Input, cfg config.Config) bool {
 		if !ok {
 			return false
 		}
-		return evaluateBash(cmd, splitPrefixes(cfg.AllowedBashPrefixes))
+		policy := bashPolicy{
+			prefixes:   splitPrefixes(cfg.AllowedBashPrefixes),
+			cwd:        in.Cwd,
+			writeRoots: writeRoots(cfg),
+		}
+		return policy.allow(cmd)
 	}
 	return false
 }
@@ -128,10 +137,32 @@ func splitPrefixes(prefixes []string) [][]string {
 	return out
 }
 
-// allowWrite는 쓰기 대상이 허용 루트(StateDir + AllowedWritePaths) 아래일 때만 허용한다.
+// writeRoots는 관리 세션이 쓸 수 있는 루트(상태 폴더의 notes/ + AllowedWritePaths)를
+// 심볼릭 링크를 푼 절대 경로로 돌려준다. 상태 폴더의 나머지(worktrees.json 등 steward가
+// 관리하는 기록)는 steward 명령으로만 바뀌어야 하므로 포함하지 않는다.
+func writeRoots(cfg config.Config) []string {
+	var roots []string
+	for _, r := range append([]string{config.NotesDir(cfg.StateDir)}, cfg.AllowedWritePaths...) {
+		if r == "" || !filepath.IsAbs(r) {
+			continue
+		}
+		root, err := canonicalPath(r)
+		if err != nil {
+			continue
+		}
+		roots = append(roots, root)
+	}
+	return roots
+}
+
+// allowWrite는 쓰기 대상이 허용 루트 아래일 때만 허용한다.
 func allowWrite(in Input, key string, cfg config.Config) bool {
 	p, ok := stringField(in.ToolInput, key)
 	if !ok || p == "" {
+		return false
+	}
+	// filepath.Clean은 `링크/..`를 글자로 지워 OS 해석과 달라질 수 있으므로 ..는 받지 않는다.
+	if hasComponent(p, "..") {
 		return false
 	}
 	if !filepath.IsAbs(p) {
@@ -144,16 +175,38 @@ func allowWrite(in Input, key string, cfg config.Config) bool {
 	if err != nil {
 		return false
 	}
-	roots := append([]string{cfg.StateDir}, cfg.AllowedWritePaths...)
-	for _, r := range roots {
-		if r == "" || !filepath.IsAbs(r) {
-			continue
-		}
-		root, err := canonicalPath(r)
-		if err != nil {
-			continue
-		}
+	// 허용 루트 안에 git 저장소(.git/config의 core.fsmonitor 등)를 만들어 두고
+	// `git -C <그곳> status`로 명령을 실행시키는 우회를 막는다.
+	if hasComponent(target, ".git") {
+		return false
+	}
+	for _, root := range writeRoots(cfg) {
 		if isStrictlyUnder(root, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasComponent는 경로 구성 요소 중 name과 같은 것이 있는지 본다.
+func hasComponent(p, name string) bool {
+	for _, c := range strings.Split(filepath.ToSlash(p), "/") {
+		if c == name {
+			return true
+		}
+	}
+	return false
+}
+
+// underAny는 경로 p(심볼릭 링크 해제 전)가 roots 중 하나와 같거나 그 아래인지 본다.
+// 판단할 수 없으면 true(위험)로 본다.
+func underAny(p string, roots []string) bool {
+	target, err := canonicalPath(p)
+	if err != nil {
+		return true
+	}
+	for _, root := range roots {
+		if target == root || isStrictlyUnder(root, target) {
 			return true
 		}
 	}

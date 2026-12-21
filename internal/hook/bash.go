@@ -2,6 +2,8 @@ package hook
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -22,6 +24,7 @@ var indirectCommands = map[string]bool{
 var readOnlyCommands = map[string]bool{
 	"ls": true, "cat": true, "head": true, "tail": true, "wc": true, "pwd": true,
 	"which": true, "echo": true, "printf": true, "grep": true, "stat": true,
+	// env(환경 변수 출력)는 토큰이 대화에 그대로 노출될 수 있어 허용하지 않는다.
 	"uname": true, "ps": true, "true": true, "false": true,
 }
 
@@ -31,8 +34,20 @@ var allowedRedirects = map[string]bool{
 	"2>&1": true, "1>&2": true, ">&1": true, ">&2": true,
 }
 
-// evaluateBash는 command의 모든 조각이 허용될 때만 true다.
+// bashPolicy는 Bash 판정에 쓰는 입력이다.
+type bashPolicy struct {
+	prefixes   [][]string
+	cwd        string   // hook 입력의 cwd. 상대 경로 해석에 쓴다
+	writeRoots []string // 관리 세션이 쓸 수 있는 루트(심볼릭 링크 해제됨)
+}
+
+// evaluateBash는 쓰기 루트 없이 판정한다(테스트·단순 판정용).
 func evaluateBash(command string, prefixes [][]string) bool {
+	return bashPolicy{prefixes: prefixes}.allow(command)
+}
+
+// allow는 command의 모든 조각이 허용될 때만 true다.
+func (p bashPolicy) allow(command string) bool {
 	if strings.TrimSpace(command) == "" {
 		return false
 	}
@@ -49,7 +64,7 @@ func evaluateBash(command string, prefixes [][]string) bool {
 		return false
 	}
 	for _, words := range segments {
-		if !allowSegment(words, prefixes) {
+		if !p.allowSegment(words) {
 			return false
 		}
 	}
@@ -305,7 +320,7 @@ func isExpansionStart(c byte) bool {
 }
 
 // allowSegment는 리다이렉션을 뺀 한 조각(명령과 인자)을 판정한다.
-func allowSegment(words []string, prefixes [][]string) bool {
+func (p bashPolicy) allowSegment(words []string) bool {
 	if len(words) == 0 {
 		return false
 	}
@@ -313,15 +328,89 @@ func allowSegment(words []string, prefixes [][]string) bool {
 	if indirectCommands[cmd] {
 		return false
 	}
+	// 관리 세션이 쓸 수 있는 폴더에 만든 저장소·설정을 git·forge가 읽어 명령을
+	// 실행하게 하는 우회(core.fsmonitor, diff.external, commands.yaml 등)를 막는다.
+	if !p.safeLocations(cmd, args) {
+		return false
+	}
 	if builtinAllowed(cmd, args) {
 		return true
 	}
-	for _, p := range prefixes {
+	for _, p := range p.prefixes {
 		if hasWordPrefix(words, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// safeLocations는 git이 동작할 저장소(cwd와 -C 대상)와 forge의 경로 인자가
+// 쓰기 루트 밖인지 본다. 경로를 해석할 수 없으면 차단한다.
+func (p bashPolicy) safeLocations(cmd string, args []string) bool {
+	if len(p.writeRoots) == 0 {
+		return true
+	}
+	switch cmd {
+	case "git":
+		dir := p.cwd
+		if dir != "" && (!filepath.IsAbs(dir) || underAny(dir, p.writeRoots)) {
+			return false
+		}
+		for i := 0; i < len(args); i++ {
+			if args[i] != "-C" || i+1 >= len(args) {
+				continue
+			}
+			next := expandHome(args[i+1])
+			if !filepath.IsAbs(next) {
+				if !filepath.IsAbs(dir) {
+					return false
+				}
+				next = filepath.Join(dir, next)
+			}
+			if underAny(next, p.writeRoots) {
+				return false
+			}
+			dir = next
+			i++
+		}
+		return true
+	case "forge":
+		if p.cwd != "" && (!filepath.IsAbs(p.cwd) || underAny(p.cwd, p.writeRoots)) {
+			return false
+		}
+		for _, a := range args {
+			_, v, hasValue := strings.Cut(a, "=")
+			if !hasValue {
+				v = a
+			}
+			v = expandHome(v)
+			if !strings.ContainsRune(v, '/') {
+				continue
+			}
+			if !filepath.IsAbs(v) {
+				if !filepath.IsAbs(p.cwd) {
+					return false
+				}
+				v = filepath.Join(p.cwd, v)
+			}
+			if underAny(v, p.writeRoots) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// expandHome은 셸이 하는 것처럼 단어 맨 앞의 ~/를 홈 디렉토리로 바꾼다.
+func expandHome(s string) string {
+	if s != "~" && !strings.HasPrefix(s, "~/") {
+		return s
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return s // 상대 경로로 남아 호출부에서 차단된다
+	}
+	return filepath.Join(home, strings.TrimPrefix(s, "~"))
 }
 
 func hasWordPrefix(words, prefix []string) bool {
@@ -347,16 +436,18 @@ func builtinAllowed(cmd string, args []string) bool {
 	case "rg":
 		return !anyArg(args, func(a string) bool { return longAbbrevOf(a, "--pre", "--p") })
 	case "fd":
-		return !anyArg(args, func(a string) bool { return strings.HasPrefix(a, "--e") || shortHas(a, "xX") })
+		// --exec, --exec-batch와 그 약어가 될 수 있는 --e, --ex, --exe…를 막고
+		// --extension, --exclude처럼 완전한 다른 옵션은 허용한다.
+		return !anyArg(args, func(a string) bool {
+			name, _, _ := strings.Cut(a, "=")
+			return strings.HasPrefix(name, "--exe") || name == "--e" || name == "--ex" || shortHas(a, "xX")
+		})
 	case "tree":
 		return !anyArg(args, func(a string) bool { return isLong(a, "--output") || shortHas(a, "oR") })
 	case "file":
 		return !anyArg(args, func(a string) bool { return strings.HasPrefix(a, "--c") || shortHas(a, "C") })
 	case "date":
 		return !anyArg(args, func(a string) bool { return strings.HasPrefix(a, "--s") || shortHas(a, "s") })
-	case "env":
-		// env 뒤의 인자는 다른 명령 실행(env rm …, env -S …)이 될 수 있어 출력 전용만 허용한다.
-		return !anyArg(args, func(a string) bool { return a != "-0" && a != "--null" })
 	case "git":
 		return allowGit(args)
 	case "gh":
@@ -468,25 +559,10 @@ func allowGit(args []string) bool {
 	return false
 }
 
-var gitRemoteReadFlags = map[string]map[string]bool{
-	"show":    {"-n": true},
-	"get-url": {"--push": true, "--all": true},
-}
-
-// allowGitRemote는 목록·조회만 허용한다. `-v add x y`처럼 -v 뒤에 하위 명령이 붙으면
-// 리모트를 바꾸므로 -v/--verbose는 단독일 때만 허용한다.
+// allowGitRemote는 리모트 이름 목록(`git remote`)만 허용한다. -v, show, get-url은
+// 토큰이 들어 있는 URL을 그대로 출력할 수 있어 허용하지 않는다.
 func allowGitRemote(args []string) bool {
-	if len(args) == 0 {
-		return true
-	}
-	if len(args) == 1 && (args[0] == "-v" || args[0] == "--verbose") {
-		return true
-	}
-	flags, ok := gitRemoteReadFlags[args[0]]
-	if !ok {
-		return false
-	}
-	return !anyArg(args[1:], func(a string) bool { return strings.HasPrefix(a, "-") && !flags[a] })
+	return len(args) == 0
 }
 
 func allowGitTag(args []string) bool {
