@@ -1,0 +1,1 @@
+{"session_id":"s1","hook_event_name":"PreToolUse","cwd":"{{REPO}}","tool_name":"Edit","tool_input":{"file_path":"{{REPO}}/main.go","old_string":"a","new_string":"b"}}

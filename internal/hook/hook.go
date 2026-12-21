@@ -1,0 +1,202 @@
+// Package hook은 Claude Code PreToolUse hook으로 관리 세션의 쓰기를 막는다.
+// 판단할 수 없는 입력은 모두 차단한다(fail-closed).
+package hook
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/nowgnas/steward/internal/config"
+)
+
+// DenyOutput은 차단할 때 stdout에 쓰는 JSON이다.
+const DenyOutput = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 워커에 맡겨 주세요"}}`
+
+// maxInput은 stdin에서 읽을 최대 크기다. 넘으면 판단 불가로 차단한다.
+const maxInput = 8 << 20
+
+var readOnlyTools = map[string]bool{
+	"Read": true, "Grep": true, "Glob": true, "LS": true, "WebFetch": true, "WebSearch": true,
+	"TodoWrite": true, "TodoRead": true, "Task": true, "Agent": true, "AskUserQuestion": true,
+	"Skill": true,
+}
+
+// 쓰기 도구와 대상 경로가 들어 있는 tool_input 키.
+var writeTools = map[string]string{
+	"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
+}
+
+// Input은 PreToolUse 입력 중 판정에 쓰는 필드다.
+type Input struct {
+	ToolName  string          `json:"tool_name"`
+	ToolInput json.RawMessage `json:"tool_input"`
+	Cwd       string          `json:"cwd"`
+}
+
+// Run은 stdin의 PreToolUse JSON을 판정하고, 차단이면 DenyOutput을 stdout에 쓴다.
+// 어떤 경우에도 오류로 끝나지 않는다(종료 코드는 항상 0이어야 한다).
+func Run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, error)) {
+	allow := false
+	defer func() {
+		if recover() != nil {
+			allow = false
+		}
+		if !allow {
+			io.WriteString(stdout, DenyOutput) //nolint:errcheck // 쓸 수 없으면 할 수 있는 일이 없다
+		}
+	}()
+
+	raw, err := io.ReadAll(io.LimitReader(stdin, maxInput+1))
+	if err != nil || len(raw) > maxInput {
+		return
+	}
+	cfg, cfgErr := loadConfig()
+	allow = Decide(raw, cfg, cfgErr)
+}
+
+// Decide는 원본 입력과 설정 로드 결과로 허용 여부를 정한다.
+func Decide(raw []byte, cfg config.Config, cfgErr error) bool {
+	if cfgErr != nil {
+		return false
+	}
+	var in Input
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return false
+	}
+	return Evaluate(in, cfg)
+}
+
+// Evaluate는 해석된 입력을 판정한다. true면 허용이다.
+func Evaluate(in Input, cfg config.Config) bool {
+	name := in.ToolName
+	if name == "" {
+		return false
+	}
+	if readOnlyTools[name] || contains(cfg.AllowedTools, name) {
+		return true
+	}
+	if key, ok := writeTools[name]; ok {
+		return allowWrite(in, key, cfg)
+	}
+	if name == "Bash" {
+		cmd, ok := stringField(in.ToolInput, "command")
+		if !ok {
+			return false
+		}
+		return evaluateBash(cmd, splitPrefixes(cfg.AllowedBashPrefixes))
+	}
+	return false
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+func stringField(raw json.RawMessage, key string) (string, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", false
+	}
+	v, ok := fields[key]
+	if !ok {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(v, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func splitPrefixes(prefixes []string) [][]string {
+	out := make([][]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		if f := strings.Fields(p); len(f) > 0 {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// allowWrite는 쓰기 대상이 허용 루트(StateDir + AllowedWritePaths) 아래일 때만 허용한다.
+func allowWrite(in Input, key string, cfg config.Config) bool {
+	p, ok := stringField(in.ToolInput, key)
+	if !ok || p == "" {
+		return false
+	}
+	if !filepath.IsAbs(p) {
+		if !filepath.IsAbs(in.Cwd) {
+			return false
+		}
+		p = filepath.Join(in.Cwd, p)
+	}
+	target, err := canonicalPath(p)
+	if err != nil {
+		return false
+	}
+	roots := append([]string{cfg.StateDir}, cfg.AllowedWritePaths...)
+	for _, r := range roots {
+		if r == "" || !filepath.IsAbs(r) {
+			continue
+		}
+		root, err := canonicalPath(r)
+		if err != nil {
+			continue
+		}
+		if isStrictlyUnder(root, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// canonicalPath는 경로를 정리하고, 존재하는 가장 깊은 조상(대상 자체가 있으면 대상)의
+// 심볼릭 링크를 풀어 남은 경로와 합친다. 심볼릭 링크로 허용 루트 밖을 가리키는 우회를 막는다.
+func canonicalPath(p string) (string, error) {
+	p = filepath.Clean(p)
+	existing := p
+	var rest []string
+	for {
+		_, err := os.Lstat(existing)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return "", err
+		}
+		rest = append(rest, filepath.Base(existing))
+		existing = parent
+	}
+	resolved, err := filepath.EvalSymlinks(existing)
+	if err != nil {
+		return "", err
+	}
+	for i := len(rest) - 1; i >= 0; i-- {
+		resolved = filepath.Join(resolved, rest[i])
+	}
+	return resolved, nil
+}
+
+// isStrictlyUnder는 target이 root 자신이 아니라 root 아래에 있을 때 true다.
+// 문자열 접두사가 아니라 filepath.Rel로 비교해 `steward-evil` 같은 함정을 막는다.
+func isStrictlyUnder(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == "." || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}

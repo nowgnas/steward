@@ -1,0 +1,560 @@
+package hook
+
+import (
+	"errors"
+	"strings"
+)
+
+// Bash 판정은 허용 목록 방식이다. 셸 문법을 완전히 해석하지 않고,
+// 해석이 애매한 구문은 모두 판단 불가로 보고 차단한다.
+
+var errUnsafe = errors.New("판단할 수 없는 Bash 구문")
+
+// 설정의 AllowedBashPrefixes로도 허용할 수 없는 명령(다른 명령을 대신 실행하는 것들).
+var indirectCommands = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true,
+	"xargs": true, "eval": true, "exec": true, "source": true, ".": true,
+	"command": true, "builtin": true, "sudo": true, "doas": true, "nohup": true,
+	"time": true, "nice": true, "timeout": true, "watch": true, "parallel": true,
+}
+
+// 인자 제한 없이 허용하는 읽기 전용 명령.
+var readOnlyCommands = map[string]bool{
+	"ls": true, "cat": true, "head": true, "tail": true, "wc": true, "pwd": true,
+	"which": true, "echo": true, "printf": true, "grep": true, "stat": true,
+	"uname": true, "ps": true, "true": true, "false": true,
+}
+
+// 허용 리다이렉션: fd 접두어(없음/1/2/&)와 연산자 뒤 대상의 조합.
+var allowedRedirects = map[string]bool{
+	">/dev/null": true, "1>/dev/null": true, "2>/dev/null": true, "&>/dev/null": true,
+	"2>&1": true, "1>&2": true, ">&1": true, ">&2": true,
+}
+
+// evaluateBash는 command의 모든 조각이 허용될 때만 true다.
+func evaluateBash(command string, prefixes [][]string) bool {
+	if strings.TrimSpace(command) == "" {
+		return false
+	}
+	if strings.ContainsAny(command, "\n\r\x00`") {
+		return false
+	}
+	for _, bad := range []string{"$(", "<(", ">("} {
+		if strings.Contains(command, bad) {
+			return false
+		}
+	}
+	segments, err := splitCommand(command)
+	if err != nil {
+		return false
+	}
+	for _, words := range segments {
+		if !allowSegment(words, prefixes) {
+			return false
+		}
+	}
+	return true
+}
+
+// splitCommand는 따옴표 밖의 &&, ||, ;, | 로 명령을 나누고
+// 허용된 리다이렉션을 제거한 단어 목록을 조각별로 돌려준다.
+func splitCommand(s string) ([][]string, error) {
+	lx := lexer{s: s}
+	var segments [][]string
+	var cur []string
+	for {
+		tok, err := lx.next()
+		if err != nil {
+			return nil, err
+		}
+		switch tok.kind {
+		case tokEOF:
+			if len(cur) == 0 {
+				return nil, errUnsafe
+			}
+			return append(segments, cur), nil
+		case tokOp:
+			if len(cur) == 0 {
+				return nil, errUnsafe
+			}
+			segments = append(segments, cur)
+			cur = nil
+		case tokWord:
+			cur = append(cur, tok.text)
+		}
+	}
+}
+
+type tokKind int
+
+const (
+	tokEOF tokKind = iota
+	tokWord
+	tokOp
+)
+
+type token struct {
+	kind tokKind
+	text string
+}
+
+type lexer struct {
+	s string
+	i int
+}
+
+func (lx *lexer) peek(off int) byte {
+	if lx.i+off < len(lx.s) {
+		return lx.s[lx.i+off]
+	}
+	return 0
+}
+
+func (lx *lexer) skipSpace() {
+	for lx.i < len(lx.s) && (lx.s[lx.i] == ' ' || lx.s[lx.i] == '\t') {
+		lx.i++
+	}
+}
+
+// next는 다음 단어나 연산자를 돌려준다. 허용된 리다이렉션은 건너뛰고,
+// 그 밖의 리다이렉션·백그라운드·서브셸·주석·변수 확장은 errUnsafe다.
+func (lx *lexer) next() (token, error) {
+	for {
+		lx.skipSpace()
+		if lx.i >= len(lx.s) {
+			return token{kind: tokEOF}, nil
+		}
+		c := lx.s[lx.i]
+		switch {
+		case c == '&' && lx.peek(1) == '&':
+			lx.i += 2
+			return token{kind: tokOp, text: "&&"}, nil
+		case c == '|' && lx.peek(1) == '|':
+			lx.i += 2
+			return token{kind: tokOp, text: "||"}, nil
+		case c == '|':
+			if lx.peek(1) == '&' {
+				return token{}, errUnsafe
+			}
+			lx.i++
+			return token{kind: tokOp, text: "|"}, nil
+		case c == ';':
+			if lx.peek(1) == ';' {
+				return token{}, errUnsafe
+			}
+			lx.i++
+			return token{kind: tokOp, text: ";"}, nil
+		case c == '&' && lx.peek(1) == '>':
+			lx.i++
+			if err := lx.redirect("&"); err != nil {
+				return token{}, err
+			}
+			continue
+		case c == '&':
+			return token{}, errUnsafe // 백그라운드 실행
+		case c == '>' || c == '<':
+			if err := lx.redirect(""); err != nil {
+				return token{}, err
+			}
+			continue
+		case c == '#' || c == '(' || c == ')':
+			return token{}, errUnsafe
+		}
+
+		if fd, ok := lx.fdPrefix(); ok {
+			if err := lx.redirect(fd); err != nil {
+				return token{}, err
+			}
+			continue
+		}
+		w, err := lx.word()
+		if err != nil {
+			return token{}, err
+		}
+		return token{kind: tokWord, text: w}, nil
+	}
+}
+
+// fdPrefix는 단어 시작의 숫자 뒤에 바로 > 또는 < 가 오면 숫자를 소비하고 돌려준다.
+func (lx *lexer) fdPrefix() (string, bool) {
+	j := lx.i
+	for j < len(lx.s) && lx.s[j] >= '0' && lx.s[j] <= '9' {
+		j++
+	}
+	if j == lx.i || j >= len(lx.s) || (lx.s[j] != '>' && lx.s[j] != '<') {
+		return "", false
+	}
+	fd := lx.s[lx.i:j]
+	lx.i = j
+	return fd, true
+}
+
+// redirect는 lx.i가 > 또는 < 를 가리킬 때 호출된다. 허용 목록에 있는 형태만 통과한다.
+func (lx *lexer) redirect(fd string) error {
+	if lx.s[lx.i] != '>' {
+		return errUnsafe // 입력 리다이렉션과 <>, << 는 판정하지 않는다
+	}
+	lx.i++
+	switch lx.peek(0) {
+	case '>', '|':
+		return errUnsafe // >>, >|
+	case '&':
+		lx.i++
+		start := lx.i
+		for lx.i < len(lx.s) && lx.s[lx.i] >= '0' && lx.s[lx.i] <= '9' {
+			lx.i++
+		}
+		if !allowedRedirects[fd+">&"+lx.s[start:lx.i]] || !lx.atBoundary() {
+			return errUnsafe
+		}
+		return nil
+	}
+	lx.skipSpace()
+	if lx.i >= len(lx.s) {
+		return errUnsafe
+	}
+	target, err := lx.word()
+	if err != nil {
+		return err
+	}
+	if !allowedRedirects[fd+">"+target] {
+		return errUnsafe
+	}
+	return nil
+}
+
+func (lx *lexer) atBoundary() bool {
+	if lx.i >= len(lx.s) {
+		return true
+	}
+	return strings.IndexByte(" \t;&|", lx.s[lx.i]) >= 0
+}
+
+// word는 따옴표·이스케이프를 풀어 한 단어를 읽는다.
+func (lx *lexer) word() (string, error) {
+	var b strings.Builder
+	for lx.i < len(lx.s) {
+		c := lx.s[lx.i]
+		switch c {
+		case ' ', '\t', ';', '&', '|', '>', '<':
+			return b.String(), nil
+		case '(', ')':
+			return "", errUnsafe
+		case '{', '}':
+			// 중괄호 확장(-{delete,true})으로 차단 대상 옵션을 숨기는 우회를 막는다.
+			return "", errUnsafe
+		case '\\':
+			if lx.i+1 >= len(lx.s) {
+				return "", errUnsafe
+			}
+			b.WriteByte(lx.s[lx.i+1])
+			lx.i += 2
+		case '\'':
+			end := strings.IndexByte(lx.s[lx.i+1:], '\'')
+			if end < 0 {
+				return "", errUnsafe
+			}
+			b.WriteString(lx.s[lx.i+1 : lx.i+1+end])
+			lx.i += end + 2
+		case '"':
+			lx.i++
+			closed := false
+			for lx.i < len(lx.s) {
+				d := lx.s[lx.i]
+				if d == '"' {
+					lx.i++
+					closed = true
+					break
+				}
+				if d == '\\' && lx.i+1 < len(lx.s) {
+					b.WriteByte(lx.s[lx.i+1])
+					lx.i += 2
+					continue
+				}
+				if d == '$' && isExpansionStart(lx.peek(1)) {
+					return "", errUnsafe
+				}
+				b.WriteByte(d)
+				lx.i++
+			}
+			if !closed {
+				return "", errUnsafe
+			}
+		case '$':
+			if isExpansionStart(lx.peek(1)) || lx.peek(1) == '\'' || lx.peek(1) == '"' {
+				return "", errUnsafe
+			}
+			b.WriteByte(c)
+			lx.i++
+		default:
+			b.WriteByte(c)
+			lx.i++
+		}
+	}
+	return b.String(), nil
+}
+
+// isExpansionStart는 $ 뒤에 오면 변수·특수 매개변수 확장이 되는 문자인지 본다.
+// 변수로 명령 이름이나 플래그를 숨기는 우회를 막으려고 확장은 모두 판단 불가로 둔다.
+func isExpansionStart(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte("_{([@*#?$!-", c) >= 0
+}
+
+// allowSegment는 리다이렉션을 뺀 한 조각(명령과 인자)을 판정한다.
+func allowSegment(words []string, prefixes [][]string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	cmd, args := words[0], words[1:]
+	if indirectCommands[cmd] {
+		return false
+	}
+	if builtinAllowed(cmd, args) {
+		return true
+	}
+	for _, p := range prefixes {
+		if hasWordPrefix(words, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWordPrefix(words, prefix []string) bool {
+	if len(prefix) == 0 || len(prefix) > len(words) {
+		return false
+	}
+	for i, p := range prefix {
+		if words[i] != p {
+			return false
+		}
+	}
+	return true
+}
+
+func builtinAllowed(cmd string, args []string) bool {
+	if readOnlyCommands[cmd] {
+		return true
+	}
+	switch cmd {
+	case "find":
+		return allowFind(args)
+	// GNU 계열은 긴 옵션 약어(--compi, --se 등)를 받으므로 접두어로 막는다.
+	case "rg":
+		return !anyArg(args, func(a string) bool { return longAbbrevOf(a, "--pre", "--p") })
+	case "fd":
+		return !anyArg(args, func(a string) bool { return strings.HasPrefix(a, "--e") || shortHas(a, "xX") })
+	case "tree":
+		return !anyArg(args, func(a string) bool { return isLong(a, "--output") || shortHas(a, "oR") })
+	case "file":
+		return !anyArg(args, func(a string) bool { return strings.HasPrefix(a, "--c") || shortHas(a, "C") })
+	case "date":
+		return !anyArg(args, func(a string) bool { return strings.HasPrefix(a, "--s") || shortHas(a, "s") })
+	case "env":
+		// env 뒤의 인자는 다른 명령 실행(env rm …, env -S …)이 될 수 있어 출력 전용만 허용한다.
+		return !anyArg(args, func(a string) bool { return a != "-0" && a != "--null" })
+	case "git":
+		return allowGit(args)
+	case "gh":
+		return allowGh(args)
+	case "steward", "herdr":
+		return true
+	case "forge":
+		return len(args) > 0 && forgeSubcommands[args[0]]
+	}
+	return false
+}
+
+func anyArg(args []string, pred func(string) bool) bool {
+	for _, a := range args {
+		if pred(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLong(arg, name string) bool {
+	return arg == name || strings.HasPrefix(arg, name+"=")
+}
+
+// longAbbrevOf는 arg의 옵션 이름(= 앞)이 min 이상 길이로 full을 약어로 가리키거나
+// full로 시작하는지 본다(예: full=--pre면 --p, --pr, --pre, --pre-glob).
+func longAbbrevOf(arg, full, min string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	if !strings.HasPrefix(name, min) {
+		return false
+	}
+	return strings.HasPrefix(full, name) || strings.HasPrefix(name, full)
+}
+
+// shortHas는 `-abc` 형태의 짧은 플래그 묶음에 letters 중 하나가 들어 있는지 본다.
+func shortHas(arg, letters string) bool {
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return false
+	}
+	return strings.ContainsAny(arg[1:], letters)
+}
+
+var findDenied = map[string]bool{
+	"-delete": true, "-exec": true, "-execdir": true, "-ok": true, "-okdir": true,
+	"-fprint": true, "-fprint0": true, "-fprintf": true, "-fls": true,
+}
+
+func allowFind(args []string) bool {
+	return !anyArg(args, func(a string) bool { return findDenied[a] })
+}
+
+var forgeSubcommands = map[string]bool{
+	"status": true, "list": true, "card": true, "verify": true, "task": true, "confirm-plan": true,
+}
+
+// git 전역 옵션 중 읽기에 쓰는 것만 건너뛴다. -c, --git-dir, --exec-path 등은
+// 설정으로 명령을 실행시킬 수 있어(core.pager, core.fsmonitor) 판단 불가로 둔다.
+var gitGlobalFlags = map[string]bool{
+	"--no-pager": true, "-P": true, "--no-optional-locks": true, "--literal-pathspecs": true,
+	"--no-replace-objects": true,
+}
+
+var gitReadSubcommands = map[string]bool{
+	"status": true, "log": true, "diff": true, "show": true, "rev-parse": true, "ls-files": true,
+}
+
+func allowGit(args []string) bool {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		switch {
+		case a == "-C":
+			if i+1 >= len(args) {
+				return false
+			}
+			i += 2
+			continue
+		case gitGlobalFlags[a]:
+			i++
+			continue
+		case strings.HasPrefix(a, "-"):
+			return false
+		}
+		break
+	}
+	if i >= len(args) {
+		return false
+	}
+	sub, rest := args[i], args[i+1:]
+	if anyArg(rest, func(a string) bool { return isLong(a, "--output") }) {
+		return false
+	}
+	switch {
+	case gitReadSubcommands[sub]:
+		// --ext-diff, --textconv는 설정된 외부 프로그램을 실행한다.
+		return !anyArg(rest, func(a string) bool { return isLong(a, "--ext-diff") || isLong(a, "--textconv") })
+	case sub == "remote":
+		return allowGitRemote(rest)
+	case sub == "tag":
+		return allowGitTag(rest)
+	case sub == "branch":
+		return allowGitBranch(rest)
+	case sub == "worktree":
+		return len(rest) > 0 && rest[0] == "list" && !anyArg(rest[1:], func(a string) bool {
+			return !strings.HasPrefix(a, "-")
+		})
+	}
+	return false
+}
+
+var gitRemoteReadFlags = map[string]map[string]bool{
+	"show":    {"-n": true},
+	"get-url": {"--push": true, "--all": true},
+}
+
+// allowGitRemote는 목록·조회만 허용한다. `-v add x y`처럼 -v 뒤에 하위 명령이 붙으면
+// 리모트를 바꾸므로 -v/--verbose는 단독일 때만 허용한다.
+func allowGitRemote(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	if len(args) == 1 && (args[0] == "-v" || args[0] == "--verbose") {
+		return true
+	}
+	flags, ok := gitRemoteReadFlags[args[0]]
+	if !ok {
+		return false
+	}
+	return !anyArg(args[1:], func(a string) bool { return strings.HasPrefix(a, "-") && !flags[a] })
+}
+
+func allowGitTag(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	listMode := false
+	for _, a := range args {
+		switch {
+		case a == "-l" || a == "--list":
+			listMode = true
+		case strings.HasPrefix(a, "-"):
+			return false
+		}
+	}
+	return listMode
+}
+
+var gitBranchFlags = map[string]bool{
+	"-a": true, "--all": true, "-r": true, "--remotes": true, "-l": true, "--list": true,
+	"-v": true, "-vv": true, "--verbose": true, "-q": true, "--quiet": true,
+	"--show-current": true, "--color": true, "--no-color": true, "--column": true,
+	"--no-column": true, "-i": true, "--ignore-case": true, "--omit-empty": true,
+	"--abbrev": true, "--no-abbrev": true,
+}
+
+// 값을 하나 받는 읽기 전용 플래그. `--flag=value` 형태도 허용한다.
+var gitBranchValueFlags = map[string]bool{
+	"--merged": true, "--no-merged": true, "--contains": true, "--no-contains": true,
+	"--points-at": true, "--sort": true, "--format": true,
+}
+
+// allowGitBranch는 목록 조회만 허용한다. 위치 인자는 -l/--list가 있을 때(패턴)만 허용한다.
+// 그 밖의 위치 인자는 새 브랜치 생성이다.
+func allowGitBranch(args []string) bool {
+	listMode := false
+	positional := 0
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, _, hasValue := strings.Cut(a, "=")
+		switch {
+		case a == "-l" || a == "--list":
+			listMode = true
+		case gitBranchFlags[a]:
+		case gitBranchValueFlags[name]:
+			if !hasValue && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+		case strings.HasPrefix(a, "--color=") || strings.HasPrefix(a, "--column=") || strings.HasPrefix(a, "--abbrev="):
+		case strings.HasPrefix(a, "-"):
+			return false
+		default:
+			positional++
+		}
+	}
+	return positional == 0 || listMode
+}
+
+var ghAllowed = map[string]map[string]bool{
+	"issue": {"view": true, "list": true},
+	"pr":    {"view": true, "list": true, "diff": true, "checks": true, "status": true},
+	"repo":  {"view": true},
+	"run":   {"view": true, "list": true},
+}
+
+func allowGh(args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+	return ghAllowed[args[0]][args[1]]
+}

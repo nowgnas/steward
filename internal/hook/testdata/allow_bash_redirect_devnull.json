@@ -1,0 +1,1 @@
+{"session_id":"s1","hook_event_name":"PreToolUse","cwd":"{{REPO}}","tool_name":"Bash","tool_input":{"command":"ls -la 2>/dev/null; git worktree list --porcelain 2>&1 | grep branch >/dev/null"}}
