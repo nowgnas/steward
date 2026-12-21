@@ -171,7 +171,7 @@ func TestParseItemStartingWithFence(t *testing.T) {
 // 들여쓰기)을 조합한 항목이 Markdown → Parse → Markdown에서 개수와 내용이 그대로인지 확인한다.
 func TestMarkdownRoundTripCombinations(t *testing.T) {
 	frags := []string{
-		"설명", "- 하위", "1. 번호", "", "```sh\n# 주석\n- 목록\n\n```", "# 샵으로 시작", "    깊은 들여쓰기", "~~~\n코드\n~~~",
+		"설명", "- 하위", "1. 번호", "", "```sh\n# 주석\n- 목록\n\n```", "# 샵으로 시작", "    깊은 들여쓰기", "~~~\n코드\n~~~", "```py\ndef f():\n    return 1\n```",
 	}
 	n := 0
 	for _, a := range frags {
@@ -190,7 +190,8 @@ func TestMarkdownRoundTripCombinations(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%q: %v", item, err)
 				}
-				if len(g.MustFix) != 2 || len(g.Improve) != 1 || Markdown(g) != out {
+				if len(g.MustFix) != 2 || len(g.Improve) != 1 || Markdown(g) != out ||
+					(strings.Contains(item, "```") && g.MustFix[0] != item) {
 					t.Fatalf("항목 %q가 다시 읽을 때 바뀜:\n%s\n→ %q / %q", item, out, g.MustFix, g.Improve)
 				}
 			}
@@ -198,5 +199,26 @@ func TestMarkdownRoundTripCombinations(t *testing.T) {
 	}
 	if n < 100 {
 		t.Fatalf("조합이 너무 적음: %d", n)
+	}
+}
+
+func TestParseKeepsCodeIndentation(t *testing.T) {
+	in := "## 꼭 고칠 것\n```python\ndef f():\n    if x:\n        return 1\n```\n## 개선할 것\n"
+	f, err := Parse([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "```python\ndef f():\n    if x:\n        return 1\n```"
+	if len(f.MustFix) != 1 || f.MustFix[0] != want {
+		t.Fatalf("코드 들여쓰기 = %q", f.MustFix)
+	}
+	out := Markdown(f)
+	if g, _ := Parse([]byte(out)); len(g.MustFix) != 1 || g.MustFix[0] != want {
+		t.Fatalf("다시 읽어도 들여쓰기 유지: %q\n%s", g.MustFix, out)
+	}
+	// 목록 항목 안(본문 2칸) 코드 블록은 2칸만 뺀다.
+	f, _ = Parse([]byte("## 개선할 것\n- 예시\n  ```go\n  if x {\n      y()\n  }\n  ```\n"))
+	if len(f.Improve) != 1 || f.Improve[0] != "예시\n```go\nif x {\n    y()\n}\n```" {
+		t.Fatalf("항목 안 코드 = %q", f.Improve)
 	}
 }

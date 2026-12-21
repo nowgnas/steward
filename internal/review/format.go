@@ -63,28 +63,32 @@ func Parse(input []byte) (Findings, error) {
 	inItem := false
 	blank := false // 항목 안에서 빈 줄을 지났는지(다음 줄이 들여쓴 문단이면 같은 항목)
 	fence := ""    // 코드 블록 안이면 여는 기호(``` 또는 ~~~)
+	fenceIndent := 0
 	for _, line := range strings.Split(string(input), "\n") {
 		line = strings.TrimRight(line, " \t\r")
-		// 코드 블록 안의 줄(# 주석, 목록 기호, 빈 줄 포함)은 표제어·항목으로 보지 않고 현재 항목에 그대로 붙인다.
+		// 코드 블록 안의 줄(# 주석, 목록 기호, 빈 줄 포함)은 표제어·항목으로 보지 않고 현재 항목에 붙인다.
+		// 코드의 상대 들여쓰기를 지키려고 여는 펜스의 들여쓰기만큼만 뺀다.
 		if marker := fenceMarker(line); fence != "" || marker != "" {
+			opening := fence == ""
 			switch {
-			case fence == "":
-				fence = marker
+			case opening:
+				fence, fenceIndent = marker, leadingSpaces(line)
 			case marker != "" && strings.HasPrefix(marker, fence):
 				fence = ""
 			}
+			text := stripSpaces(line, fenceIndent)
 			if cur == nil {
 				continue
 			}
 			if !inItem || len(*cur) == 0 {
-				*cur = append(*cur, unindent(line))
+				*cur = append(*cur, text)
 				inItem, blank = true, false
 				continue
 			}
-			if blank && fence != "" && marker != "" {
+			if blank && opening {
 				(*cur)[len(*cur)-1] += "\n"
 			}
-			(*cur)[len(*cur)-1] += "\n" + unindent(line)
+			(*cur)[len(*cur)-1] += "\n" + text
 			blank = false
 			continue
 		}
@@ -122,8 +126,10 @@ func Parse(input []byte) (Findings, error) {
 		if m := itemRe.FindStringSubmatch(line); m != nil && !(inItem && len(m[1]) >= 2) {
 			*cur = append(*cur, strings.TrimSpace(m[2]))
 			inItem, blank = true, false
-			// 항목이 코드 블록으로 시작하면(1. ```go) 여기서 펜스가 열린다.
-			fence = fenceMarker(m[2])
+			// 항목이 코드 블록으로 시작하면(1. ```go) 여기서 펜스가 열리고, 본문 시작 위치가 기준 들여쓰기다.
+			if fence = fenceMarker(m[2]); fence != "" {
+				fenceIndent = displayCol(line, m[2])
+			}
 			continue
 		}
 		text := strings.TrimSpace(line)
@@ -150,6 +156,24 @@ func fenceMarker(line string) string {
 		}
 	}
 	return ""
+}
+
+func leadingSpaces(s string) int { return len(s) - len(strings.TrimLeft(s, " ")) }
+
+// stripSpaces는 앞 공백을 최대 n칸 뺀다.
+func stripSpaces(s string, n int) string {
+	if k := leadingSpaces(s); k < n {
+		n = k
+	}
+	return s[n:]
+}
+
+// displayCol은 line에서 sub가 시작하는 바이트 위치다(목록 기호 뒤 본문 시작 칸).
+func displayCol(line, sub string) int {
+	if i := strings.LastIndex(line, sub); i >= 0 {
+		return i
+	}
+	return 0
 }
 
 // unindent는 항목 본문 들여쓰기(최대 3칸)를 뺀다. Markdown 출력이 이어지는 줄에 3칸을 붙이므로
