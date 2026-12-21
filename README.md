@@ -32,6 +32,7 @@ flowchart TD
 | `steward route report` | CLI 실행 결과(한도·리셋 시각)를 쿨다운 기록(`limits.json`)에 반영 |
 | `steward wt` | 워커용 worktree 생성·목록·안전한 정리 |
 | `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류를 감지해 쿨다운으로 기록 |
+| `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 
 ## 설치
 
@@ -73,13 +74,14 @@ cd steward
 | --- | --- | --- |
 | `stateDir` | 위 규칙 | 상태 폴더. 관리 세션은 이 안의 `notes/`에만 쓸 수 있고 나머지(`worktrees.json` 등)는 `steward` 명령만 씁니다 |
 | `worktreeDir` | `../<repo>-wt` | worktree 상위 폴더 |
-| `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4). 지금은 스킬이 따르는 권고값이고, 강제는 Phase 2 `steward worker add`에서 합니다 |
+| `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4). `steward worker add`가 진행·리뷰·막힘 개수로 적용합니다 |
 | `allowedTools` | 없음 | hook이 추가로 허용할 도구 이름 |
 | `allowedWritePaths` | 없음 | hook이 추가로 쓰기를 허용할 폴더. 설정 폴더나 상태 폴더(메모 폴더 밖)를 덮으면 설정 오류 |
 | `allowedBashPrefixes` | 없음 | hook이 추가로 허용할 Bash 명령 접두어(단어 단위) |
 | `cooldownMinutes` | `30` | 리셋 시각을 모르는 한도 기록의 쿨다운(분, 1 이상) |
 | `models` | 없음 | `route --live`의 CLI별 모델 덮어쓰기. 예: `{"codex": "gpt-x"}` |
 | `limitPatterns` | 아래 기본값 | `worker run`이 한도 오류로 볼 CLI별 정규식(Go RE2) 목록. 있으면 그 CLI의 기본값을 통째로 바꿈 |
+| `staleIdleMinutes` | `120` | `worker stale`이 활성 워커를 오래된 것으로 보는 유휴 시간(분, 1 이상) |
 | `cliCommands` | 없음 | `worker run`이 그 CLI로 인정할 실행 파일 이름(경로 아님). 예: `{"agy": "agy-run"}` |
 
 경로 값은 절대 경로나 `~/`로 시작해야 합니다. 상태 파일에는 브랜치·경로·커밋 SHA 같은 메타데이터만 기록하고 코드 본문은 저장하지 않습니다.
@@ -139,6 +141,27 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 - **신호:** steward가 받은 SIGINT·SIGTERM·SIGHUP을 워커에 넘깁니다.
   - stdin이 터미널이 아닌 헤드리스 실행: 워커를 별도 프로세스 그룹으로 띄워 신호를 한 번만 넘깁니다.
   - 대화형 실행이나 stdin이 터미널인 실행: 워커가 터미널과 같은 그룹에 있어 Ctrl-C를 직접 받으므로 SIGINT는 다시 넘기지 않습니다. 이때 `kill -INT`로 steward에만 보낸 신호는 워커에 가지 않으니 SIGTERM을 쓰세요.
+
+### worker (상태 추적)
+
+```sh
+steward worker add fix-login --cli claude            # steward wt create로 만든 worktree(slug 같음)에 연결
+# 워커 fix-login를 진행 상태로 기록했습니다(claude, ...)
+steward worker update fix-login --status review     # 상태 변경
+steward worker update fix-login                     # 값 없이 부르면 갱신 시각만 바꿈(살아 있음 표시)
+steward worker list                                 # 활성 개수와 목록
+steward worker stale                                # 완료됐거나 2시간 넘게 갱신 없는 워커(목록만)
+steward worker remove fix-login                     # 완료된 기록 삭제
+```
+
+- **상태:** `waiting`(대기), `running`(진행), `review`(리뷰), `blocked`(막힘), `done`(완료)가 있습니다. `workers.json`에 UTC로 저장하고 KST로 보여 줍니다.
+- **상한:** 활성 상태(진행·리뷰·막힘) 개수가 `maxWorkers` 미만이면 `add`는 진행으로, 아니면 대기로 기록합니다. 개수 확인과 기록은 같은 잠금 안에서 하므로 동시에 `add`해도 상한을 넘지 않습니다.
+- **올리기:** 대기에서 활성 상태로 올릴 때도 상한을 확인합니다. 자동으로 올리지 않고 `worker update`로 올립니다.
+- **변경 규칙:** 완료에서 다른 상태로 되돌리거나 상한을 넘겨 올리려면 `--force`가 필요합니다. 없는 slug에 `update`하면 실행 오류(1)입니다.
+- **같은 slug 다시 추가:** 이전 기록이 완료면 새 기록으로 바꾸고, 아니면 오류입니다. worktree는 `--worktree <경로>`로 지정할 수 있습니다. 지정하지 않으면 slug가 같은 `wt create` 기록을 씁니다.
+- **stale:** 아무것도 종료하지 않습니다. `--idle 90m`처럼 기준을 바꿀 수 있고, 기본은 설정 `staleIdleMinutes`(120분)입니다. 대기 워커는 세션이 없으므로 넣지 않습니다.
+- **worker run 연동:** 기록된 워커의 worktree에서 `steward worker run`을 실행하면 시작과 종료 때 갱신 시각이 바뀝니다.
+- **remove:** 기록만 지우고 worktree와 세션은 그대로 둡니다. 완료가 아닌 기록은 `--force`가 필요합니다.
 
 ### wt
 

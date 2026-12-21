@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nowgnas/steward/internal/hook"
+	"github.com/nowgnas/steward/internal/state"
 )
 
 // isolate는 사용자 설정·상태 폴더를 읽지 않도록 환경을 임시 경로로 돌린다.
@@ -341,7 +342,7 @@ func TestWorkerRunRejects(t *testing.T) {
 		want int
 	}{
 		{"하위 명령 없음", bin, []string{"worker"}, exitUsage},
-		{"모르는 하위 명령", bin, []string{"worker", "list"}, exitUsage},
+		{"모르는 하위 명령", bin, []string{"worker", "deploy"}, exitUsage},
 		{"--cli 없음", bin, []string{"worker", "run", "--", "claude"}, exitUsage},
 		{"모르는 cli", bin, []string{"worker", "run", "--cli", "gemini", "--", "claude"}, exitUsage},
 		{"명령 없음", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt}, exitUsage},
@@ -363,5 +364,157 @@ func TestWorkerRunRejects(t *testing.T) {
 				t.Fatalf("code=%d, want %d (stderr=%q)", code, tc.want, stderr)
 			}
 		})
+	}
+}
+
+func workerJSON(t *testing.T, out string) state.Worker {
+	t.Helper()
+	var w state.Worker
+	if err := json.Unmarshal([]byte(out), &w); err != nil {
+		t.Fatalf("JSON 아님: %q", out)
+	}
+	return w
+}
+
+// TestWorkerTracking은 add(상한 → 대기) → update(승격 거부·허용, 완료 역행 거부) → list → stale →
+// remove 흐름과, worker run이 기록된 워커의 갱신 시각을 바꾸는지 확인한다.
+func TestWorkerTracking(t *testing.T) {
+	wt, bin := workerEnv(t) // slug "job" worktree
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(`{"maxWorkers": 1, "staleIdleMinutes": 60}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_CONFIG", cfg)
+	repo := filepath.Join(filepath.Dir(filepath.Dir(wt)), "repo")
+	if code, _, stderr := runApp("", "wt", "create", "job2", "--repo", repo); code != exitOK {
+		t.Fatalf("wt create job2: %s", stderr)
+	}
+
+	code, out, stderr := runAt(fixedNow, "worker", "add", "job", "--cli", "claude", "--json")
+	if w := workerJSON(t, out); code != exitOK || w.Status != "running" || !samePath(w.Worktree, wt) {
+		t.Fatalf("add job: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	code, out, _ = runAt(fixedNow, "worker", "add", "job2", "--cli", "codex", "--session", "s-2", "--json")
+	if w := workerJSON(t, out); code != exitOK || w.Status != "waiting" || w.Session != "s-2" {
+		t.Fatalf("상한(1) 넘으면 대기: code=%d out=%q", code, out)
+	}
+	if code, _, _ := runAt(fixedNow, "worker", "add", "job", "--cli", "claude"); code != exitError {
+		t.Fatalf("같은 slug 재추가는 실행 오류: %d", code)
+	}
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "nope", "--cli", "claude"); code != exitError || !strings.Contains(stderr, "wt create nope") {
+		t.Fatalf("worktree 없는 slug: code=%d stderr=%q", code, stderr)
+	}
+
+	if code, _, stderr := runAt(fixedNow, "worker", "update", "job2", "--status", "running"); code != exitError || !strings.Contains(stderr, "상한") {
+		t.Fatalf("상한이면 승격 거부: code=%d stderr=%q", code, stderr)
+	}
+	if code, _, _ := runAt(fixedNow, "worker", "update", "job", "--status", "done"); code != exitOK {
+		t.Fatal("job 완료")
+	}
+	if code, _, stderr := runAt(fixedNow, "worker", "update", "job2", "--status", "running"); code != exitOK {
+		t.Fatalf("자리가 나면 승격: %s", stderr)
+	}
+	if code, _, stderr := runAt(fixedNow, "worker", "update", "job", "--status", "running"); code != exitError || !strings.Contains(stderr, "--force") {
+		t.Fatalf("완료 역행 거부: code=%d stderr=%q", code, stderr)
+	}
+	if code, _, _ := runAt(fixedNow, "worker", "update", "job", "--status", "paused"); code != exitUsage {
+		t.Fatalf("모르는 상태는 사용법 오류: %d", code)
+	}
+	if code, _, _ := runAt(fixedNow, "worker", "update", "ghost"); code != exitError {
+		t.Fatalf("없는 slug update는 실행 오류: %d", code)
+	}
+
+	code, out, _ = runAt(fixedNow, "worker", "list")
+	if code != exitOK || !strings.Contains(out, "활성 1/1개") || !strings.Contains(out, "job2  진행  codex") {
+		t.Fatalf("list: %q", out)
+	}
+
+	// 90분 뒤: job2(진행)는 60분 기준으로 오래됨, job은 완료라 정리 대상.
+	later := fixedNow.Add(90 * time.Minute)
+	code, out, _ = runAt(later, "worker", "stale", "--json")
+	var st struct {
+		Idle    string `json:"idle"`
+		Workers []struct {
+			Slug   string `json:"slug"`
+			Reason string `json:"reason"`
+		} `json:"workers"`
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || code != exitOK || st.Idle != "1h0m0s" || len(st.Workers) != 2 {
+		t.Fatalf("stale: code=%d out=%q", code, out)
+	}
+	if code, out, _ := runAt(later, "worker", "stale", "--idle", "2h"); code != exitOK || strings.Contains(out, "job2") {
+		t.Fatalf("--idle 2h면 job2는 아직: %q", out)
+	}
+
+	// worker run은 기록된 워커(job2)의 갱신 시각을 바꾼다.
+	job2, _ := filepath.Glob(filepath.Join(filepath.Dir(wt), "job2"))
+	writeScript(t, bin, "codex", `exit 0`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	if code, _, stderr := runAt(later, "worker", "run", "--cli", "codex", "--dir", job2[0], "--", "codex"); code != exitOK {
+		t.Fatalf("worker run: %s", stderr)
+	}
+	if _, out, _ := runAt(later, "worker", "stale"); strings.Contains(out, "job2") {
+		t.Fatalf("worker run 뒤에는 job2가 오래되지 않음: %q", out)
+	}
+
+	if code, _, _ := runAt(later, "worker", "remove", "job2"); code != exitError {
+		t.Fatal("진행 중 기록 삭제는 --force 필요")
+	}
+	if code, out, _ := runAt(later, "worker", "remove", "job"); code != exitOK || !strings.Contains(out, "지웠습니다") {
+		t.Fatalf("완료 기록 삭제: %q", out)
+	}
+	if code, out, _ := runAt(later, "worker", "list", "--json"); code != exitOK || strings.Contains(out, `"slug":"job"`) {
+		t.Fatalf("삭제 후 list: %q", out)
+	}
+}
+
+func TestWorkerUsageErrors(t *testing.T) {
+	isolate(t)
+	for _, args := range [][]string{
+		{"worker", "add"},
+		{"worker", "add", "Bad_Slug", "--cli", "claude"},
+		{"worker", "add", "job", "--cli", "gemini"},
+		{"worker", "add", "job", "--cli", "claude", "--worktree", "rel"},
+		{"worker", "update"},
+		{"worker", "list", "x"},
+		{"worker", "stale", "--idle", "soon"},
+		{"worker", "stale", "--idle", "-1h"},
+		{"worker", "remove"},
+	} {
+		if code, _, _ := runAt(fixedNow, args...); code != exitUsage {
+			t.Errorf("%v: code=%d, want 2", args, code)
+		}
+	}
+}
+
+func TestWriteTableAlignsWideChars(t *testing.T) {
+	var b bytes.Buffer
+	writeTable(&b, [][]string{{"slug", "상태", "갱신"}, {"a", "진행", "2026"}})
+	lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+	// 세 번째 열은 두 줄 모두 같은 표시 위치에서 시작해야 한다.
+	col := func(l, word string) int { return displayWidth(l[:strings.Index(l, word)]) }
+	if col(lines[0], "갱신") != col(lines[1], "2026") {
+		t.Fatalf("열이 어긋남:\n%s", b.String())
+	}
+}
+
+// TestWorkerRunTouchesByWorktree는 --worktree로 slug가 다른 워커를 연결해도 worker run이
+// 그 워커의 갱신 시각을 바꾸는지 확인한다.
+func TestWorkerRunTouchesByWorktree(t *testing.T) {
+	wt, bin := workerEnv(t) // worktree slug "job"
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "alias", "--cli", "claude", "--worktree", wt); code != exitOK {
+		t.Fatalf("add alias: %s", stderr)
+	}
+	later := fixedNow.Add(3 * time.Hour)
+	if _, out, _ := runAt(later, "worker", "stale"); !strings.Contains(out, "alias") {
+		t.Fatalf("실행 전에는 오래됨: %q", out)
+	}
+	writeScript(t, bin, "claude", `exit 0`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	if code, _, stderr := runAt(later, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude"); code != exitOK {
+		t.Fatalf("worker run: %s", stderr)
+	}
+	if _, out, _ := runAt(later, "worker", "stale"); strings.Contains(out, "alias") {
+		t.Fatalf("worker run 뒤에는 갱신됨: %q", out)
 	}
 }
