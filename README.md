@@ -131,8 +131,12 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 - **쿨다운 해제:** 헤드리스 실행이 성공하면 그 CLI의 쿨다운을 풉니다.
 - **대화형 실행:** 출력이 실제 터미널(TTY)이면(`/dev/null`·파이프는 아님) 화면을 그대로 넘기고 감지하지 않습니다. 한도였다면 `route report`로 직접 기록합니다.
 - **종료 코드:** 워커 명령의 종료 코드를 그대로 돌려줍니다(신호로 끝나면 128+번호). 기록에 실패해도 경고만 내고 종료 코드는 바꾸지 않습니다. 감지한 출력 줄은 화면에만 보여 주고 저장하지 않습니다.
-- **환경 변수:** 워커에는 저장소를 고르는 git 환경 변수(`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` 등)를 넘기지 않습니다. 확인한 worktree가 아닌 저장소를 건드리지 않게 하기 위해서입니다.
-- **신호:** steward가 받은 SIGINT·SIGTERM·SIGHUP은 워커에 넘깁니다. 헤드리스 실행은 워커를 별도 프로세스 그룹으로 띄워 한 번만 넘깁니다(stdin이 터미널이면 같은 그룹). 대화형 실행은 터미널의 Ctrl-C를 워커가 직접 받으므로 SIGINT는 넘기지 않습니다.
+- **환경 변수:** 워커에 넘기지 않는 변수가 두 종류 있습니다. 나머지(PATH, 인증, 사용자 설정)는 그대로 넘깁니다.
+  - 저장소를 고르는 git 변수(`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` 등): 확인한 worktree가 아닌 저장소를 건드리지 않게 합니다.
+  - 관리 세션의 Claude Code 세션 식별 변수(`CLAUDECODE`, 세션 ID, 메시징 소켓·토큰 등): claude 워커가 중첩 실행으로 거부되지 않고, 관리 세션 정보가 워커로 새지 않게 합니다.
+- **신호:** steward가 받은 SIGINT·SIGTERM·SIGHUP을 워커에 넘깁니다.
+  - stdin이 터미널이 아닌 헤드리스 실행: 워커를 별도 프로세스 그룹으로 띄워 신호를 한 번만 넘깁니다.
+  - 대화형 실행이나 stdin이 터미널인 실행: 워커가 터미널과 같은 그룹에 있어 Ctrl-C를 직접 받으므로 SIGINT는 다시 넘기지 않습니다. 이때 `kill -INT`로 steward에만 보낸 신호는 워커에 가지 않으니 SIGTERM을 쓰세요.
 
 ### wt
 

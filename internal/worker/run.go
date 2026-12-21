@@ -178,8 +178,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	// steward는 신호로 먼저 죽지 않고 워커의 종료를 기다려 결과를 기록한다. 받은 신호는 워커에 넘긴다.
-	// 대화형 실행은 터미널의 Ctrl-C를 워커도 직접 받으므로 SIGINT는 넘기지 않는다(두 번 받으면
-	// 대화형 CLI가 종료될 수 있음). 그래서 대화형에서 steward에만 보낸 SIGINT는 워커에 가지 않는다.
+	// 워커가 steward와 같은 프로세스 그룹(대화형이거나 stdin이 터미널)이면 터미널의 Ctrl-C를 워커도
+	// 직접 받으므로 SIGINT는 넘기지 않는다(두 번 받으면 정리 없이 강제 종료하는 CLI가 있음).
+	// 그래서 이 경우 steward에만 보낸 SIGINT는 워커에 가지 않는다.
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
@@ -193,7 +194,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			select {
 			case s := <-sigs:
 				switch {
-				case s == os.Interrupt && opts.Interactive:
+				case s == os.Interrupt && !ownGroup:
 				case ownGroup:
 					_ = syscall.Kill(-cmd.Process.Pid, s.(syscall.Signal))
 				default:
@@ -232,12 +233,23 @@ var gitRepoEnv = map[string]bool{
 	"GIT_OBJECT_DIRECTORY": true, "GIT_ALTERNATE_OBJECT_DIRECTORIES": true, "GIT_NAMESPACE": true,
 }
 
-// workerEnv는 env에서 저장소를 고르는 git 변수를 뺀다. 나머지(PATH, 인증 등)는 그대로 둔다.
+// sessionEnv는 관리 세션(Claude Code)이 자기 하위 프로세스에 붙이는 세션 식별 변수다.
+// 워커에 물려주면 claude 워커가 중첩 실행으로 보고 시작을 거부하거나, 관리 세션의 메시징
+// 소켓·토큰이 워커로 새어 나간다. 사용자 설정 변수(CLAUDE_CODE_USE_BEDROCK 등)는 그대로 둔다.
+var sessionEnv = map[string]bool{
+	"CLAUDECODE": true, "CLAUDE_CODE_ENTRYPOINT": true, "CLAUDE_CODE_SESSION_ID": true,
+	"CLAUDE_CODE_CHILD_SESSION": true, "CLAUDE_CODE_SESSION_ATTENDED": true, "CLAUDE_CODE_EXECPATH": true,
+	"CLAUDE_CODE_MESSAGING_SOCKET": true, "CLAUDE_CODE_MESSAGING_TOKEN": true,
+	"CLAUDE_CODE_CHILD_NOTES_DIR": true, "CLAUDE_PID": true,
+}
+
+// workerEnv는 env에서 저장소를 고르는 git 변수와 관리 세션 식별 변수를 뺀다.
+// 나머지(PATH, 인증, 사용자 설정)는 그대로 둔다.
 func workerEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
-		if gitRepoEnv[key] {
+		if gitRepoEnv[key] || sessionEnv[key] {
 			continue
 		}
 		out = append(out, kv)

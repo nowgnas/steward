@@ -206,18 +206,21 @@ func TestTailBuffer(t *testing.T) {
 
 func TestWorkerEnvDropsGitRepoVars(t *testing.T) {
 	got := workerEnv([]string{"PATH=/bin", "GIT_DIR=/main/.git", "GIT_WORK_TREE=/main", "GIT_INDEX_FILE=/i",
-		"GIT_COMMON_DIR=/c", "GIT_OBJECT_DIRECTORY=/o", "GIT_AUTHOR_NAME=a", "HOME=/h"})
-	want := "PATH=/bin,GIT_AUTHOR_NAME=a,HOME=/h"
+		"GIT_COMMON_DIR=/c", "GIT_OBJECT_DIRECTORY=/o", "GIT_AUTHOR_NAME=a", "HOME=/h",
+		"CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=s", "CLAUDE_CODE_MESSAGING_TOKEN=t", "CLAUDE_PID=1",
+		"CLAUDE_CODE_USE_BEDROCK=1"})
+	want := "PATH=/bin,GIT_AUTHOR_NAME=a,HOME=/h,CLAUDE_CODE_USE_BEDROCK=1"
 	if strings.Join(got, ",") != want {
 		t.Fatalf("env = %v, want %s", got, want)
 	}
 }
 
-// TestRunDoesNotLeakGitDir는 부모의 GIT_DIR이 워커에 전달되지 않는지 실제 실행으로 확인한다.
+// TestRunDoesNotLeakGitDir는 부모의 GIT_DIR·CLAUDECODE가 워커에 전달되지 않는지 실제 실행으로 확인한다.
 func TestRunDoesNotLeakGitDir(t *testing.T) {
 	t.Setenv("GIT_DIR", "/should/not/leak")
-	_, out, _ := runFake(t, `echo "GIT_DIR=${GIT_DIR-unset}"`, false)
-	if out != "GIT_DIR=unset\n" {
+	t.Setenv("CLAUDECODE", "1")
+	_, out, _ := runFake(t, `echo "GIT_DIR=${GIT_DIR-unset} CLAUDECODE=${CLAUDECODE-unset}"`, false)
+	if out != "GIT_DIR=unset CLAUDECODE=unset\n" {
 		t.Fatalf("out = %q", out)
 	}
 }
