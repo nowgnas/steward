@@ -11,7 +11,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 ## 할 수 있는 것
 
 - 읽기·조회: `Read`, `Grep`, `Glob`, `git status|log|diff|show`, `gh issue|pr view|list` 등
-- 관리 명령: `steward route`, `steward route report`, `steward worker run`(경로 없이 CLI 이름만), `steward wt create|list|clean`, `herdr`, `forge status|list|card|verify|task|confirm-plan`
+- 관리 명령: `steward route`, `steward route report`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward wt create|list|clean`, `herdr`, `forge status|list|card|verify|task|confirm-plan`
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 
 ## 흐름
@@ -22,16 +22,18 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 4. **CLI 선택** — `steward route --task <fix|impl|review|read> --live`로 쿨다운 중인 CLI를 건너뛴 추천 CLI·모델과 폴백을 받는다. 종료 코드 3이면 모든 후보가 쿨다운이니 알려 준 해제 시각까지 기다리거나 sangwon에게 묻는다. 배정 기준은 `routing.md`.
    - 헤드리스 워커는 `steward worker run`으로 실행하면 한도 오류를 자동으로 기록한다(5단계).
    - 대화형 워커가 한도 오류(사용량 한도·429 등)로 멈추면 `steward route report --cli <cli> --status limited [--reset <RFC3339>]`로 기록하고, 한도가 풀린 것을 확인하면 `--status ok`로 해제한다.
-5. **worktree 생성·워커 위임** — `steward wt create <slug>`로 작업별 worktree를 만들고, 그 경로에서 워커 세션을 띄워 스펙을 넘긴다. 헤드리스로 맡길 때는 `steward worker run --cli <cli> --dir <worktree 경로> -- <cli> <인자...>`로 실행한다(워커 CLI를 직접 실행하지 않는다). 종료 코드는 워커의 값 그대로다.
+5. **worktree 생성·워커 위임** — `steward wt create <slug>`로 작업별 worktree를 만들고 `steward worker add <slug> --cli <cli>`로 기록한 뒤(대기면 띄우지 않음), 그 경로에서 워커 세션을 띄워 스펙을 넘긴다. 헤드리스로 맡길 때는 `steward worker run --cli <cli> --dir <worktree 경로> -- <cli> <인자...>`로 실행한다(워커 CLI를 직접 실행하지 않는다). 종료 코드는 워커의 값 그대로다.
 6. **검증·리뷰 취합** — 워커의 테스트 결과와 diff를 확인하고, 리뷰는 `steward route --task review --impl <구현 CLI> --live`로 구현과 다른 계열에 맡긴다.
 7. **보고** — 아래 보고 규칙대로 짧게 알린다. 머지된 worktree는 `steward wt clean`(dry-run)으로 확인한 뒤 `--apply`로 정리한다.
 
 ## 동시 워커
 
-- 기본 상한은 **3개**다. 설정 `maxWorkers`로 조정하며 2~4를 권장한다.
-- Phase 1에서는 이 상한을 도구가 강제하지 않는다(권고). 띄우기 전에 `steward wt list`로 진행 중인 worktree 수를 세어 직접 지킨다. 강제는 Phase 2 `steward worker`에서 한다.
-- 상한을 넘는 작업은 대기열에 두고, 워커 하나가 끝나면 다음 작업을 띄운다.
-- 현황은 `steward wt list`나 `herdr`로 본다.
+- 기본 상한은 **3개**다. 설정 `maxWorkers`로 조정하며 2~4를 권장한다. 진행·리뷰·막힘 상태를 센다.
+- 워커를 띄우기 전에 `steward worker add <slug> --cli <cli>`로 기록한다. 결과가 **대기**면 띄우지 않는다.
+- 워커 상태가 바뀌면 `steward worker update <slug> --status <running|review|blocked|done>`로 고친다. 완료된 기록을 되돌리거나 상한을 넘겨 올릴 때는 `--force`가 필요하다. 이건 sangwon 확인 뒤에만 쓴다.
+- 워커 하나가 끝나면 대기 워커를 `worker update <slug> --status running`으로 올리고 띄운다. 자동으로 올라가지 않는다.
+- 현황은 `steward worker list`, `steward wt list`나 `herdr`로 본다.
+- 주기적으로 `steward worker stale`을 확인한다. 이 명령은 완료됐거나 오래 갱신되지 않은 워커를 보여 줄 뿐 아무것도 종료하지 않는다. 목록에 오른 워커는 사람에게 상태 확인을 요청한다. 완료된 기록은 worktree를 정리한 뒤 `steward worker remove <slug>`로 지운다.
 
 ## 실패할 때
 
