@@ -53,4 +53,11 @@ steward route report --cli claude --status ok
 {"version":1,"task":"impl","cli":"codex","model":"gpt-6-sol","modelSource":"default","reason":"claude 쿨다운(리셋 2026-12-21 14:10 KST)","reasonCode":"cooldown","fallback":[],"skipped":[{"cli":"claude","until":"2026-12-21T05:10:00Z"}]}
 ```
 
-`reasonCode`는 `primary`(기본 추천), `cooldown`(앞 후보가 쿨다운이라 폴백), `all_cooldown`(모든 후보 쿨다운, `availableAt`에 가장 빠른 해제 시각) 중 하나입니다.
+`reasonCode`는 `primary`(기본 추천), `cooldown`(앞 후보가 쿨다운이라 폴백), `all_cooldown`(모든 후보 쿨다운) 중 하나입니다.
+`all_cooldown`이면 종료 코드 3으로 끝나고, `cli`·`model`·`modelSource`는 빠지며 `availableAt`에 가장 빠른 해제 시각이 들어갑니다.
+
+```json
+{"version":1,"task":"impl","reason":"모든 후보 쿨다운: claude 쿨다운(리셋 2026-12-21 14:10 KST), codex 쿨다운(리셋 2026-12-21 14:30 KST). 가장 빠른 해제 2026-12-21 14:10 KST","reasonCode":"all_cooldown","fallback":[],"skipped":[{"cli":"claude","until":"2026-12-21T05:10:00Z"},{"cli":"codex","until":"2026-12-21T05:30:00Z"}],"availableAt":"2026-12-21T05:10:00Z"}
+```
+
+`limits.json`이 손상되면(JSON 오류·`version` 없음) `--live`는 파일을 건드리지 않고 오류(종료 코드 1)만 냅니다. 다음 `route report`가 그 파일을 `limits.json.corrupt-<UTC시각>`으로 옮기고 한 번 오류를 낸 뒤, 다시 실행하면 빈 기록에서 시작합니다. 다른 상태 파일도 같습니다. 읽기 명령(`route --live`, `wt list`, `wt clean --dry-run`)은 옮기지 않고, 쓰기 명령(`route report`, `wt create`, `wt clean --apply`)만 옮깁니다.
