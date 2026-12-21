@@ -1,0 +1,580 @@
+package worktree
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nowgnas/steward/internal/state"
+)
+
+// gitEnv는 사용자·시스템 git 설정의 영향을 받지 않게 한다.
+func gitEnv(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git이 없어 건너뜀")
+	}
+	empty := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", empty)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+}
+
+func run(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := git(context.Background(), dir, args...)
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return out
+}
+
+func writeFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newRepo는 <tmp>/repo에 main 브랜치와 커밋 1개가 있는 저장소를 만든다.
+func newRepo(t *testing.T, branch string) string {
+	t.Helper()
+	gitEnv(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(base, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "init", "-q", "-b", branch)
+	writeFile(t, filepath.Join(repo, "README.md"), "hello\n")
+	run(t, repo, "add", ".")
+	run(t, repo, "commit", "-q", "-m", "init")
+	return repo
+}
+
+func newManager(t *testing.T, repo, stateDir string) *Manager {
+	t.Helper()
+	m, err := Open(context.Background(), Options{Repo: repo, StateDir: stateDir, Now: func() time.Time { return time.Unix(1700000000, 0) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func commitIn(t *testing.T, dir, file, body string) {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, file), body)
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "change "+file)
+}
+
+func TestValidSlug(t *testing.T) {
+	ok := []string{"a", "fix-1", "0abc", strings.Repeat("a", 63)}
+	bad := []string{"", "-a", "A", "a_b", "a/b", "a.b", "한글", "a b", strings.Repeat("a", 64), "..", "a\n"}
+	for _, s := range ok {
+		if !ValidSlug(s) {
+			t.Errorf("%q는 허용이어야 함", s)
+		}
+	}
+	for _, s := range bad {
+		if ValidSlug(s) {
+			t.Errorf("%q는 거부해야 함", s)
+		}
+	}
+}
+
+func TestCreate(t *testing.T) {
+	repo := newRepo(t, "main")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	m := newManager(t, repo, stateDir)
+	ctx := context.Background()
+
+	res, err := m.Create(ctx, "feat-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath := filepath.Join(filepath.Dir(repo), "repo-wt", "feat-a")
+	if res.Path != wantPath || res.Branch != "steward/feat-a" || res.Base != "main" {
+		t.Fatalf("결과 = %+v", res)
+	}
+	if head := run(t, repo, "rev-parse", "main"); res.BaseCommit != head {
+		t.Fatalf("baseCommit = %s, want %s", res.BaseCommit, head)
+	}
+	if got := run(t, res.Path, "rev-parse", "--abbrev-ref", "HEAD"); got != "steward/feat-a" {
+		t.Fatalf("worktree 브랜치 = %s", got)
+	}
+	rec, ok, err := state.Open(stateDir).GetWorktree(repo, "steward/feat-a")
+	if err != nil || !ok {
+		t.Fatalf("상태 기록 없음: %v", err)
+	}
+	if rec.BaseCommit != res.BaseCommit || rec.Path != wantPath || rec.Slug != "feat-a" || rec.CreatedAt.IsZero() {
+		t.Fatalf("상태 기록 = %+v", rec)
+	}
+
+	if _, err := m.Create(ctx, "feat-a"); err == nil || errors.Is(err, ErrInvalidSlug) {
+		t.Fatalf("같은 브랜치는 실행 오류여야 함: %v", err)
+	}
+	for _, bad := range []string{"Feat", "-x", "a/b", ""} {
+		if _, err := m.Create(ctx, bad); !errors.Is(err, ErrInvalidSlug) {
+			t.Fatalf("%q: ErrInvalidSlug여야 함: %v", bad, err)
+		}
+	}
+
+	// 다른 worktree 안에서 실행해도 메인 저장소 기준 위치를 쓴다(../repo-wt-wt 금지).
+	inner := newManager(t, filepath.Join(res.Path), stateDir)
+	if inner.MainRoot() != repo {
+		t.Fatalf("worktree 안에서 메인 저장소 = %s", inner.MainRoot())
+	}
+	res2, err := inner.Create(ctx, "feat-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Path != filepath.Join(filepath.Dir(repo), "repo-wt", "feat-b") {
+		t.Fatalf("중첩된 위치: %s", res2.Path)
+	}
+}
+
+func TestCreateWithWorktreeDir(t *testing.T) {
+	repo := newRepo(t, "main")
+	dir := filepath.Join(t.TempDir(), "custom")
+	m, err := Open(context.Background(), Options{Repo: repo, WorktreeDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.Create(context.Background(), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(filepath.Join(dir, "x"))
+	if res.Path != real {
+		t.Fatalf("경로 = %s, want %s", res.Path, real)
+	}
+}
+
+func TestBaseDetection(t *testing.T) {
+	ctx := context.Background()
+
+	master := newRepo(t, "master")
+	if m := newManager(t, master, ""); m.Base() != "master" {
+		t.Errorf("master 저장소 base = %s", m.Base())
+	}
+
+	repo := newRepo(t, "main")
+	head := run(t, repo, "rev-parse", "HEAD")
+	run(t, repo, "update-ref", "refs/remotes/origin/dev", head)
+	run(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
+	if m := newManager(t, repo, ""); m.Base() != "dev" {
+		t.Errorf("origin/HEAD 기준 base = %s", m.Base())
+	}
+
+	run(t, repo, "branch", "release")
+	m, err := Open(ctx, Options{Repo: repo, Base: "release"})
+	if err != nil || m.Base() != "release" {
+		t.Errorf("--base release: %v %v", m, err)
+	}
+	if _, err := Open(ctx, Options{Repo: repo, Base: "nope"}); err == nil {
+		t.Error("없는 --base는 오류여야 함")
+	}
+
+	other := newRepo(t, "trunk")
+	if _, err := Open(ctx, Options{Repo: other}); err == nil {
+		t.Error("main/master가 없으면 오류여야 함")
+	}
+	if _, err := Open(ctx, Options{Repo: t.TempDir()}); err == nil {
+		t.Error("git 저장소가 아니면 오류여야 함")
+	}
+}
+
+type scenario struct {
+	repo     string
+	stateDir string
+	m        *Manager
+	paths    map[string]string
+}
+
+// buildScenario는 정리 판단의 모든 경우를 가진 저장소를 만든다.
+func buildScenario(t *testing.T) scenario {
+	t.Helper()
+	repo := newRepo(t, "main")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	m := newManager(t, repo, stateDir)
+	ctx := context.Background()
+	paths := map[string]string{}
+	create := func(slug string) string {
+		res, err := m.Create(ctx, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths[slug] = res.Path
+		return res.Path
+	}
+
+	// fast-forward 머지: 머지 후 브랜치 HEAD == main HEAD지만 생성 기록으로 커밋이 있었음을 안다.
+	p := create("ff-merged")
+	commitIn(t, p, "ff.txt", "ff\n")
+	run(t, repo, "merge", "-q", "--ff-only", "steward/ff-merged")
+
+	for _, slug := range []string{"merged", "dirty-tracked", "dirty-untracked", "locked"} {
+		p := create(slug)
+		commitIn(t, p, slug+".txt", slug+"\n")
+		run(t, repo, "merge", "-q", "--no-ff", "-m", "merge "+slug, "steward/"+slug)
+	}
+	writeFile(t, filepath.Join(paths["dirty-tracked"], "dirty-tracked.txt"), "changed\n")
+	writeFile(t, filepath.Join(paths["dirty-untracked"], "sub", "new.txt"), "untracked\n")
+	run(t, repo, "worktree", "lock", "--reason", "working", paths["locked"])
+
+	p = create("unmerged")
+	commitIn(t, p, "unmerged.txt", "x\n")
+
+	// steward/ 접두어가 아닌 머지된 브랜치
+	other := filepath.Join(filepath.Dir(repo), "other-wt")
+	run(t, repo, "worktree", "add", "-q", other, "-b", "feature/other")
+	commitIn(t, other, "other.txt", "o\n")
+	run(t, repo, "merge", "-q", "--no-ff", "-m", "merge other", "feature/other")
+	paths["other"] = other
+
+	// 막 만든 worktree(커밋 없음): 기록이 있는 경우와 없는 경우
+	create("fresh")
+	manual := filepath.Join(filepath.Dir(repo), "repo-wt", "manual")
+	run(t, repo, "worktree", "add", "-q", manual, "-b", "steward/manual", "main")
+	paths["manual"] = manual
+
+	// 고아: 폴더를 지운 worktree
+	orphan := create("orphan")
+	if err := os.RemoveAll(orphan); err != nil {
+		t.Fatal(err)
+	}
+	return scenario{repo: repo, stateDir: stateDir, m: m, paths: paths}
+}
+
+func byBranch[T any](items []T, branch func(T) string) map[string]T {
+	out := map[string]T{}
+	for _, it := range items {
+		out[branch(it)] = it
+	}
+	return out
+}
+
+func TestList(t *testing.T) {
+	sc := buildScenario(t)
+	res, err := sc.m.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Base != "main" || res.Repo != sc.repo {
+		t.Fatalf("결과 = %+v", res)
+	}
+	got := byBranch(res.Worktrees, func(i Info) string { return i.Branch })
+
+	if w := got["main"]; !w.Main || w.Path != sc.repo || w.Steward {
+		t.Errorf("main = %+v", w)
+	}
+	check := func(branch string, merged, dirty, locked, orphan bool) {
+		t.Helper()
+		w, ok := got[branch]
+		if !ok {
+			t.Errorf("%s 없음", branch)
+			return
+		}
+		if w.Merged != merged || w.Dirty != dirty || w.Locked != locked || w.Orphan != orphan {
+			t.Errorf("%s: merged=%v dirty=%v locked=%v orphan=%v, want %v %v %v %v",
+				branch, w.Merged, w.Dirty, w.Locked, w.Orphan, merged, dirty, locked, orphan)
+		}
+	}
+	check("steward/ff-merged", true, false, false, false)
+	check("steward/merged", true, false, false, false)
+	check("steward/dirty-tracked", true, true, false, false)
+	check("steward/dirty-untracked", true, true, false, false)
+	check("steward/locked", true, false, true, false)
+	check("steward/unmerged", false, false, false, false)
+	check("steward/fresh", true, false, false, false)
+	check("steward/orphan", true, false, false, true)
+	check("feature/other", true, false, false, false)
+	if w := got["steward/locked"]; w.LockReason != "working" {
+		t.Errorf("잠금 사유 = %q", w.LockReason)
+	}
+	for branch, w := range got {
+		wantFresh := branch == "steward/fresh" || branch == "steward/manual"
+		if w.Fresh != wantFresh {
+			t.Errorf("%s: fresh=%v, want %v", branch, w.Fresh, wantFresh)
+		}
+	}
+	if w := got["steward/orphan"]; !w.Missing {
+		t.Errorf("고아는 경로 없음으로 표시돼야 함: %+v", w)
+	}
+}
+
+func snapshot(t *testing.T, repo string) string {
+	t.Helper()
+	wt := run(t, repo, "worktree", "list", "--porcelain")
+	br := run(t, repo, "branch", "--list", "--format=%(refname) %(objectname)")
+	return wt + "\n---\n" + br
+}
+
+func TestCleanDryRunChangesNothing(t *testing.T) {
+	sc := buildScenario(t)
+	before := snapshot(t, sc.repo)
+	stateBefore, _ := os.ReadFile(filepath.Join(sc.stateDir, "worktrees.json"))
+
+	rep, err := sc.m.Clean(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Apply || rep.Failed != 0 {
+		t.Fatalf("보고 = %+v", rep)
+	}
+	items := byBranch(rep.Items, func(i CleanItem) string { return i.Branch })
+	want := map[string]string{
+		"steward/ff-merged":       ActionRemove,
+		"steward/merged":          ActionRemove,
+		"steward/dirty-tracked":   ActionSkip,
+		"steward/dirty-untracked": ActionSkip,
+		"steward/locked":          ActionSkip,
+		"steward/unmerged":        ActionSkip,
+		"steward/fresh":           ActionSkip,
+		"steward/manual":          ActionSkip,
+		"steward/orphan":          ActionPrune,
+		"feature/other":           ActionSkip,
+	}
+	if len(items) != len(want) {
+		t.Errorf("항목 수 = %d, want %d: %+v", len(items), len(want), rep.Items)
+	}
+	for branch, action := range want {
+		it, ok := items[branch]
+		if !ok {
+			t.Errorf("%s 없음", branch)
+			continue
+		}
+		if it.Action != action || it.Reason == "" || it.Done {
+			t.Errorf("%s: %+v, want action %s", branch, it, action)
+		}
+	}
+	if !strings.Contains(items["steward/fresh"].Reason, "새 worktree") || !strings.Contains(items["steward/manual"].Reason, "새 worktree") {
+		t.Errorf("새 worktree 사유가 없음: %q / %q", items["steward/fresh"].Reason, items["steward/manual"].Reason)
+	}
+
+	if after := snapshot(t, sc.repo); after != before {
+		t.Fatalf("dry-run이 저장소를 바꿈\n전:\n%s\n후:\n%s", before, after)
+	}
+	stateAfter, _ := os.ReadFile(filepath.Join(sc.stateDir, "worktrees.json"))
+	if string(stateAfter) != string(stateBefore) {
+		t.Fatal("dry-run이 상태 파일을 바꿈")
+	}
+	for name, p := range sc.paths {
+		if name == "orphan" {
+			continue
+		}
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s 폴더가 사라짐", name)
+		}
+	}
+}
+
+func TestCleanApply(t *testing.T) {
+	sc := buildScenario(t)
+	ctx := context.Background()
+	rep, err := sc.m.Clean(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Failed != 0 {
+		t.Fatalf("실패 항목: %+v", rep.Items)
+	}
+
+	branches := strings.Fields(run(t, sc.repo, "branch", "--list", "--format=%(refname:short)"))
+	sort.Strings(branches)
+	has := map[string]bool{}
+	for _, b := range branches {
+		has[b] = true
+	}
+	for _, gone := range []string{"steward/merged", "steward/ff-merged"} {
+		if has[gone] {
+			t.Errorf("%s 브랜치가 남음", gone)
+		}
+		if _, err := os.Stat(sc.paths[strings.TrimPrefix(gone, "steward/")]); err == nil {
+			t.Errorf("%s 폴더가 남음", gone)
+		}
+		if _, ok, _ := state.Open(sc.stateDir).GetWorktree(sc.repo, gone); ok {
+			t.Errorf("%s 상태 기록이 남음", gone)
+		}
+	}
+	for _, kept := range []string{"dirty-tracked", "dirty-untracked", "locked", "unmerged", "fresh", "manual", "other"} {
+		if _, err := os.Stat(sc.paths[kept]); err != nil {
+			t.Errorf("%s 폴더가 지워짐", kept)
+		}
+	}
+	for _, kept := range []string{"steward/dirty-tracked", "steward/dirty-untracked", "steward/locked", "steward/unmerged", "steward/fresh", "steward/manual", "feature/other", "steward/orphan"} {
+		if !has[kept] {
+			t.Errorf("%s 브랜치가 지워짐", kept)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(sc.paths["dirty-untracked"], "sub", "new.txt")); string(b) != "untracked\n" {
+		t.Error("추적 안 된 파일이 사라짐")
+	}
+
+	// 고아는 prune으로 등록이 사라진다.
+	list, err := sc.m.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range list.Worktrees {
+		if w.Orphan {
+			t.Errorf("prune 후에도 고아가 남음: %+v", w)
+		}
+	}
+
+	// 다시 돌리면 지울 것이 없다.
+	again, err := sc.m.Clean(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range again.Items {
+		if it.Action != ActionSkip {
+			t.Errorf("두 번째 정리에서 대상이 나옴: %+v", it)
+		}
+	}
+}
+
+func TestCleanReportsBranchDeleteFailure(t *testing.T) {
+	// origin/main에만 머지되고 로컬 main은 뒤처진 경우: 머지된 것으로 판단하지만
+	// git branch -d가 거부하면 강제로 지우지 않고 실패로 보고한다.
+	repo := newRepo(t, "main")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	m := newManager(t, repo, stateDir)
+	ctx := context.Background()
+	res, err := m.Create(ctx, "remote-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, res.Path, "r.txt", "r\n")
+	run(t, repo, "update-ref", "refs/remotes/origin/main", run(t, res.Path, "rev-parse", "HEAD"))
+
+	m = newManager(t, repo, stateDir)
+	rep, err := m.Clean(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Failed != 1 || len(rep.Items) != 1 || rep.Items[0].Error == "" {
+		t.Fatalf("실패가 보고돼야 함: %+v", rep)
+	}
+	if !strings.Contains(run(t, repo, "branch", "--list"), "steward/remote-only") {
+		t.Fatal("-D로 강제 삭제하면 안 됨")
+	}
+	if _, err := os.Stat(res.Path); err != nil {
+		t.Fatal("브랜치를 지울 수 없으면 worktree도 남겨야 함")
+	}
+}
+
+func TestGitIgnoresInheritedRepoEnv(t *testing.T) {
+	repo := newRepo(t, "main")
+	other := newRepo(t, "main")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(other, ".git", "index"))
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(other, ".git"))
+	if got := run(t, repo, "rev-parse", "--show-toplevel"); got != repo {
+		t.Fatalf("부모의 GIT_* 환경이 -C 대상을 덮어씀: %q, want %q", got, repo)
+	}
+}
+
+func TestUnrecordedWorktreeFromOldBaseIsKept(t *testing.T) {
+	// 생성 기록 없이 예전 main 커밋에서 만든 worktree(커밋 없음)는 main HEAD와 달라도 지우지 않는다.
+	repo := newRepo(t, "main")
+	oldBase := run(t, repo, "rev-parse", "HEAD")
+	commitIn(t, repo, "later.txt", "later\n")
+	manual := filepath.Join(filepath.Dir(repo), "repo-wt", "old-base")
+	run(t, repo, "worktree", "add", "-q", manual, "-b", "steward/old-base", oldBase)
+
+	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	rep, err := m.Clean(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip || !strings.Contains(rep.Items[0].Reason, "새 worktree") {
+		t.Fatalf("기록 없는 오래된 base worktree는 건너뛰어야 함: %+v", rep.Items)
+	}
+	if _, err := os.Stat(manual); err != nil {
+		t.Fatal("worktree가 지워짐")
+	}
+	if !strings.Contains(run(t, repo, "branch", "--list"), "steward/old-base") {
+		t.Fatal("브랜치가 지워짐")
+	}
+}
+
+func TestUnrecordedMergedViaMergeCommitIsRemoved(t *testing.T) {
+	// 기록이 없어도 머지 커밋으로 들어간 작업 커밋(first-parent 밖)은 정리 대상이다.
+	repo := newRepo(t, "main")
+	p := filepath.Join(filepath.Dir(repo), "repo-wt", "worked")
+	run(t, repo, "worktree", "add", "-q", p, "-b", "steward/worked", "main")
+	commitIn(t, p, "w.txt", "w\n")
+	run(t, repo, "merge", "-q", "--no-ff", "-m", "merge worked", "steward/worked")
+
+	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	rep, err := m.Clean(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove {
+		t.Fatalf("머지 커밋으로 들어간 브랜치는 정리 대상이어야 함: %+v", rep.Items)
+	}
+}
+
+func TestRemoveRechecksBeforeDelete(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]func(t *testing.T, path string){
+		"새 커밋":      func(t *testing.T, path string) { commitIn(t, path, "late.txt", "late\n") },
+		"추적 안 된 파일": func(t *testing.T, path string) { writeFile(t, filepath.Join(path, "late.txt"), "late\n") },
+		"브랜치 전환":    func(t *testing.T, path string) { run(t, path, "switch", "-q", "-c", "steward/other") },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := newRepo(t, "main")
+			m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+			res, err := m.Create(ctx, "racy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			commitIn(t, res.Path, "r.txt", "r\n")
+			run(t, repo, "merge", "-q", "--no-ff", "-m", "merge racy", "steward/racy")
+
+			rep, err := m.Clean(ctx, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove {
+				t.Fatalf("판단 단계에서는 삭제 대상이어야 함: %+v", rep.Items)
+			}
+			it := rep.Items[0]
+
+			mutate(t, res.Path) // 판단과 삭제 사이에 워커가 작업함
+
+			if err := m.remove(ctx, &it); err == nil {
+				t.Fatal("판단 이후 바뀐 worktree는 삭제를 거부해야 함")
+			}
+			if _, err := os.Stat(filepath.Join(res.Path, "r.txt")); err != nil {
+				t.Fatal("worktree가 지워짐")
+			}
+			if !strings.Contains(run(t, repo, "branch", "--list"), "steward/racy") {
+				t.Fatal("브랜치가 지워짐")
+			}
+		})
+	}
+}

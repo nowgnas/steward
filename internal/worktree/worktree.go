@@ -1,0 +1,538 @@
+// Package worktree는 steward 워커용 git worktree의 생성·조회·정리를 맡는다.
+// 정리는 삭제하지 않는 쪽으로 판단하며 `git worktree remove`(--force 없음)와
+// `git branch -d`(-D 아님)만 쓴다.
+package worktree
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/nowgnas/steward/internal/state"
+)
+
+// BranchPrefix는 steward가 만드는 브랜치의 접두어다.
+const BranchPrefix = "steward/"
+
+// ErrInvalidSlug는 slug 규칙 위반이다(사용법 오류).
+var ErrInvalidSlug = errors.New("slug는 소문자·숫자·하이픈만, 하이픈으로 시작하지 않고 63자 이하여야 합니다")
+
+var slugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// ValidSlug는 slug 규칙을 확인한다.
+func ValidSlug(slug string) bool { return slugPattern.MatchString(slug) }
+
+// Options는 모든 wt 명령의 공통 입력이다.
+type Options struct {
+	Repo        string // 저장소 안의 아무 경로. 비면 현재 디렉토리
+	Base        string // 기본 브랜치. 비면 자동 판별
+	WorktreeDir string // worktree 상위 폴더. 비면 ../<repo>-wt
+	StateDir    string
+	Now         func() time.Time
+}
+
+// Manager는 한 저장소의 worktree를 다룬다.
+type Manager struct {
+	mainRoot string // 메인 worktree 경로(심볼릭 링크 해제)
+	base     string
+	baseRefs []string // 머지 판단에 쓰는 ref: <base>, origin/<base>(있으면)
+	wtDir    string
+	store    *state.Store
+	now      func() time.Time
+}
+
+// Open은 저장소를 찾고 기본 브랜치를 판별한다.
+func Open(ctx context.Context, opts Options) (*Manager, error) {
+	repo := opts.Repo
+	if repo == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		repo = wd
+	}
+	mainRoot, err := mainWorktreeRoot(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	m := &Manager{mainRoot: mainRoot, now: opts.Now}
+	if m.now == nil {
+		m.now = time.Now
+	}
+	if opts.StateDir != "" {
+		m.store = state.Open(opts.StateDir)
+	}
+	m.wtDir = opts.WorktreeDir
+	if m.wtDir == "" {
+		m.wtDir = filepath.Join(filepath.Dir(mainRoot), filepath.Base(mainRoot)+"-wt")
+	}
+
+	base, err := m.detectBase(ctx, opts.Base)
+	if err != nil {
+		return nil, err
+	}
+	m.base = base
+	for _, ref := range []string{"refs/heads/" + base, "refs/remotes/origin/" + base} {
+		if m.refExists(ctx, ref) {
+			m.baseRefs = append(m.baseRefs, ref)
+		}
+	}
+	return m, nil
+}
+
+// MainRoot는 메인 worktree 경로다.
+func (m *Manager) MainRoot() string { return m.mainRoot }
+
+// Base는 판별된 기본 브랜치 이름이다.
+func (m *Manager) Base() string { return m.base }
+
+// mainWorktreeRoot는 `git rev-parse --git-common-dir`로 메인 저장소를 찾는다.
+// 다른 worktree 안에서 실행해도 같은 메인 저장소를 가리킨다.
+func mainWorktreeRoot(ctx context.Context, repo string) (string, error) {
+	out, err := git(ctx, repo, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", fmt.Errorf("git 저장소가 아닙니다(%s): %w", repo, err)
+	}
+	common := out
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(repo, common)
+	}
+	common, err = filepath.EvalSymlinks(common)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Base(common) != ".git" {
+		return "", fmt.Errorf("bare 저장소나 별도 git 폴더 구성은 지원하지 않습니다: %s", common)
+	}
+	return filepath.Dir(common), nil
+}
+
+// detectBase는 --base → origin/HEAD → main → master 순서로 기본 브랜치를 정한다.
+func (m *Manager) detectBase(ctx context.Context, explicit string) (string, error) {
+	if explicit != "" {
+		if !m.branchExists(ctx, explicit) {
+			return "", fmt.Errorf("기본 브랜치 %q를 찾을 수 없습니다(로컬·origin 모두 없음)", explicit)
+		}
+		return explicit, nil
+	}
+	if out, err := git(ctx, m.mainRoot, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		if b, ok := strings.CutPrefix(out, "origin/"); ok && b != "" && m.branchExists(ctx, b) {
+			return b, nil
+		}
+	}
+	for _, b := range []string{"main", "master"} {
+		if m.branchExists(ctx, b) {
+			return b, nil
+		}
+	}
+	return "", errors.New("기본 브랜치를 찾지 못했습니다. --base로 지정해 주세요")
+}
+
+func (m *Manager) branchExists(ctx context.Context, b string) bool {
+	return m.refExists(ctx, "refs/heads/"+b) || m.refExists(ctx, "refs/remotes/origin/"+b)
+}
+
+func (m *Manager) refExists(ctx context.Context, ref string) bool {
+	_, err := git(ctx, m.mainRoot, "show-ref", "--verify", "--quiet", ref)
+	return err == nil
+}
+
+func (m *Manager) resolveCommit(ctx context.Context, ref string) (string, error) {
+	return git(ctx, m.mainRoot, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+}
+
+// CreateResult는 `wt create` 결과다.
+type CreateResult struct {
+	Slug       string `json:"slug"`
+	Branch     string `json:"branch"`
+	Path       string `json:"path"`
+	Base       string `json:"base"`
+	BaseCommit string `json:"baseCommit"`
+}
+
+// Create는 `<wtDir>/<slug>`에 `steward/<slug>` 브랜치로 worktree를 만들고 base 커밋을 기록한다.
+func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error) {
+	if !ValidSlug(slug) {
+		return CreateResult{}, fmt.Errorf("%w: %q", ErrInvalidSlug, slug)
+	}
+	branch := BranchPrefix + slug
+	if m.refExists(ctx, "refs/heads/"+branch) {
+		return CreateResult{}, fmt.Errorf("브랜치 %s가 이미 있습니다", branch)
+	}
+	path := filepath.Join(m.wtDir, slug)
+	if _, err := os.Lstat(path); err == nil {
+		return CreateResult{}, fmt.Errorf("worktree 위치가 이미 있습니다: %s", path)
+	}
+
+	baseRef := m.baseRefs[0]
+	baseCommit, err := m.resolveCommit(ctx, baseRef)
+	if err != nil {
+		return CreateResult{}, fmt.Errorf("기본 브랜치 커밋을 찾을 수 없습니다(%s): %w", baseRef, err)
+	}
+	if err := os.MkdirAll(m.wtDir, 0o755); err != nil {
+		return CreateResult{}, err
+	}
+	// 시작점을 SHA로 주어 기록한 base 커밋과 실제 분기점이 항상 같게 한다.
+	if _, err := git(ctx, m.mainRoot, "worktree", "add", path, "-b", branch, baseCommit); err != nil {
+		return CreateResult{}, fmt.Errorf("worktree 생성 실패: %w", err)
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	res := CreateResult{Slug: slug, Branch: branch, Path: path, Base: m.base, BaseCommit: baseCommit}
+	if m.store != nil {
+		err := m.store.PutWorktree(state.Worktree{
+			Slug: slug, Branch: branch, Path: path, RepoRoot: m.mainRoot,
+			Base: m.base, BaseCommit: baseCommit, CreatedAt: m.now().UTC(),
+		})
+		if err != nil {
+			return res, fmt.Errorf("worktree는 만들었지만 상태 기록에 실패했습니다: %w", err)
+		}
+	}
+	return res, nil
+}
+
+// Info는 worktree 하나의 상태다.
+type Info struct {
+	Path       string   `json:"path"`
+	Branch     string   `json:"branch,omitempty"`
+	Head       string   `json:"head,omitempty"`
+	Main       bool     `json:"main"`
+	Detached   bool     `json:"detached,omitempty"`
+	Steward    bool     `json:"steward"`
+	Merged     bool     `json:"merged"`
+	MergedInto []string `json:"mergedInto,omitempty"`
+	Fresh      bool     `json:"fresh"` // 생성 후 커밋이 없는 새 worktree(머지된 것처럼 보이지만 정리 대상 아님)
+	Dirty      bool     `json:"dirty"`
+	Locked     bool     `json:"locked"`
+	LockReason string   `json:"lockReason,omitempty"`
+	Prunable   bool     `json:"prunable"`
+	Missing    bool     `json:"missing"`
+	Orphan     bool     `json:"orphan"`
+	Error      string   `json:"error,omitempty"`
+}
+
+// ListResult는 `wt list` 결과다.
+type ListResult struct {
+	Repo      string `json:"repo"`
+	Base      string `json:"base"`
+	Worktrees []Info `json:"worktrees"`
+}
+
+// List는 `git worktree list --porcelain`과 각 worktree의 상태를 모은다.
+// 머지 판단에 원격을 새로 받지 않는다(자동 fetch 없음).
+func (m *Manager) List(ctx context.Context) (ListResult, error) {
+	out, err := git(ctx, m.mainRoot, "worktree", "list", "--porcelain")
+	if err != nil {
+		return ListResult{}, err
+	}
+	infos := parsePorcelain(out)
+	for i := range infos {
+		m.inspect(ctx, &infos[i], i == 0)
+	}
+	return ListResult{Repo: m.mainRoot, Base: m.base, Worktrees: infos}, nil
+}
+
+func parsePorcelain(out string) []Info {
+	var infos []Info
+	var cur *Info
+	for _, line := range strings.Split(out, "\n") {
+		key, val, _ := strings.Cut(line, " ")
+		switch key {
+		case "worktree":
+			infos = append(infos, Info{Path: val})
+			cur = &infos[len(infos)-1]
+		case "HEAD":
+			if cur != nil {
+				cur.Head = val
+			}
+		case "branch":
+			if cur != nil {
+				cur.Branch = strings.TrimPrefix(val, "refs/heads/")
+			}
+		case "detached":
+			if cur != nil {
+				cur.Detached = true
+			}
+		case "locked":
+			if cur != nil {
+				cur.Locked = true
+				cur.LockReason = val
+			}
+		case "prunable":
+			if cur != nil {
+				cur.Prunable = true
+			}
+		}
+	}
+	return infos
+}
+
+func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
+	if real, err := filepath.EvalSymlinks(w.Path); err == nil {
+		w.Path = real
+	}
+	w.Main = first || w.Path == m.mainRoot
+	w.Steward = strings.HasPrefix(w.Branch, BranchPrefix)
+	if _, err := os.Stat(w.Path); err != nil {
+		w.Missing = true
+	}
+	w.Orphan = w.Prunable || w.Missing
+
+	if !w.Orphan {
+		out, err := git(ctx, w.Path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")
+		if err != nil {
+			// 상태를 알 수 없으면 변경이 있는 것으로 보고 지우지 않는다.
+			w.Dirty = true
+			w.Error = "변경 사항 확인 실패: " + err.Error()
+		} else {
+			w.Dirty = out != ""
+		}
+	}
+	if w.Main || w.Head == "" {
+		return
+	}
+	for _, ref := range m.baseRefs {
+		if m.isAncestor(ctx, w.Head, ref) {
+			w.MergedInto = append(w.MergedInto, strings.TrimPrefix(strings.TrimPrefix(ref, "refs/heads/"), "refs/remotes/"))
+		}
+	}
+	w.Merged = len(w.MergedInto) > 0
+	if w.Merged && !w.Orphan {
+		w.Fresh, _ = m.isFresh(ctx, *w)
+	}
+}
+
+func (m *Manager) isAncestor(ctx context.Context, commit, ref string) bool {
+	_, err := git(ctx, m.mainRoot, "merge-base", "--is-ancestor", commit, ref)
+	return err == nil
+}
+
+// 정리 동작.
+const (
+	ActionRemove = "remove"
+	ActionPrune  = "prune"
+	ActionSkip   = "skip"
+)
+
+// CleanItem은 worktree 하나의 정리 판단이다.
+type CleanItem struct {
+	Path   string `json:"path"`
+	Branch string `json:"branch,omitempty"`
+	Head   string `json:"head,omitempty"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
+	Done   bool   `json:"done"`
+	Error  string `json:"error,omitempty"`
+}
+
+// CleanReport는 `wt clean` 결과다.
+type CleanReport struct {
+	Repo   string      `json:"repo"`
+	Base   string      `json:"base"`
+	Apply  bool        `json:"apply"`
+	Items  []CleanItem `json:"items"`
+	Failed int         `json:"failed"`
+}
+
+// Clean은 정리 대상을 판단하고, apply가 참이면 실제로 지운다.
+func (m *Manager) Clean(ctx context.Context, apply bool) (CleanReport, error) {
+	list, err := m.List(ctx)
+	if err != nil {
+		return CleanReport{}, err
+	}
+	rep := CleanReport{Repo: m.mainRoot, Base: m.base, Apply: apply}
+	for _, w := range list.Worktrees {
+		if w.Main {
+			continue
+		}
+		item := CleanItem{Path: w.Path, Branch: w.Branch, Head: w.Head}
+		item.Action, item.Reason = m.decide(ctx, w)
+		rep.Items = append(rep.Items, item)
+	}
+	if !apply {
+		return rep, nil
+	}
+
+	pruned := false
+	for i := range rep.Items {
+		it := &rep.Items[i]
+		switch it.Action {
+		case ActionRemove:
+			if err := m.remove(ctx, it); err != nil {
+				it.Error = err.Error()
+				rep.Failed++
+				continue
+			}
+			it.Done = true
+		case ActionPrune:
+			if !pruned {
+				if _, err := git(ctx, m.mainRoot, "worktree", "prune"); err != nil {
+					it.Error = err.Error()
+					rep.Failed++
+					continue
+				}
+				pruned = true
+			}
+			it.Done = true
+		}
+	}
+	return rep, nil
+}
+
+// decide는 삭제 조건을 하나라도 만족하지 못하면 skip과 사유를 돌려준다.
+func (m *Manager) decide(ctx context.Context, w Info) (string, string) {
+	if w.Orphan {
+		if w.Locked {
+			return ActionSkip, "고아 worktree지만 잠겨 있음(git worktree unlock 후 prune)"
+		}
+		return ActionPrune, "고아 worktree(폴더 없음 또는 prunable): git worktree prune 대상"
+	}
+	switch {
+	case !w.Steward:
+		return ActionSkip, "steward/ 브랜치가 아님"
+	case w.Locked:
+		return ActionSkip, "잠긴 worktree"
+	case w.Error != "":
+		return ActionSkip, w.Error
+	case w.Dirty:
+		return ActionSkip, "커밋하지 않은 변경 있음(추적 안 된 파일 포함)"
+	case !w.Merged:
+		return ActionSkip, fmt.Sprintf("%s에 머지되지 않음", m.base)
+	}
+	if fresh, why := m.isFresh(ctx, w); fresh {
+		return ActionSkip, why
+	}
+	return ActionRemove, fmt.Sprintf("%s에 머지됨(%s)", m.base, strings.Join(w.MergedInto, ", "))
+}
+
+// isFresh는 아직 커밋이 하나도 없는 새 worktree인지 본다. 이런 브랜치는
+// 기본 브랜치의 조상이라 머지된 것처럼 보이므로 지우면 안 된다.
+func (m *Manager) isFresh(ctx context.Context, w Info) (bool, string) {
+	if m.store != nil {
+		rec, ok, err := m.store.GetWorktree(m.mainRoot, w.Branch)
+		if err != nil {
+			return true, "상태 파일을 읽을 수 없어 판단 보류: " + err.Error()
+		}
+		if ok {
+			if rec.BaseCommit == w.Head {
+				return true, "새 worktree(생성 후 커밋 없음)"
+			}
+			return false, ""
+		}
+	}
+	// 기록이 없으면 언제 만든 worktree인지 모른다. HEAD가 기본 브랜치의 first-parent 직계
+	// 커밋이면 오래된 base에서 만든 뒤 아직 커밋하지 않은 worktree일 수 있으므로 건너뛴다.
+	// (머지 커밋을 거쳐 들어간 작업 브랜치 커밋은 first-parent 경로에 없다.)
+	for _, ref := range m.baseRefs {
+		onFirstParent, err := m.onFirstParent(ctx, w.Head, ref)
+		if err != nil {
+			return true, "기본 브랜치 이력을 확인할 수 없어 판단 보류: " + err.Error()
+		}
+		if onFirstParent {
+			return true, "새 worktree로 추정(생성 기록 없음, 브랜치 HEAD가 기본 브랜치 직계 커밋)"
+		}
+	}
+	return false, ""
+}
+
+func (m *Manager) onFirstParent(ctx context.Context, commit, ref string) (bool, error) {
+	out, err := git(ctx, m.mainRoot, "rev-list", "--first-parent", ref)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if line == commit {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *Manager) remove(ctx context.Context, it *CleanItem) error {
+	// git branch -d는 메인 worktree의 HEAD 기준으로 머지 여부를 본다. 거부될 브랜치의
+	// worktree만 먼저 지워지는 일이 없도록 삭제 전에 같은 조건을 확인한다.
+	if !m.isAncestor(ctx, it.Head, "HEAD") {
+		return errors.New("메인 worktree의 HEAD에 머지되지 않아 git branch -d가 거부합니다(로컬 기본 브랜치를 최신으로 맞춘 뒤 다시 실행)")
+	}
+	if err := recheckUnchanged(ctx, it); err != nil {
+		return err
+	}
+	if _, err := git(ctx, m.mainRoot, "worktree", "remove", it.Path); err != nil {
+		return fmt.Errorf("worktree 삭제 실패: %w", err)
+	}
+	if _, err := git(ctx, m.mainRoot, "branch", "-d", it.Branch); err != nil {
+		return fmt.Errorf("worktree는 지웠지만 브랜치 삭제 실패: %w", err)
+	}
+	if m.store != nil {
+		if err := m.store.DeleteWorktree(m.mainRoot, it.Branch); err != nil {
+			return fmt.Errorf("삭제했지만 상태 기록 정리 실패: %w", err)
+		}
+	}
+	return nil
+}
+
+// recheckUnchanged는 판단 이후 worktree가 바뀌었는지(브랜치 전환, 새 커밋, 새 변경)
+// 삭제 직전에 다시 확인한다. 판단과 삭제 사이에 워커가 작업한 내용을 지우지 않기 위해서다.
+func recheckUnchanged(ctx context.Context, it *CleanItem) error {
+	branch, err := git(ctx, it.Path, "symbolic-ref", "--short", "HEAD")
+	if err != nil {
+		return fmt.Errorf("삭제 직전 브랜치 확인 실패: %w", err)
+	}
+	if branch != it.Branch {
+		return fmt.Errorf("판단 이후 브랜치가 바뀌어 삭제하지 않았습니다(%s → %s)", it.Branch, branch)
+	}
+	head, err := git(ctx, it.Path, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("삭제 직전 HEAD 확인 실패: %w", err)
+	}
+	if head != it.Head {
+		return fmt.Errorf("판단 이후 새 커밋이 생겨 삭제하지 않았습니다(%s → %s)", it.Head, head)
+	}
+	status, err := git(ctx, it.Path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return fmt.Errorf("삭제 직전 변경 사항 확인 실패: %w", err)
+	}
+	if status != "" {
+		return errors.New("판단 이후 커밋하지 않은 변경이 생겨 삭제하지 않았습니다")
+	}
+	return nil
+}
+
+// isolatedEnv는 부모 프로세스의 GIT_DIR 등이 -C 대상 저장소를 덮어쓰지 않도록 뺀 환경이다.
+func isolatedEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+}
+
+// git은 dir에서 git을 실행하고 앞뒤 공백을 뺀 stdout을 돌려준다.
+func git(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = isolatedEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
