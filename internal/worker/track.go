@@ -100,6 +100,9 @@ func Add(cur []state.Worker, w state.Worker, max int, now time.Time) ([]state.Wo
 type Change struct {
 	Status  *string
 	Session *string
+	Model   *string
+	// PID는 worker run이 띄운 프로세스 번호다(0이면 지움).
+	PID *int
 }
 
 // Update는 slug의 기록을 바꾸고 갱신 시각을 now로 둔다. 바꿀 값이 없으면 갱신 시각만 바꾼다(살아 있음 표시).
@@ -131,6 +134,12 @@ func Update(cur []state.Worker, slug string, ch Change, max int, force bool, now
 	}
 	if ch.Session != nil {
 		w.Session = *ch.Session
+	}
+	if ch.Model != nil {
+		w.Model = *ch.Model
+	}
+	if ch.PID != nil {
+		w.PID = *ch.PID
 	}
 	w.UpdatedAt = now.UTC().Truncate(time.Second)
 	next := append([]state.Worker(nil), cur...)

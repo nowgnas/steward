@@ -1,0 +1,317 @@
+// Package status는 워커·CLI 쿨다운·worktree·이벤트를 한 화면(단일 터미널)에 모은다.
+// 상태 파일과 git만 읽고 상태 데이터는 바꾸지 않는다(읽기용 잠금 파일만 만들 수 있다).
+package status
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/nowgnas/steward/internal/config"
+	"github.com/nowgnas/steward/internal/route"
+	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/worker"
+	"github.com/nowgnas/steward/internal/worktree"
+)
+
+// Version은 --json 스냅샷 스키마 버전이다.
+const Version = 1
+
+// recentGateWindow 안의 리뷰 게이트 불통과·판단 불가만 확인 필요로 올린다.
+const recentGateWindow = 24 * time.Hour
+
+// 확인 필요 항목 종류.
+const (
+	AttentionStateError  = "state_error"  // 상태 파일을 읽지 못함
+	AttentionBlocked     = "blocked"      // 막힘
+	AttentionReviewGate  = "review_gate"  // 최근 리뷰 게이트 불통과·판단 불가
+	AttentionProcessGone = "process_gone" // 기록된 PID의 프로세스가 없음
+	AttentionStale       = "stale"        // 활성 상태인데 오래 갱신 없음
+	AttentionReview      = "review"       // 리뷰 대기
+)
+
+// displayCLIs는 화면에 보여 주는 CLI 순서다.
+var displayCLIs = []string{config.CLIClaude, config.CLICodex, config.CLIAgy}
+
+var defaultModels = map[string]string{
+	config.CLIClaude: route.ModelClaude,
+	config.CLICodex:  route.ModelCodex,
+	config.CLIAgy:    route.ModelAgy,
+}
+
+// Input은 Collect의 입력이다.
+type Input struct {
+	StateDir    string
+	Repo        string // worktree를 볼 저장소 안의 경로. 비면 현재 폴더
+	WorktreeDir string
+	Events      int // 보여 줄 최근 이벤트 수(0이면 없음)
+	Models      map[string]string
+	StaleIdle   time.Duration
+	MaxWorkers  int
+	Now         time.Time
+	// Alive는 PID가 살아 있는지 본다. 비면 ProcessAlive.
+	Alive func(pid int) bool
+}
+
+// Snapshot은 한 시점의 전체 상태다(`steward status --json` 출력).
+type Snapshot struct {
+	Version     int           `json:"version"`
+	GeneratedAt time.Time     `json:"generatedAt"`
+	MaxWorkers  int           `json:"maxWorkers"`
+	Attention   []Attention   `json:"attention"`
+	Workers     []Worker      `json:"workers"`
+	CLIs        []CLI         `json:"clis"`
+	Repo        Repo          `json:"repo"`
+	Worktrees   []Worktree    `json:"worktrees"`
+	Events      []state.Event `json:"events"`
+	Errors      []string      `json:"errors"`
+}
+
+// Attention은 사람이 확인해야 할 항목 하나다.
+type Attention struct {
+	Kind    string `json:"kind"`
+	Slug    string `json:"slug,omitempty"`
+	Message string `json:"message"`
+}
+
+// Worker는 워커 기록 하나의 표시용 값이다.
+type Worker struct {
+	Slug           string    `json:"slug"`
+	Status         string    `json:"status"`
+	CLI            string    `json:"cli"`
+	Model          string    `json:"model,omitempty"`
+	Branch         string    `json:"branch,omitempty"`
+	Worktree       string    `json:"worktree,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+	ElapsedSeconds int64     `json:"elapsedSeconds"`
+	IdleSeconds    int64     `json:"idleSeconds"`
+	PID            int       `json:"pid,omitempty"`
+	// Alive는 PID가 있을 때만 채운다.
+	Alive *bool `json:"alive,omitempty"`
+	Stale bool  `json:"stale"`
+}
+
+// CLI는 CLI 하나의 가용 여부다.
+type CLI struct {
+	CLI              string     `json:"cli"`
+	Model            string     `json:"model"`
+	Available        bool       `json:"available"`
+	Until            *time.Time `json:"until,omitempty"`
+	RemainingSeconds int64      `json:"remainingSeconds,omitempty"`
+}
+
+// Repo는 worktree를 조회한 저장소다.
+type Repo struct {
+	Path   string `json:"path,omitempty"`
+	InRepo bool   `json:"inRepo"`
+	Base   string `json:"base,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// Worktree는 steward/ worktree 하나와 정리 가능 여부(wt clean dry-run 판단)다.
+type Worktree struct {
+	Slug      string `json:"slug"`
+	Branch    string `json:"branch"`
+	Path      string `json:"path"`
+	Cleanable bool   `json:"cleanable"`
+	Action    string `json:"action"`
+	Reason    string `json:"reason"`
+}
+
+// ProcessAlive는 pid 프로세스가 있는지 신호 0으로 본다(darwin·linux 공통).
+// 다른 사용자의 프로세스(EPERM)도 살아 있는 것으로 본다.
+func ProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// Collect는 상태 파일과 git에서 스냅샷을 만든다. 일부를 읽지 못해도 멈추지 않고 Errors에 남긴다.
+func Collect(ctx context.Context, in Input) Snapshot {
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	alive := in.Alive
+	if alive == nil {
+		alive = ProcessAlive
+	}
+	s := Snapshot{
+		Version: Version, GeneratedAt: now.UTC().Truncate(time.Second), MaxWorkers: in.MaxWorkers,
+		Attention: []Attention{}, Workers: []Worker{}, CLIs: []CLI{}, Worktrees: []Worktree{},
+		Events: []state.Event{}, Errors: []string{},
+	}
+	store := state.Open(in.StateDir)
+
+	workers, err := store.ListWorkers()
+	if err != nil {
+		s.addError("워커 기록", err)
+	}
+	for _, w := range workers {
+		s.Workers = append(s.Workers, workerView(w, now, in.StaleIdle, alive))
+	}
+
+	limits, err := store.ListLimits()
+	if err != nil {
+		s.addError("쿨다운 기록", err)
+	}
+	active := route.Active(limits, now)
+	for _, cli := range displayCLIs {
+		c := CLI{CLI: cli, Model: defaultModels[cli], Available: true}
+		if m, ok := in.Models[cli]; ok {
+			c.Model = m
+		}
+		if until, ok := active[cli]; ok {
+			c.Available, c.Until = false, &until
+			c.RemainingSeconds = int64(until.Sub(now).Seconds())
+		}
+		s.CLIs = append(s.CLIs, c)
+	}
+
+	events, err := store.ListEvents(0)
+	if err != nil {
+		s.addError("이벤트 로그", err)
+	}
+	if in.Events > 0 {
+		start := len(events) - in.Events
+		if start < 0 {
+			start = 0
+		}
+		for i := len(events) - 1; i >= start; i-- {
+			s.Events = append(s.Events, events[i])
+		}
+	}
+
+	s.collectWorktrees(ctx, in)
+	s.buildAttention(events, now)
+	return s
+}
+
+func (s *Snapshot) addError(what string, err error) {
+	s.Errors = append(s.Errors, fmt.Sprintf("%s를 읽지 못했습니다: %v", what, err))
+}
+
+func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive func(int) bool) Worker {
+	v := Worker{
+		Slug: w.Slug, Status: w.Status, CLI: w.CLI, Model: w.Model, Branch: w.Branch, Worktree: w.Worktree,
+		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt, PID: w.PID,
+		ElapsedSeconds: nonNegative(now.Sub(w.CreatedAt)), IdleSeconds: nonNegative(now.Sub(w.UpdatedAt)),
+	}
+	running := false
+	if w.PID > 0 {
+		running = alive(w.PID)
+		v.Alive = &running
+	}
+	// worker run이 띄운 프로세스가 살아 있으면 갱신이 없어도 일하는 중으로 본다.
+	v.Stale = worker.Active(w.Status) && staleIdle > 0 && now.Sub(w.UpdatedAt) > staleIdle && !running
+	return v
+}
+
+func nonNegative(d time.Duration) int64 {
+	if d < 0 {
+		return 0
+	}
+	return int64(d.Seconds())
+}
+
+func (s *Snapshot) collectWorktrees(ctx context.Context, in Input) {
+	repo := in.Repo
+	if repo == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			s.Repo.Error = "현재 폴더를 알 수 없습니다: " + err.Error()
+			return
+		}
+		repo = wd
+	}
+	m, err := worktree.Open(ctx, worktree.Options{Repo: repo, WorktreeDir: in.WorktreeDir, StateDir: in.StateDir})
+	if errors.Is(err, worktree.ErrNotRepo) {
+		return // git 저장소 밖: 오류가 아니라 표시만 다르게 한다
+	}
+	s.Repo.InRepo = true
+	if err != nil {
+		s.Repo.Error = err.Error()
+		return
+	}
+	s.Repo.Path, s.Repo.Base = m.MainRoot(), m.Base()
+	rep, err := m.Clean(ctx, false) // dry-run: wt clean과 같은 판단, 아무것도 지우지 않음
+	if err != nil {
+		s.Repo.Error = err.Error()
+		return
+	}
+	for _, it := range rep.Items {
+		if !strings.HasPrefix(it.Branch, worktree.BranchPrefix) {
+			continue
+		}
+		s.Worktrees = append(s.Worktrees, Worktree{
+			Slug: strings.TrimPrefix(it.Branch, worktree.BranchPrefix), Branch: it.Branch, Path: it.Path,
+			Cleanable: it.Action != worktree.ActionSkip, Action: it.Action, Reason: it.Reason,
+		})
+	}
+}
+
+func (s *Snapshot) buildAttention(events []state.Event, now time.Time) {
+	add := func(kind, slug, msg string) {
+		s.Attention = append(s.Attention, Attention{Kind: kind, Slug: slug, Message: msg})
+	}
+	for _, e := range s.Errors {
+		add(AttentionStateError, "", e)
+	}
+	for _, w := range s.Workers {
+		if w.Status == worker.StatusBlocked {
+			add(AttentionBlocked, w.Slug, "막힘: 사람의 판단이 필요합니다")
+		}
+	}
+	for _, e := range lastGateResults(events, now) {
+		msg := "리뷰 게이트 불통과(같은 계열·등급 미달)"
+		if e.Type == state.EventReviewUnknown {
+			msg = "리뷰 게이트 판단 불가(등급표에 없는 모델)"
+		}
+		add(AttentionReviewGate, e.Slug, msg)
+	}
+	for _, w := range s.Workers {
+		if w.Alive != nil && !*w.Alive && w.Status != worker.StatusDone {
+			add(AttentionProcessGone, w.Slug, fmt.Sprintf("PID %d 프로세스가 없습니다(worker run이 비정상 종료됐을 수 있음)", w.PID))
+		}
+	}
+	for _, w := range s.Workers {
+		if w.Stale {
+			add(AttentionStale, w.Slug, fmt.Sprintf("%s 상태로 %s 동안 갱신 없음", worker.StatusLabel(w.Status), worker.FormatIdle(time.Duration(w.IdleSeconds)*time.Second)))
+		}
+	}
+	for _, w := range s.Workers {
+		if w.Status == worker.StatusReview {
+			add(AttentionReview, w.Slug, "리뷰 대기: 결과를 확인하세요")
+		}
+	}
+}
+
+// lastGateResults는 slug별 마지막 게이트 판정이 최근 불통과·판단 불가인 이벤트를 돌려준다.
+func lastGateResults(events []state.Event, now time.Time) []state.Event {
+	last := map[string]state.Event{}
+	var order []string
+	for _, e := range events {
+		switch e.Type {
+		case state.EventReviewPassed, state.EventReviewFailed, state.EventReviewUnknown:
+			if _, ok := last[e.Slug]; !ok {
+				order = append(order, e.Slug)
+			}
+			last[e.Slug] = e
+		}
+	}
+	var out []state.Event
+	for _, slug := range order {
+		e := last[slug]
+		if e.Type != state.EventReviewPassed && now.Sub(e.At) <= recentGateWindow {
+			out = append(out, e)
+		}
+	}
+	return out
+}

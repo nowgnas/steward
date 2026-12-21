@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -421,5 +422,60 @@ func TestModelGrades(t *testing.T) {
 		if _, err := Load(); err == nil {
 			t.Errorf("%s는 설정 오류여야 함", body)
 		}
+	}
+}
+
+func TestLoadNotifySettings(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	writeConfig(t, `{}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Notify.Enabled {
+		t.Fatal("알림은 기본 꺼짐이어야 함")
+	}
+
+	writeConfig(t, `{"notify": {"enabled": true, "slackTokenEnv": "STEWARD_SLACK_TOKEN", "slackChannel": "#steward", "allowedRepos": ["github.com/me/*"]}}`)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Notify.SlackTokenEnv != "STEWARD_SLACK_TOKEN" || cfg.Notify.AllowedRepos[0] != "github.com/me/*" {
+		t.Fatalf("설정 = %+v", cfg.Notify)
+	}
+
+	// 올바른 glob과 `/**` 접미사는 받아들인다.
+	writeConfig(t, `{"notify": {"allowedRepos": ["github.com/me/*", "~/src/**", "/src/side-[a-z]", "github.com/me/?x"]}}`)
+	if _, err := Load(); err != nil {
+		t.Fatalf("올바른 패턴은 받아야 함: %v", err)
+	}
+
+	bad := []string{
+		`{"notify": {"enabled": true, "slackChannel": "#x"}}`,
+		`{"notify": {"enabled": true, "slackTokenEnv": "T"}}`,
+		`{"notify": {"allowedRepos": [" "]}}`,
+		`{"notify": {"allowedRepos": ["github.com/me/["]}}`,
+		`{"notify": {"allowedRepos": ["~/src/[a-/**"]}}`,
+		`{"notify": {"allowedRepos": ["github.com/me/x\\"]}}`,
+		`{"notify": {"bogus": 1}}`,
+	}
+	for _, body := range bad {
+		writeConfig(t, body)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s는 설정 오류여야 함", body)
+		}
+	}
+
+	// 환경 변수 이름 자리에 토큰을 적은 실수는 막고, 오류 메시지에 그 값을 넣지 않는다.
+	token := "xoxb-1234-secret-value"
+	writeConfig(t, `{"notify": {"enabled": true, "slackTokenEnv": "`+token+`", "slackChannel": "#x"}}`)
+	_, err = Load()
+	if err == nil {
+		t.Fatal("토큰 모양의 slackTokenEnv는 오류여야 함")
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("오류 메시지에 값이 들어감: %v", err)
 	}
 }

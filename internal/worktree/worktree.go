@@ -19,6 +19,9 @@ import (
 	"github.com/nowgnas/steward/internal/state"
 )
 
+// ErrNotRepo는 경로가 git 저장소 밖인 경우다.
+var ErrNotRepo = errors.New("git 저장소가 아닙니다")
+
 // BranchPrefix는 steward가 만드는 브랜치의 접두어다.
 const BranchPrefix = "steward/"
 
@@ -99,7 +102,12 @@ func (m *Manager) Base() string { return m.base }
 func mainWorktreeRoot(ctx context.Context, repo string) (string, error) {
 	out, err := git(ctx, repo, "rev-parse", "--git-common-dir")
 	if err != nil {
-		return "", fmt.Errorf("git 저장소가 아닙니다(%s): %w", repo, err)
+		// 저장소 밖일 때만 ErrNotRepo다. git 미설치·권한·safe.directory 같은 오류는 그대로 돌려준다
+		// (상태 뷰가 "저장소 밖"으로 숨기지 않게). git은 LC_ALL=C로 실행하므로 영문 메시지로 가린다.
+		if strings.Contains(err.Error(), "not a git repository") {
+			return "", fmt.Errorf("%w(%s): %v", ErrNotRepo, repo, err)
+		}
+		return "", fmt.Errorf("git 저장소를 확인하지 못했습니다(%s): %w", repo, err)
 	}
 	common := out
 	if !filepath.IsAbs(common) {

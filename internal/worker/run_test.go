@@ -298,3 +298,18 @@ func TestRunDoesNotHangOnLeftoverChild(t *testing.T) {
 		}
 	}
 }
+
+func TestRunReportsStartedPID(t *testing.T) {
+	var got int
+	res, err := Run(context.Background(), Options{
+		Argv: []string{fakeCLI(t, "claude", `echo $$`)}, Dir: t.TempDir(),
+		Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard,
+		Started: func(pid int) { got = pid },
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if got <= 0 {
+		t.Fatalf("Started가 PID로 불려야 함: %d", got)
+	}
+}

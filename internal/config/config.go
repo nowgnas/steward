@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -153,6 +154,49 @@ type Config struct {
 	// CLICommands는 `worker run`이 그 CLI로 인정하는 실행 파일 이름이다(기본은 CLI 이름 그대로).
 	// 예: {"agy": "agy-run"}
 	CLICommands map[string]string `json:"cliCommands,omitempty"`
+	// Notify는 선택적 Slack 알림 설정이다. 기본은 꺼짐이다.
+	Notify Notify `json:"notify,omitempty"`
+}
+
+// Notify는 워커 상태 알림 설정이다. 토큰은 저장하지 않고 토큰이 든 환경 변수 이름만 둔다.
+type Notify struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// SlackTokenEnv는 Slack 봇 토큰이 든 환경 변수 이름이다(예: STEWARD_SLACK_TOKEN).
+	SlackTokenEnv string `json:"slackTokenEnv,omitempty"`
+	SlackChannel  string `json:"slackChannel,omitempty"`
+	// AllowedRepos는 외부 알림을 보내도 되는 저장소다(remote URL 또는 경로 패턴).
+	// 비어 있거나 맞는 항목이 없으면 외부로 보내지 않는다(회사 저장소 차단).
+	AllowedRepos []string `json:"allowedRepos,omitempty"`
+}
+
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// validate는 notify 설정을 확인한다. 오류 메시지에 slackTokenEnv 값을 넣지 않는다.
+// 환경 변수 이름 자리에 토큰 자체를 적은 실수일 수 있기 때문이다.
+func (n Notify) validate() error {
+	if n.SlackTokenEnv != "" && !envNamePattern.MatchString(n.SlackTokenEnv) {
+		return errors.New("notify.slackTokenEnv는 환경 변수 이름이어야 합니다(영문·숫자·밑줄). 토큰 값은 설정에 적지 말고 환경 변수에 두세요")
+	}
+	for _, r := range n.AllowedRepos {
+		if strings.TrimSpace(r) == "" {
+			return errors.New("notify.allowedRepos에 빈 항목이 있습니다")
+		}
+		// 잘못된 glob은 알림 때 조용히 "맞지 않음"이 되므로 로드할 때 알린다. `/**` 접미사는 notify가 따로 다룬다.
+		glob, _ := strings.CutSuffix(strings.TrimSpace(r), "/**")
+		if _, err := path.Match(glob, ""); err != nil {
+			return fmt.Errorf("notify.allowedRepos의 패턴 %q가 올바른 glob이 아닙니다: %w", r, err)
+		}
+	}
+	if !n.Enabled {
+		return nil
+	}
+	if n.SlackTokenEnv == "" {
+		return errors.New("notify.enabled가 true면 notify.slackTokenEnv가 필요합니다")
+	}
+	if strings.TrimSpace(n.SlackChannel) == "" {
+		return errors.New("notify.enabled가 true면 notify.slackChannel이 필요합니다")
+	}
+	return nil
 }
 
 // ResolveConfigPath는 STEWARD_CONFIG → $XDG_CONFIG_HOME/steward/config.json →
@@ -279,6 +323,10 @@ func (c *Config) normalize(configPath string) error {
 		if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
 			return fmt.Errorf("cliCommands.%s는 경로가 아닌 실행 파일 이름이어야 합니다: %q", cli, name)
 		}
+	}
+
+	if err := c.Notify.validate(); err != nil {
+		return err
 	}
 
 	switch {

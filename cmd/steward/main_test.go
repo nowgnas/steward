@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,6 +29,7 @@ func isolate(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("STEWARD_CONFIG", filepath.Join(home, "none.json"))
 	t.Setenv("STEWARD_STATE_DIR", filepath.Join(home, "state"))
+	t.Setenv("TERM", "xterm-256color") // TERM=dumb면 status가 색상·대체 화면을 끈다
 }
 
 func runApp(stdin string, args ...string) (int, string, string) {
@@ -613,5 +620,491 @@ func TestReviewUsageErrors(t *testing.T) {
 		if code, _, _ := runAt(fixedNow, args...); code != exitUsage {
 			t.Errorf("%v: code=%d, want 2", args, code)
 		}
+	}
+}
+
+// statusApp은 status 테스트용 app이다. tty·ctx·Slack 주소를 바꿀 수 있다.
+func statusApp(now time.Time, stdout, stderr io.Writer) app {
+	return app{stdin: strings.NewReader(""), stdout: stdout, stderr: stderr, now: func() time.Time { return now }}
+}
+
+func TestStatusFlagsAndExitCodes(t *testing.T) {
+	isolate(t)
+	outside := t.TempDir()
+	cases := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"기본", []string{"status", "--repo", outside}, exitOK},
+		{"json", []string{"status", "--json", "--repo", outside}, exitOK},
+		{"compact", []string{"status", "--compact", "--repo", outside}, exitOK},
+		{"no-color", []string{"status", "--no-color", "--repo", outside}, exitOK},
+		{"events 0", []string{"status", "--events", "0", "--repo", outside}, exitOK},
+		{"repo 없이(현재 폴더)", []string{"status", "--compact"}, exitOK},
+		{"interval 0", []string{"status", "--watch", "--interval", "0s"}, exitUsage},
+		{"interval 음수", []string{"status", "-w", "--interval", "-1s"}, exitUsage},
+		{"interval 형식 오류", []string{"status", "--watch", "--interval", "fast"}, exitUsage},
+		{"interval만", []string{"status", "--interval", "1s"}, exitUsage},
+		{"events 음수", []string{"status", "--events", "-1"}, exitUsage},
+		{"events 형식 오류", []string{"status", "--events", "many"}, exitUsage},
+		{"compact+json", []string{"status", "--compact", "--json"}, exitUsage},
+		{"watch+json", []string{"status", "--watch", "--json"}, exitUsage},
+		{"watch+compact", []string{"status", "-w", "--compact"}, exitUsage},
+		{"위치 인자", []string{"status", "now"}, exitUsage},
+		{"모르는 옵션", []string{"status", "--bogus"}, exitUsage},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, stderr := runAt(fixedNow, tc.args...)
+			if code != tc.want {
+				t.Fatalf("종료 코드 = %d, want %d (stderr=%q)", code, tc.want, stderr)
+			}
+		})
+	}
+
+	t.Setenv("STEWARD_CONFIG", filepath.Join(t.TempDir(), "bad.json"))
+	os.WriteFile(os.Getenv("STEWARD_CONFIG"), []byte("{"), 0o600)
+	if code, _, _ := runAt(fixedNow, "status"); code != exitError {
+		t.Fatalf("설정 오류는 실행 오류: %d", code)
+	}
+}
+
+func TestStatusOutsideGitAndOutputs(t *testing.T) {
+	isolate(t)
+	outside := t.TempDir()
+	code, out, _ := runAt(fixedNow, "status", "--repo", outside)
+	if code != exitOK || !strings.Contains(out, "git 저장소 밖") || !strings.Contains(out, "2026-12-21 14:00:00 KST") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+	if strings.Contains(out, "\x1b[") {
+		t.Fatal("터미널이 아니면 색상이 없어야 함")
+	}
+
+	code, out, _ = runAt(fixedNow, "status", "--compact", "--repo", outside)
+	if code != exitOK || out != "steward | 확인필요 0 | 워커 0 | CLI: claude✓ codex✓ agy✓ | wt -\n" {
+		t.Fatalf("compact: code=%d out=%q", code, out)
+	}
+
+	code, out, _ = runAt(fixedNow, "status", "--json", "--repo", outside)
+	var snap struct {
+		Version     int       `json:"version"`
+		GeneratedAt time.Time `json:"generatedAt"`
+		Attention   []any     `json:"attention"`
+		Workers     []any     `json:"workers"`
+		CLIs        []any     `json:"clis"`
+		Worktrees   []any     `json:"worktrees"`
+		Events      []any     `json:"events"`
+		Repo        struct {
+			InRepo bool `json:"inRepo"`
+		} `json:"repo"`
+	}
+	if err := json.Unmarshal([]byte(out), &snap); err != nil || code != exitOK {
+		t.Fatalf("json: code=%d out=%q err=%v", code, out, err)
+	}
+	if snap.Version != 1 || !snap.GeneratedAt.Equal(fixedNow) || len(snap.CLIs) != 3 || snap.Repo.InRepo || snap.Attention == nil || snap.Events == nil {
+		t.Fatalf("스냅샷 = %+v", snap)
+	}
+}
+
+func TestStatusColorRules(t *testing.T) {
+	isolate(t)
+	outside := t.TempDir()
+	run := func(args ...string) string {
+		var stdout, stderr bytes.Buffer
+		a := statusApp(fixedNow, &stdout, &stderr)
+		a.tty = func(io.Writer) bool { return true }
+		if code := a.run(append([]string{"status", "--repo", outside}, args...)); code != exitOK {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		return stdout.String()
+	}
+	t.Setenv("NO_COLOR", "")
+	if !strings.Contains(run(), "\x1b[") {
+		t.Fatal("터미널이면 색상이 켜져야 함")
+	}
+	if strings.Contains(run("--no-color"), "\x1b[") {
+		t.Fatal("--no-color면 색상이 없어야 함")
+	}
+	t.Setenv("NO_COLOR", "1")
+	if strings.Contains(run(), "\x1b[") {
+		t.Fatal("NO_COLOR가 있으면 색상이 없어야 함")
+	}
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	if strings.Contains(run(), "\x1b[") {
+		t.Fatal("TERM=dumb면 색상이 없어야 함")
+	}
+}
+
+// TestStatusWatchDumbTerminal은 TERM=dumb면 터미널이어도 대체 화면·커서 제어 없이 프레임을 차례로 쓰는지 확인한다.
+func TestStatusWatchDumbTerminal(t *testing.T) {
+	isolate(t)
+	t.Setenv("TERM", "dumb")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout lockedBuffer
+	var stderr bytes.Buffer
+	a := statusApp(fixedNow, &stdout, &stderr)
+	a.ctx = ctx
+	a.tty = func(io.Writer) bool { return true }
+	done := make(chan int, 1)
+	go func() { done <- a.run([]string{"status", "--watch", "--interval", "20ms", "--repo", t.TempDir()}) }()
+	waitFor(t, func() bool { return strings.Count(stdout.String(), "steward 상태") >= 2 }, "두 번째 프레임")
+	cancel()
+	if code := waitExit(t, done); code != exitOK {
+		t.Fatalf("취소되면 0으로 끝나야 함: %d %s", code, stderr.String())
+	}
+	if out := stdout.String(); strings.Contains(out, "\x1b") {
+		t.Fatalf("TERM=dumb면 제어 문자가 없어야 함: %q", out)
+	}
+}
+
+// lockedBuffer는 watch가 쓰는 동안 테스트가 읽어도 경쟁이 없게 한다.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+const (
+	termEnter   = "\x1b[?1049h\x1b[?25l"
+	termRestore = "\x1b[?25h\x1b[?1049l"
+)
+
+func TestStatusWatchContextCancel(t *testing.T) {
+	isolate(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout lockedBuffer
+	var stderr bytes.Buffer
+	a := statusApp(fixedNow, &stdout, &stderr)
+	a.ctx = ctx
+	a.tty = func(io.Writer) bool { return true }
+	done := make(chan int, 1)
+	go func() {
+		done <- a.run([]string{"status", "--watch", "--interval", "20ms", "--no-color", "--repo", t.TempDir()})
+	}()
+	// 시간이 아니라 출력된 프레임 수로 기다린다(-race 병렬 실행에서 느려도 흔들리지 않게).
+	waitFor(t, func() bool { return strings.Count(stdout.String(), "\x1b[H") >= 2 }, "두 번째 프레임")
+	cancel()
+	code := waitExit(t, done)
+	out := stdout.String()
+	if code != exitOK {
+		t.Fatalf("취소되면 0으로 끝나야 함: %d %s", code, stderr.String())
+	}
+	if !strings.HasPrefix(out, termEnter) || !strings.HasSuffix(out, termRestore) {
+		t.Fatalf("터미널을 되돌려야 함: %q…%q", out[:min(len(out), 20)], out[max(0, len(out)-20):])
+	}
+	if !strings.Contains(out, "20ms마다 갱신 · Ctrl+C로 종료") {
+		t.Fatalf("갱신 안내가 있어야 함: %q", out)
+	}
+}
+
+// waitFor는 cond가 참이 될 때까지 기다린다. 넉넉한 제한 시간은 멈춘 경우만 잡는다.
+func waitFor(t *testing.T, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s가 나오지 않음", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitExit는 명령이 끝나기를 기다려 종료 코드를 돌려준다.
+func waitExit(t *testing.T, done <-chan int) int {
+	t.Helper()
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(10 * time.Second):
+		t.Fatal("명령이 끝나지 않음")
+	}
+	return -1
+}
+
+func TestStatusWatchSIGINTRestoresTerminal(t *testing.T) {
+	isolate(t)
+	var stdout lockedBuffer
+	var stderr bytes.Buffer
+	a := statusApp(fixedNow, &stdout, &stderr)
+	a.tty = func(io.Writer) bool { return true }
+	done := make(chan int, 1)
+	go func() { done <- a.run([]string{"status", "-w", "--interval", "20ms", "--repo", t.TempDir()}) }()
+
+	// 첫 프레임이 나오면 신호 처리가 등록된 뒤다.
+	waitFor(t, func() bool { return strings.Contains(stdout.String(), "\x1b[H") }, "첫 프레임")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if code := waitExit(t, done); code != exitOK {
+		t.Fatalf("SIGINT면 0으로 끝나야 함: %d", code)
+	}
+	if !strings.HasSuffix(stdout.String(), termRestore) {
+		t.Fatal("SIGINT 뒤에 커서·화면을 되돌려야 함")
+	}
+}
+
+func readEvents(t *testing.T) (string, []state.Event) {
+	t.Helper()
+	dir := os.Getenv("STEWARD_STATE_DIR")
+	data, _ := os.ReadFile(filepath.Join(dir, "events.jsonl"))
+	events, err := state.Open(dir).ListEvents(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data), events
+}
+
+func eventTypes(events []state.Event) string {
+	types := make([]string, len(events))
+	for i, e := range events {
+		types[i] = e.Type
+	}
+	return strings.Join(types, ",")
+}
+
+// TestCommandsRecordEvents는 worker·route·review 명령이 이벤트를 남기고, worker run이 실행 중
+// PID를 기록했다가 끝나면 지우는지 확인한다. 이벤트에는 경로가 들어가지 않는다.
+func TestCommandsRecordEvents(t *testing.T) {
+	wt, bin := workerEnv(t)
+	stateDir := os.Getenv("STEWARD_STATE_DIR")
+	steps := [][]string{
+		{"worker", "add", "job", "--cli", "claude", "--model", "opus"},
+		{"worker", "update", "job", "--status", "review"},
+		{"route", "report", "--cli", "codex", "--status", "limited"},
+		{"route", "report", "--cli", "codex", "--status", "ok"},
+		{"review", "record", "--slug", "job", "--cli", "claude", "--model", "opus"},
+	}
+	for _, args := range steps {
+		if code, _, stderr := runAt(fixedNow, args...); code != exitOK {
+			t.Fatalf("%v: %d %s", args, code, stderr)
+		}
+	}
+	if code, _, _ := runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet"); code != exitCheckFail {
+		t.Fatal("같은 계열은 불통과")
+	}
+	if code, _, _ := runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol"); code != exitOK {
+		t.Fatal("다른 계열 동급은 통과")
+	}
+
+	// 워커 스크립트는 PID가 기록될 때까지 잠시 기다린 뒤 workers.json을 출력한다.
+	writeScript(t, bin, "claude", `i=0; while [ "$i" -lt 100 ]; do out="$(cat "$STEWARD_STATE_DIR/workers.json")"; case "$out" in *'"pid": '*) printf '%s' "$out"; exit 3 ;; esac; i=$((i+1)); sleep 0.01; done; cat "$STEWARD_STATE_DIR/workers.json"; exit 3`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	code, out, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude")
+	if code != 3 {
+		t.Fatalf("worker run: %d %s", code, stderr)
+	}
+	if !strings.Contains(out, `"pid": `) {
+		t.Fatalf("실행 중에는 PID가 기록돼야 함: %s", out)
+	}
+	if code, out, _ := runAt(fixedNow, "worker", "list", "--json"); code != exitOK || strings.Contains(out, `"pid"`) || !strings.Contains(out, `"model":"opus"`) {
+		t.Fatalf("끝나면 PID를 지워야 함: %s", out)
+	}
+	if code, _, _ := runAt(fixedNow, "worker", "remove", "job", "--force"); code != exitOK {
+		t.Fatal("remove")
+	}
+
+	raw, events := readEvents(t)
+	want := "worker_added,worker_updated,cli_limited,cli_recovered,review_recorded,review_failed,review_passed," +
+		"worker_run_started,worker_run_failed,worker_removed"
+	if got := eventTypes(events); got != want {
+		t.Fatalf("이벤트 = %s\nwant     %s", got, want)
+	}
+	if e := events[1]; e.Slug != "job" || e.Status != "review" || e.Detail != "진행 → 리뷰" {
+		t.Fatalf("worker_updated = %+v", e)
+	}
+	if e := events[8]; e.Detail != "종료 코드 3" || e.CLI != "claude" {
+		t.Fatalf("worker_run_failed = %+v", e)
+	}
+	for _, leak := range []string{wt, filepath.Dir(wt), stateDir, os.Getenv("HOME")} {
+		if strings.Contains(raw, leak) {
+			t.Fatalf("이벤트에 로컬 경로가 들어감(%s): %s", leak, raw)
+		}
+	}
+}
+
+// TestReviewEventsDoNotRecordUnknownModelInput은 등급표에 없는 --model 원문(경로·토큰·제어 문자)을
+// events.jsonl에 남기지 않고 일반화된 이름만 남기는지 확인한다.
+func TestReviewEventsDoNotRecordUnknownModelInput(t *testing.T) {
+	isolate(t)
+	secret := "/home/me/.ssh/id_rsa xoxb-1234-SECRET\x1b]0;x\x07"
+	if code, _, stderr := runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", secret); code != exitOK {
+		t.Fatalf("review record: %d %s", code, stderr)
+	}
+	if code, _, _ := runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "codex", "--model", secret); code != exitUnknownModel {
+		t.Fatalf("표에 없는 모델은 판단 불가여야 함: %d", code)
+	}
+	raw, events := readEvents(t)
+	for _, leak := range []string{"/home/me", "xoxb", "SECRET", "id_rsa", "\\u001b"} {
+		if strings.Contains(raw, leak) {
+			t.Fatalf("이벤트에 모델 원문이 들어감(%s): %s", leak, raw)
+		}
+	}
+	if got := eventTypes(events); got != "review_recorded,review_unknown" {
+		t.Fatalf("이벤트 = %s", got)
+	}
+	for _, e := range events {
+		if !strings.HasSuffix(e.Detail, unknownModelDetail) {
+			t.Fatalf("표에 없는 모델은 일반화해 남겨야 함: %+v", e)
+		}
+	}
+	if code, _, _ := runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus"); code != exitOK {
+		t.Fatal("review record opus")
+	}
+	_, events = readEvents(t)
+	if last := events[len(events)-1]; !strings.Contains(last.Detail, "opus") || strings.Contains(last.Detail, unknownModelDetail) {
+		t.Fatalf("표에 있는 모델은 정식 이름을 남겨야 함: %+v", last)
+	}
+}
+
+// TestWorkerRunClearsOwnPID는 worker run이 끝날 때 자신이 기록한 PID만 지우고,
+// 실행 도중 완료로 바뀐 워커의 PID도 지우는지 확인한다.
+func TestWorkerRunClearsOwnPID(t *testing.T) {
+	sedPath, err := exec.LookPath("sed")
+	if err != nil {
+		t.Fatalf("sed를 찾을 수 없음: %v", err)
+	}
+	wt, bin := workerEnv(t)
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "job", "--cli", "claude"); code != exitOK {
+		t.Fatalf("worker add: %s", stderr)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	workersJSON := `"$STEWARD_STATE_DIR/workers.json"`
+	waitPID := `i=0; while [ "$i" -lt 100 ]; do case "$(cat ` + workersJSON + `)" in *'"pid": '*) break ;; esac; i=$((i+1)); sleep 0.01; done; `
+
+	// 실행 도중 완료로 바뀌어도 이 실행의 PID는 지운다.
+	writeScript(t, bin, "claude", waitPID+sedPath+` -i.bak 's/"status": "running"/"status": "done"/' `+workersJSON)
+	if code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude"); code != exitOK {
+		t.Fatalf("worker run: %d %s", code, stderr)
+	}
+	if code, out, _ := runAt(fixedNow, "worker", "list", "--json"); code != exitOK || strings.Contains(out, `"pid"`) || !strings.Contains(out, `"status":"done"`) {
+		t.Fatalf("완료로 바뀐 워커도 PID를 지워야 함: %s", out)
+	}
+
+	// 다른 실행이 PID를 덮어썼으면 그 PID는 남긴다.
+	if code, _, stderr := runAt(fixedNow, "worker", "update", "job", "--status", "running", "--force"); code != exitOK {
+		t.Fatalf("worker update: %s", stderr)
+	}
+	writeScript(t, bin, "claude", waitPID+sedPath+` -i.bak 's/"pid": [0-9]*/"pid": 999999/' `+workersJSON)
+	if code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude"); code != exitOK {
+		t.Fatalf("worker run: %d %s", code, stderr)
+	}
+	if code, out, _ := runAt(fixedNow, "worker", "list", "--json"); code != exitOK || !strings.Contains(out, `"pid":999999`) {
+		t.Fatalf("다른 실행의 PID는 남겨야 함: %s", out)
+	}
+}
+
+func TestEventWriteFailureDoesNotFailCommand(t *testing.T) {
+	isolate(t)
+	stateDir := os.Getenv("STEWARD_STATE_DIR")
+	if err := os.MkdirAll(filepath.Join(stateDir, "events.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr := runAt(fixedNow, "route", "report", "--cli", "claude", "--status", "limited")
+	if code != exitOK || !strings.Contains(out, "쿨다운 기록") {
+		t.Fatalf("이벤트 기록이 실패해도 명령은 성공해야 함: code=%d out=%q", code, out)
+	}
+	if !strings.Contains(stderr, "이벤트를 기록하지 못했습니다") {
+		t.Fatalf("경고가 있어야 함: %q", stderr)
+	}
+	// 상태 뷰는 읽기 실패를 확인 필요로 보여 주고 멈추지 않는다.
+	if code, out, _ := runAt(fixedNow, "status", "--repo", t.TempDir()); code != exitOK || !strings.Contains(out, "상태 오류") {
+		t.Fatalf("status: code=%d out=%q", code, out)
+	}
+}
+
+// TestNotifyOnTransition은 허용된 저장소의 워커가 리뷰·완료로 바뀔 때만 Slack(httptest)에
+// slug·상태만 보내고, 허용 목록 밖이면 보내지 않으며, 토큰이 출력·이벤트에 남지 않는지 확인한다.
+func TestNotifyOnTransition(t *testing.T) {
+	wt, _ := workerEnv(t)
+	_ = wt
+	wts, err := state.Open(os.Getenv("STEWARD_STATE_DIR")).ListWorktrees()
+	if err != nil || len(wts) != 1 {
+		t.Fatalf("worktree 기록 = %v %v", wts, err)
+	}
+	const token = "xoxb-cmd-test-token"
+	t.Setenv("STEWARD_TEST_SLACK", token)
+
+	var mu sync.Mutex
+	var texts, auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m map[string]string
+		json.NewDecoder(r.Body).Decode(&m)
+		mu.Lock()
+		texts = append(texts, m["text"])
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	writeCfg := func(repos string) {
+		cfg := filepath.Join(t.TempDir(), "config.json")
+		body := `{"notify": {"enabled": true, "slackTokenEnv": "STEWARD_TEST_SLACK", "slackChannel": "#me", "allowedRepos": ` + repos + `}}`
+		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STEWARD_CONFIG", cfg)
+	}
+	run := func(now time.Time, args ...string) (string, string) {
+		var stdout, stderr bytes.Buffer
+		a := statusApp(now, &stdout, &stderr)
+		a.notifyEndpoint, a.notifyClient = srv.URL, srv.Client()
+		if code := a.run(args); code != exitOK {
+			t.Fatalf("%v: %d %s", args, code, stderr.String())
+		}
+		return stdout.String(), stderr.String()
+	}
+
+	// 허용 목록 밖(회사 저장소 등)이면 보내지 않고 로컬 이벤트만 남긴다.
+	writeCfg(`["github.com/company/*"]`)
+	run(fixedNow, "worker", "add", "job", "--cli", "claude")
+	run(fixedNow, "worker", "update", "job", "--status", "review")
+	if len(texts) != 0 {
+		t.Fatalf("허용되지 않은 저장소는 보내면 안 됨: %v", texts)
+	}
+
+	writeCfg(`["` + wts[0].RepoRoot + `"]`)
+	run(fixedNow.Add(time.Minute), "worker", "update", "job", "--status", "running")
+	run(fixedNow.Add(2*time.Minute), "worker", "update", "job", "--status", "review")
+	run(fixedNow.Add(3*time.Minute), "worker", "update", "job", "--status", "review") // 전이 아님
+	_, stderr := run(fixedNow.Add(4*time.Minute), "worker", "update", "job", "--status", "done")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(texts, "|") != "[steward] job: 리뷰 대기|[steward] job: 완료" {
+		t.Fatalf("보낸 알림 = %q", texts)
+	}
+	if auths[0] != "Bearer "+token {
+		t.Fatalf("Authorization = %q", auths[0])
+	}
+	raw, events := readEvents(t)
+	if strings.Contains(raw, token) || strings.Contains(stderr, token) {
+		t.Fatal("토큰이 이벤트·출력에 남으면 안 됨")
+	}
+	if n := strings.Count(eventTypes(events), "notify_sent"); n != 2 {
+		t.Fatalf("notify_sent 이벤트 = %d", n)
+	}
+
+	// 토큰 환경 변수가 비면 명령은 성공하고 변수 이름만 경고한다.
+	t.Setenv("STEWARD_TEST_SLACK", "")
+	run(fixedNow.Add(5*time.Minute), "worker", "update", "job", "--status", "blocked", "--force")
+	_, stderr = run(fixedNow.Add(6*time.Minute), "worker", "update", "job", "--status", "review", "--force")
+	if !strings.Contains(stderr, "STEWARD_TEST_SLACK") {
+		t.Fatalf("변수 이름을 알려야 함: %q", stderr)
 	}
 }

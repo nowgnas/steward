@@ -15,6 +15,7 @@ import (
 
 	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/hook"
+	"github.com/nowgnas/steward/internal/notify"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worker"
@@ -44,10 +45,11 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward worker run --cli <claude|codex|agy> [--dir <worktree>] -- <명령...>
                                             기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
                                             (종료 코드는 워커 명령의 값을 그대로 돌려줌)
-  steward worker add <slug> --cli <cli> [--worktree <경로>] [--session <id>] [--json]
+  steward worker add <slug> --cli <cli> [--model <모델>] [--worktree <경로>] [--session <id>] [--json]
                                             워커 기록 추가(상한 안이면 running, 넘으면 waiting)
-  steward worker update <slug> [--status <waiting|running|review|blocked|done>] [--session <id>] [--force] [--json]
-                                            상태·세션 변경. 값 없이 부르면 갱신 시각만 바꿈
+  steward worker update <slug> [--status <waiting|running|review|blocked|done>] [--model <모델>] [--session <id>] [--force] [--json]
+                                            상태·모델·세션 변경. 값 없이 부르면 갱신 시각만 바꿈
+                                            (완료·리뷰·막힘으로 바뀌면 설정 notify에 따라 Slack 알림)
   steward worker list [--json]              워커 기록 목록
   steward worker stale [--idle <기간>] [--json]
                                             완료됐거나 오래 갱신되지 않은 워커 목록(종료는 하지 않음)
@@ -61,6 +63,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--repo <경로>] [--base <브랜치>] [--json]
+  steward status [--watch|-w [--interval <기간>]] [--compact|--json] [--no-color] [--repo <경로>] [--events <N>]
+                                            확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
+                                            --watch: 실시간 대시보드(기본 2s, Ctrl+C로 종료), --compact: 한 줄 요약
   steward version
   steward help
 
@@ -73,6 +78,11 @@ type app struct {
 	stdout io.Writer
 	stderr io.Writer
 	now    func() time.Time // 테스트에서 시계를 고정한다. nil이면 time.Now
+	// 아래는 테스트에서만 바꾼다. 0 값이면 실제 값을 쓴다.
+	ctx            context.Context      // status --watch의 상위 ctx(nil이면 Background)
+	tty            func(io.Writer) bool // 출력이 터미널인지(nil이면 worker.IsTerminal)
+	notifyEndpoint string               // Slack API 주소(빈 값이면 실제 주소)
+	notifyClient   notify.Doer          // Slack 전송기(nil이면 기본 클라이언트)
 }
 
 func (a app) clock() time.Time {
@@ -103,6 +113,8 @@ func (a app) run(args []string) int {
 		return a.runWorker(args[1:])
 	case "review":
 		return a.runReview(args[1:])
+	case "status":
+		return a.runStatus(args[1:])
 	case "version", "--version":
 		fmt.Fprintf(a.stdout, "steward %s\n", version)
 		return exitOK
@@ -325,6 +337,11 @@ func (a app) runRouteReport(args []string) int {
 	})
 	if err != nil {
 		return a.fail(err)
+	}
+	if until.IsZero() {
+		a.recordEvent(cfg, state.Event{Type: state.EventCLIRecovered, CLI: *cli, Detail: "route report"})
+	} else {
+		a.recordEvent(cfg, state.Event{Type: state.EventCLILimited, CLI: *cli, Detail: "route report · " + untilDetail(until)})
 	}
 
 	if *asJSON {
@@ -585,18 +602,38 @@ func (a app) runWorkerRun(args []string) int {
 	}
 	argv = append([]string{exe}, argv[1:]...)
 
-	// 이 worktree의 워커 기록이 있으면 시작·종료 때 갱신 시각을 바꿔 worker stale 판단에 쓴다.
-	a.touchWorker(cfg, rec)
+	// 이 worktree의 워커 기록이 있으면 시작·종료 때 갱신 시각과 PID를 바꿔 worker stale·status 판단에 쓴다.
+	// 이벤트는 연결된 워커 slug로, 없으면 worktree slug로 남긴다.
+	eventSlugs := []string{rec.Slug}
+	startedPID := 0
+	started := func(pid int) {
+		startedPID = pid
+		if slugs := a.touchWorker(cfg, rec, &pid); len(slugs) > 0 {
+			eventSlugs = slugs
+		}
+		for _, slug := range eventSlugs {
+			a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunStarted, Slug: slug, CLI: *cli})
+		}
+	}
 	interactive := worker.IsTerminal(a.stdout)
 	res, err := worker.Run(ctx, worker.Options{
 		Argv: argv, Dir: wd, Stdin: a.stdin, Stdout: a.stdout, Stderr: a.stderr,
 		Interactive: interactive, StdinIsTerminal: worker.IsTerminal(a.stdin), Patterns: pats,
+		Started: started,
 	})
 	if err != nil {
+		a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunFailed, Slug: rec.Slug, CLI: *cli, Detail: "시작 실패"})
 		return a.fail(err)
 	}
 	a.recordWorkerResult(cfg, *cli, res, interactive)
-	a.touchWorker(cfg, rec)
+	a.finishWorker(cfg, rec, startedPID)
+	typ := state.EventWorkerRunCompleted
+	if res.ExitCode != 0 {
+		typ = state.EventWorkerRunFailed
+	}
+	for _, slug := range eventSlugs {
+		a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: *cli, Detail: exitDetail(res.ExitCode)})
+	}
 	return res.ExitCode
 }
 
@@ -618,6 +655,7 @@ func (a app) recordWorkerResult(cfg config.Config, cli string, res worker.Result
 			fmt.Fprintf(a.stderr, "steward: 경고: %s 한도를 감지했지만 기록하지 못했습니다: %v\n", cli, err)
 			return
 		}
+		a.recordEvent(cfg, state.Event{Type: state.EventCLILimited, CLI: cli, Detail: "worker run 감지 · " + untilDetail(until)})
 		fmt.Fprintf(a.stderr, "steward: %s 한도 오류로 보고 %s까지 쿨다운을 기록했습니다(감지한 줄: %q). 리셋 시각을 알면 steward route report로 고치세요\n",
 			cli, route.FormatKST(until), res.Match)
 	case interactive:
@@ -642,6 +680,7 @@ func (a app) recordWorkerResult(cfg config.Config, cli string, res worker.Result
 			fmt.Fprintf(a.stderr, "steward: 경고: %s 쿨다운을 풀지 못했습니다: %v\n", cli, err)
 			return
 		}
+		a.recordEvent(cfg, state.Event{Type: state.EventCLIRecovered, CLI: cli, Detail: "worker run 성공"})
 		fmt.Fprintf(a.stderr, "steward: %s 실행이 성공해 쿨다운을 풀었습니다\n", cli)
 	}
 }
