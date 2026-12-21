@@ -32,6 +32,7 @@ flowchart TD
 | `steward route report` | CLI 실행 결과(한도·리셋 시각)를 쿨다운 기록(`limits.json`)에 반영 |
 | `steward wt` | 워커용 worktree 생성·목록·안전한 정리 |
 | `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류를 감지해 쿨다운으로 기록 |
+| `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 
 ## 설치
@@ -82,6 +83,7 @@ cd steward
 | `models` | 없음 | `route --live`의 CLI별 모델 덮어쓰기. 예: `{"codex": "gpt-x"}` |
 | `limitPatterns` | 아래 기본값 | `worker run`이 한도 오류로 볼 CLI별 정규식(Go RE2) 목록. 있으면 그 CLI의 기본값을 통째로 바꿈 |
 | `staleIdleMinutes` | `120` | `worker stale`이 활성 워커를 오래된 것으로 보는 유휴 시간(분, 1 이상) |
+| `modelGrades` | 아래 기본 등급표 | `review check` 등급표. `{"name", "vendor", "tier", "aliases"}` 목록이며 같은 이름은 덮어쓰고 새 이름은 더함 |
 | `cliCommands` | 없음 | `worker run`이 그 CLI로 인정할 실행 파일 이름(경로 아님). 예: `{"agy": "agy-run"}` |
 
 경로 값은 절대 경로나 `~/`로 시작해야 합니다. 상태 파일에는 브랜치·경로·커밋 SHA 같은 메타데이터만 기록하고 코드 본문은 저장하지 않습니다.
@@ -89,7 +91,7 @@ cd steward
 
 ## 사용법
 
-종료 코드는 성공 0, 실행 오류 1, 사용법 오류 2, 사용 가능한 CLI 없음 3(`route --live`)입니다. 사람용 출력은 한국어이고, `--json`을 주면 기계용 JSON을 출력합니다.
+종료 코드는 성공 0, 실행 오류 1, 사용법 오류 2, 사용 가능한 CLI 없음 3(`route --live`), 판단 불가 4·검사 불통과 5(`review check`)입니다. 사람용 출력은 한국어이고, `--json`을 주면 기계용 JSON을 출력합니다.
 
 ### route
 
@@ -141,6 +143,32 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 - **신호:** steward가 받은 SIGINT·SIGTERM·SIGHUP을 워커에 넘깁니다.
   - stdin이 터미널이 아닌 헤드리스 실행: 워커를 별도 프로세스 그룹으로 띄워 신호를 한 번만 넘깁니다.
   - 대화형 실행이나 stdin이 터미널인 실행: 워커가 터미널과 같은 그룹에 있어 Ctrl-C를 직접 받으므로 SIGINT는 다시 넘기지 않습니다. 이때 `kill -INT`로 steward에만 보낸 신호는 워커에 가지 않으니 SIGTERM을 쓰세요.
+
+### review (리뷰 게이트)
+
+```sh
+steward review record --slug fix-login --cli claude --model opus      # 구현 모델 기록(alias → claude-opus-5-5)
+steward review record --slug fix-login --cli codex --model gpt-6-sol  # 폴백하면 누적
+steward review check --slug fix-login --cli agy --model agy-pro       # 리뷰 모델 확인
+# 리뷰 게이트: 통과 (fix-login) / 불통과 → 종료 코드 5 / 판단 불가 → 4
+cat review.md | steward review format                               # 꼭 고칠 것 / 개선할 것으로 정리
+```
+
+- **통과 조건:** 리뷰 모델이 기록된 **모든** 구현 모델과 다른 계열(`vendor`)이고, 구현 모델 중 가장 높은 등급(`tier`) 이상일 때만 통과합니다.
+- **불통과:** 같은 계열이거나 등급이 낮으면 종료 코드 5입니다. 이런 확실한 위반이 있으면 등급표에 없는 모델이 섞여 있어도 5입니다.
+- **판단 불가:** 위반은 없지만 리뷰 모델이나 구현 모델이 등급표에 없으면 종료 코드 4입니다.
+- **기록:** 기록할 때 alias를 정식 이름으로 바꿉니다. 같은 CLI·모델은 한 번만 남습니다. `--new`는 이전 기록을 보관(`archived`)하고 새로 시작합니다. 같은 slug를 다른 작업에 다시 쓸 때 씁니다. 기록이 없는 slug를 `check`하면 실행 오류(1)입니다.
+- **기본 등급표(초안):**
+
+  | 모델 | 계열 | 등급 |
+  | --- | --- | --- |
+  | `claude-opus-5-5` | anthropic | 3 |
+  | `gpt-6-sol` | openai | 3 |
+  | `claude-sonnet-5-5` | anthropic | 2 |
+  | `claude-haiku-5-5` | anthropic | 1 |
+
+  agy는 실제 모델명이 정해지지 않아(`agy-run`은 실행 래퍼 이름) 넣지 않았습니다. 설정 `modelGrades`로 추가하세요.
+- **`review format`:** stdin이나 `--file`로 받은 리뷰 결과를 정리합니다. 입력은 `## 꼭 고칠 것`·`## 개선할 것` 표제어(단계 무관)가 있는 Markdown이거나, `{"mustFix": [...], "improve": [...]}` JSON입니다. 다른 표제어 아래 내용과 "없음" 항목은 버리고, 출력을 다시 넣어도 결과는 같습니다. 모델을 호출하지 않습니다.
 
 ### worker (상태 추적)
 
