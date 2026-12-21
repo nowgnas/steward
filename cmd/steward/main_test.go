@@ -518,3 +518,100 @@ func TestWorkerRunTouchesByWorktree(t *testing.T) {
 		t.Fatalf("worker run 뒤에는 갱신됨: %q", out)
 	}
 }
+
+func runStdinAt(now time.Time, stdin string, args ...string) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	a := app{stdin: strings.NewReader(stdin), stdout: &stdout, stderr: &stderr, now: func() time.Time { return now }}
+	code := a.run(args)
+	return code, stdout.String(), stderr.String()
+}
+
+// TestReviewGate는 record(누적·alias) → check(통과 0·불통과 5·판단 불가 4) → --new 보관 흐름을 확인한다.
+func TestReviewGate(t *testing.T) {
+	isolate(t)
+	if code, out, _ := runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus"); code != exitOK || out != "job 구현 모델: claude (claude-opus-5-5)\n" {
+		t.Fatalf("record: code=%d out=%q", code, out)
+	}
+	code, out, _ := runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol")
+	if code != exitOK || !strings.Contains(out, "리뷰 게이트: 통과") {
+		t.Fatalf("다른 계열 동급: code=%d out=%q", code, out)
+	}
+	code, out, _ = runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet", "--json")
+	var res struct {
+		Version int      `json:"version"`
+		Verdict string   `json:"verdict"`
+		Reasons []string `json:"reasons"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil || code != exitCheckFail || res.Verdict != "fail" || res.Version != 1 || len(res.Reasons) != 2 {
+		t.Fatalf("같은 계열·하위 등급: code=%d out=%q", code, out)
+	}
+	code, _, stderr := runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "agy", "--model", "agy-run")
+	if code != exitOK || !strings.Contains(stderr, "등급표에 없습니다") {
+		t.Fatalf("모르는 모델 기록은 경고: code=%d stderr=%q", code, stderr)
+	}
+	if code, out, _ := runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol"); code != exitUnknownModel || !strings.Contains(out, "판단 불가") {
+		t.Fatalf("구현 모델 중 모르는 모델: code=%d out=%q", code, out)
+	}
+	if code, _, _ := runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol", "--new"); code != exitOK {
+		t.Fatal("--new")
+	}
+	if code, _, _ := runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "claude", "--model", "opus"); code != exitOK {
+		t.Fatalf("--new 뒤에는 새 기록(codex)만 기준: code=%d", code)
+	}
+	if code, _, stderr := runAt(fixedNow, "review", "check", "--slug", "other", "--cli", "claude", "--model", "opus"); code != exitError || !strings.Contains(stderr, "review record") {
+		t.Fatalf("기록 없는 slug: code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestReviewGateUsesConfigGrades(t *testing.T) {
+	isolate(t)
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(`{"modelGrades": [{"name": "agy-pro", "vendor": "google", "tier": 3, "aliases": ["agy-run"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_CONFIG", cfg)
+	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol")
+	if code, out, _ := runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "agy", "--model", "agy-run"); code != exitOK || !strings.Contains(out, "agy-pro, google 등급 3") {
+		t.Fatalf("설정 등급표·alias: code=%d out=%q", code, out)
+	}
+}
+
+func TestReviewFormat(t *testing.T) {
+	isolate(t)
+	in := "## 검토\n### 꼭 고칠 것\n- 없음\n### 개선할 것\n1. 이름 정리\n2. 테스트\n"
+	code, out, _ := runStdinAt(fixedNow, in, "review", "format")
+	want := "## 꼭 고칠 것\n\n- 없음\n\n## 개선할 것\n\n1. 이름 정리\n2. 테스트\n"
+	if code != exitOK || out != want {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+	file := filepath.Join(t.TempDir(), "r.json")
+	if err := os.WriteFile(file, []byte(`{"mustFix":["a"],"improve":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := runAt(fixedNow, "review", "format", "--file", file, "--json"); code != exitOK || out != `{"version":1,"mustFix":["a"],"improve":[]}`+"\n" {
+		t.Fatalf("--file --json: code=%d out=%q", code, out)
+	}
+	if code, _, _ := runStdinAt(fixedNow, "그냥 글", "review", "format"); code != exitError {
+		t.Fatalf("표제어 없으면 실행 오류: %d", code)
+	}
+}
+
+func TestReviewUsageErrors(t *testing.T) {
+	isolate(t)
+	for _, args := range [][]string{
+		{"review"},
+		{"review", "approve"},
+		{"review", "record", "--cli", "claude", "--model", "opus"},
+		{"review", "record", "--slug", "Bad_Slug", "--cli", "claude", "--model", "opus"},
+		{"review", "record", "--slug", "job", "--cli", "gemini", "--model", "x"},
+		{"review", "record", "--slug", "job", "--cli", "claude"},
+		{"review", "check", "--slug", "job", "--cli", "claude", "--model", " "},
+		{"review", "check", "x", "--slug", "job", "--cli", "claude", "--model", "opus"},
+		{"review", "format", "extra"},
+		{"review", "format", "--file", "rel.md"},
+	} {
+		if code, _, _ := runAt(fixedNow, args...); code != exitUsage {
+			t.Errorf("%v: code=%d, want 2", args, code)
+		}
+	}
+}
