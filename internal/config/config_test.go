@@ -268,3 +268,43 @@ func TestNotesDir(t *testing.T) {
 		t.Fatal("빈 상태 폴더는 빈 경로")
 	}
 }
+
+// TestNotesSymlinkMustStayInsideState는 상태 폴더의 notes가 심볼릭 링크로 상태 폴더 밖
+// (예: 저장소)이나 상태 폴더 자체를 가리키면 설정 오류로 보는지 확인한다.
+// 그대로 두면 링크 대상 전체가 관리 세션의 쓰기 허용 루트가 된다.
+func TestNotesSymlinkMustStayInsideState(t *testing.T) {
+	cases := []struct {
+		name   string
+		target func(home, state string) string
+		ok     bool
+	}{
+		{name: "상태 폴더 밖(저장소)", target: func(home, _ string) string { return filepath.Join(home, "repo") }},
+		{name: "상태 폴더 자체", target: func(_, state string) string { return state }},
+		{name: "상태 폴더의 상위", target: func(home, _ string) string { return filepath.Join(home, ".local") }},
+		{name: "상태 폴더 안의 다른 폴더", target: func(_, state string) string { return filepath.Join(state, "memo") }, ok: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			setEnv(t, home)
+			state := filepath.Join(home, ".local", "state", "steward")
+			target := tc.target(home, state)
+			for _, d := range []string{state, target} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, filepath.Join(state, NotesDirName)); err != nil {
+				t.Fatal(err)
+			}
+			writeConfig(t, `{}`)
+			_, err := Load()
+			if tc.ok && err != nil {
+				t.Fatalf("허용해야 함: %v", err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatal("설정 오류여야 함")
+			}
+		})
+	}
+}

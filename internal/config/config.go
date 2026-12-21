@@ -192,6 +192,11 @@ func (c *Config) checkWriteBoundaries(configPath string) error {
 			return fmt.Errorf("%s(%s)가 설정 파일 폴더(%s)를 덮습니다. 관리 세션이 설정을 고칠 수 있게 됩니다", key, r, configDir)
 		}
 		if i == 0 {
+			// notes가 심볼릭 링크로 상태 폴더 밖(예: 저장소)이나 상태 폴더 자체를 가리키면
+			// 링크 대상 전체가 쓰기 허용 루트가 되므로, 실제 경로가 상태 폴더의 엄격한 하위여야 한다.
+			if root == state || !within(state, root) {
+				return fmt.Errorf("메모 폴더(%s)의 실제 경로(%s)가 상태 폴더(%s) 안에 있지 않습니다", r, root, state)
+			}
 			continue
 		}
 		if within(root, state) {
