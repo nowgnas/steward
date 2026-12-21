@@ -28,7 +28,8 @@ flowchart TD
 | 명령 | 하는 일 |
 | --- | --- |
 | `steward hook pre-tool-use` | Claude Code `PreToolUse` hook. 관리 세션의 쓰기 도구·쓰기성 Bash를 차단(허용 목록 방식, fail-closed) |
-| `steward route` | 작업 유형(`fix`·`impl`·`review`·`read`)별 CLI·모델·폴백 추천. 배정표는 [`routing.md`](routing.md) |
+| `steward route` | 작업 유형(`fix`·`impl`·`review`·`read`)별 CLI·모델·폴백 추천. `--live`는 쿨다운 중인 CLI를 건너뜀. 배정표는 [`routing.md`](routing.md) |
+| `steward route report` | CLI 실행 결과(한도·리셋 시각)를 쿨다운 기록(`limits.json`)에 반영 |
 | `steward wt` | 워커용 worktree 생성·목록·안전한 정리 |
 
 ## 설치
@@ -81,7 +82,7 @@ cd steward
 
 ## 사용법
 
-종료 코드는 성공 0, 실행 오류 1, 사용법 오류 2입니다. 사람용 출력은 한국어이고, `--json`을 주면 기계용 JSON을 출력합니다.
+종료 코드는 성공 0, 실행 오류 1, 사용법 오류 2, 사용 가능한 CLI 없음 3(`route --live`)입니다. 사람용 출력은 한국어이고, `--json`을 주면 기계용 JSON을 출력합니다.
 
 ### route
 
@@ -97,7 +98,18 @@ steward route --task impl --json
 steward route --task review --impl codex   # 구현이 codex였으면 리뷰는 claude
 steward route --table                      # 전체 배정표
 steward route --table --markdown           # routing.md와 같은 표
+
+steward route report --cli claude --status limited --reset 2026-12-21T14:10:00+09:00
+# claude 쿨다운 기록: 2026-12-21 14:10 KST까지
+steward route --task impl --live
+# 작업: impl (구현)
+# 추천: codex (gpt-6-sol, 모델 출처 default)
+# 이유: claude 쿨다운(리셋 2026-12-21 14:10 KST)
+# 폴백: 없음
+steward route report --cli claude --status ok   # 쿨다운 해제
 ```
+
+쿨다운 규칙과 `--live --json` 형식은 [`routing.md`](routing.md#쿨다운과---live)에 있습니다.
 
 ### wt
 

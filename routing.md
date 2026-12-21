@@ -1,7 +1,7 @@
 # 작업 유형 × CLI 배정표
 
 `steward` 세션이 워커를 띄울 때 어떤 CLI·모델을 쓸지 정하는 기준입니다.
-Phase 1은 아래 표대로 **정적으로** 추천합니다. 사용량·한도에 따른 자동 분산은 Phase 2에서 다룹니다.
+`steward route --task`는 아래 표대로 **정적으로** 추천하고, `--live`를 붙이면 쿨다운 중인 CLI를 건너뜁니다(아래 [쿨다운과 `--live`](#쿨다운과---live)).
 
 ## 배정표
 
@@ -23,7 +23,7 @@ Phase 1은 아래 표대로 **정적으로** 추천합니다. 사용량·한도�
 
 - **리뷰는 구현과 다른 계열**에 맡깁니다. 구현이 폴백(Codex)으로 끝났다면 `steward route --task review --impl codex`로 물어봅니다. `--impl`은 `review`에서만 쓰며, 다른 작업에 주면 사용법 오류(종료 코드 2)입니다.
 - 모델 기본값은 위 표(코드에서 생성)를 따릅니다. 상위 티어 모델은 sangwon이 요청할 때만 씁니다.
-- 기본 CLI가 한도에 걸렸거나 실패하면 폴백 순서대로 바꿉니다. Phase 1에서는 사람이(또는 `steward` 세션이) 직접 고릅니다.
+- 기본 CLI가 한도에 걸렸거나 실패하면 폴백 순서대로 바꿉니다. `--live`가 쿨다운 기록을 보고 이 선택을 대신합니다.
 
 ## 사용 예
 
@@ -31,4 +31,26 @@ Phase 1은 아래 표대로 **정적으로** 추천합니다. 사용량·한도�
 steward route --task impl
 steward route --task review --impl codex --json
 steward route --table
+steward route --task impl --live            # 쿨다운 중인 CLI를 건너뜀
+steward route report --cli claude --status limited --reset 2026-12-21T14:10:00+09:00
+steward route report --cli claude --status ok
 ```
+
+## 쿨다운과 `--live`
+
+한도 기록은 상태 폴더의 `limits.json`에 남습니다. 이 파일은 `steward` 명령만 씁니다(잠금 + 원자적 쓰기).
+
+- `route report --status limited`: 그 CLI를 `--reset` 시각까지 쿨다운합니다. `--reset`이 없거나 해석할 수 없거나 이미 지났으면 기본 쿨다운(설정 `cooldownMinutes`, 기본 30분)을 적용합니다. 이미 쿨다운 중이면 더 늦은 시각을 남깁니다.
+- `route report --status ok`: 그 CLI의 쿨다운을 풉니다.
+- 리셋 시각이 지난 기록은 자동으로 효력을 잃고, 다음 기록 때 파일에서 지워집니다.
+- `--live`는 표의 후보(기본 → 폴백 순) 중 쿨다운이 아닌 첫 CLI를 고릅니다. 모든 후보가 쿨다운이면 가장 빨리 풀리는 시각을 알려 주고 **종료 코드 3**으로 끝납니다.
+- 시각은 UTC로 저장하고 KST로 보여 줍니다.
+- 설정 `models`(예: `{"codex": "gpt-x"}`)로 `--live`가 추천하는 CLI별 모델을 덮어쓸 수 있습니다. 출력의 `modelSource`가 `default`/`config`로 출처를 알려 줍니다.
+
+`--live --json` 출력 예:
+
+```json
+{"version":1,"task":"impl","cli":"codex","model":"gpt-6-sol","modelSource":"default","reason":"claude 쿨다운(리셋 2026-12-21 14:10 KST)","reasonCode":"cooldown","fallback":[],"skipped":[{"cli":"claude","until":"2026-12-21T05:10:00Z"}]}
+```
+
+`reasonCode`는 `primary`(기본 추천), `cooldown`(앞 후보가 쿨다운이라 폴백), `all_cooldown`(모든 후보 쿨다운, `availableAt`에 가장 빠른 해제 시각) 중 하나입니다.
