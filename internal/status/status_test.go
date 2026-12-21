@@ -1,0 +1,462 @@
+package status
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nowgnas/steward/internal/state"
+)
+
+var now = time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC) // 14:00 KST
+
+// gitEnv는 사용자·시스템 git 설정의 영향을 받지 않게 한다.
+func gitEnv(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git이 없어 건너뜀")
+	}
+	empty := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", empty)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_NAME", "test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+}
+
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// newRepo는 main 브랜치 저장소와 steward/fix-login worktree 하나를 만든다.
+func newRepo(t *testing.T) string {
+	t.Helper()
+	gitEnv(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(base, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "add", ".")
+	gitRun(t, repo, "commit", "-q", "-m", "init")
+	gitRun(t, repo, "worktree", "add", "-q", filepath.Join(base, "repo-wt", "fix-login"), "-b", "steward/fix-login")
+	gitRun(t, repo, "branch", "feature/other")
+	return repo
+}
+
+func baseInput(stateDir, repo string) Input {
+	return Input{
+		StateDir: stateDir, Repo: repo, Events: 10, StaleIdle: 2 * time.Hour, MaxWorkers: 3, Now: now,
+		Models: map[string]string{"codex": "gpt-x"},
+		Alive:  func(pid int) bool { return pid == 1111 },
+	}
+}
+
+func TestEmptyStateOutsideGit(t *testing.T) {
+	gitEnv(t)
+	outside := t.TempDir()
+	s := Collect(context.Background(), baseInput(t.TempDir(), outside))
+	if s.Repo.InRepo || s.Repo.Error != "" {
+		t.Fatalf("git 저장소 밖은 오류 없이 InRepo=false: %+v", s.Repo)
+	}
+	if len(s.Attention) != 0 || len(s.Workers) != 0 || len(s.Events) != 0 || len(s.Errors) != 0 {
+		t.Fatalf("빈 상태 = %+v", s)
+	}
+	if len(s.CLIs) != 3 || s.CLIs[0].CLI != "claude" || s.CLIs[1].Model != "gpt-x" || s.CLIs[2].Model != "agy-run" {
+		t.Fatalf("CLI = %+v", s.CLIs)
+	}
+
+	var b bytes.Buffer
+	if err := Render(&b, s, RenderOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		"steward 상태", "2026-12-21 14:00:00 KST", "확인 필요 (0)", "확인할 항목이 없습니다",
+		"워커 기록이 없습니다", "CLI 사용량", "✓ 가능", "git 저장소 밖입니다", "이벤트가 없습니다",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("출력에 %q가 없음:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "\x1b[") {
+		t.Fatal("색상이 꺼져 있으면 ANSI 코드가 없어야 함")
+	}
+	if strings.Contains(out, "Ctrl+C") {
+		t.Fatal("watch가 아니면 종료 안내가 없어야 함")
+	}
+	if got := Compact(s, false); got != "steward | 확인필요 0 | 워커 0 | CLI: claude✓ codex✓ agy✓ | wt -" {
+		t.Fatalf("compact = %q", got)
+	}
+}
+
+// mixedState는 워커(진행·리뷰·막힘·유휴·PID 생존/소멸·완료), 쿨다운, 이벤트를 기록한다.
+func mixedState(t *testing.T, repo string) string {
+	t.Helper()
+	dir := t.TempDir()
+	s := state.Open(dir)
+	h := func(d time.Duration) time.Time { return now.Add(-d) }
+	err := s.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+		return []state.Worker{
+			{Slug: "fix-login", CLI: "claude", Model: "opus", Status: "running", Branch: "steward/fix-login", Worktree: filepath.Join(filepath.Dir(repo), "repo-wt", "fix-login"), RepoRoot: repo, PID: 1111, CreatedAt: h(65 * time.Minute), UpdatedAt: h(3 * time.Hour)},
+			{Slug: "add-api", CLI: "codex", Status: "review", Branch: "steward/add-api", CreatedAt: h(30 * time.Minute), UpdatedAt: h(5 * time.Minute)},
+			{Slug: "fix-db", CLI: "claude", Status: "blocked", CreatedAt: h(time.Hour), UpdatedAt: h(10 * time.Minute)},
+			{Slug: "old-job", CLI: "agy", Status: "running", CreatedAt: h(5 * time.Hour), UpdatedAt: h(3 * time.Hour)},
+			{Slug: "crashed", CLI: "codex", Status: "running", PID: 2222, CreatedAt: h(20 * time.Minute), UpdatedAt: h(20 * time.Minute)},
+			{Slug: "shipped", CLI: "claude", Status: "done", CreatedAt: h(9 * time.Hour), UpdatedAt: h(8 * time.Hour)},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.UpdateLimits(func([]state.Limit) ([]state.Limit, error) {
+		return []state.Limit{{CLI: "codex", Until: now.Add(13*time.Minute + 30*time.Second), RecordedAt: h(time.Minute)}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []state.Event{
+		{At: h(2 * 24 * time.Hour), Type: state.EventReviewFailed, Slug: "ancient"},
+		{At: h(40 * time.Minute), Type: state.EventReviewFailed, Slug: "add-api", CLI: "claude"},
+		{At: h(30 * time.Minute), Type: state.EventReviewFailed, Slug: "fixed-later"},
+		{At: h(20 * time.Minute), Type: state.EventReviewPassed, Slug: "fixed-later"},
+		{At: h(10 * time.Minute), Type: state.EventCLILimited, CLI: "codex", Detail: "쿨다운 14:14 KST까지"},
+		{At: h(time.Minute), Type: state.EventWorkerUpdated, Slug: "add-api", Status: "review"},
+	}
+	for _, e := range events {
+		if err := s.AppendEvent(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestMixedStateRender(t *testing.T) {
+	repo := newRepo(t)
+	stateDir := mixedState(t, repo)
+	in := baseInput(stateDir, repo)
+	in.Events = 3
+	s := Collect(context.Background(), in)
+
+	kinds := map[string][]string{}
+	for _, a := range s.Attention {
+		kinds[a.Kind] = append(kinds[a.Kind], a.Slug)
+	}
+	want := map[string][]string{
+		AttentionBlocked:     {"fix-db"},
+		AttentionReviewGate:  {"add-api"},
+		AttentionProcessGone: {"crashed"},
+		AttentionStale:       {"old-job"},
+		AttentionReview:      {"add-api"},
+	}
+	for k, slugs := range want {
+		if strings.Join(kinds[k], ",") != strings.Join(slugs, ",") {
+			t.Errorf("확인 필요 %s = %v, want %v", k, kinds[k], slugs)
+		}
+	}
+	if len(s.Attention) != 5 || s.Attention[0].Kind != AttentionBlocked {
+		t.Fatalf("확인 필요 = %+v", s.Attention)
+	}
+
+	byslug := map[string]Worker{}
+	for _, w := range s.Workers {
+		byslug[w.Slug] = w
+	}
+	if w := byslug["fix-login"]; w.Alive == nil || !*w.Alive || w.Stale {
+		t.Fatalf("살아 있는 PID는 유휴 초과로 보지 않음: %+v", w)
+	}
+	if w := byslug["shipped"]; w.Alive != nil || w.Stale {
+		t.Fatalf("완료 워커 = %+v", w)
+	}
+
+	if len(s.Worktrees) != 1 || s.Worktrees[0].Slug != "fix-login" || s.Worktrees[0].Cleanable {
+		t.Fatalf("worktree = %+v", s.Worktrees)
+	}
+	if len(s.Events) != 3 || s.Events[0].Type != state.EventWorkerUpdated || s.Events[2].Type != state.EventReviewPassed {
+		t.Fatalf("이벤트는 최근 3건을 최신순으로: %+v", s.Events)
+	}
+
+	var b bytes.Buffer
+	if err := Render(&b, s, RenderOptions{Watch: true, Interval: 2 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		"2s마다 갱신 · Ctrl+C로 종료",
+		"확인 필요 (5)", "✖ 막힘", "✖ 리뷰 게이트", "✖ 프로세스 없음", "▲ 유휴 초과", "● 리뷰 대기",
+		"워커 (활성 5/3)", "claude(opus)", "…/fix-login", "1h05m", "1111 실행 중", "2222 없음", "5h00m (유휴 3h00m)",
+		"✗ 쿨다운", "14m", "12-21 14:13 KST", "gpt-x",
+		"저장소 repo (기본 브랜치 main)", "steward/fix-login", "유지",
+		"최근 이벤트 (3)", "12-21 13:59:00", "worker_updated", "review_passed", "codex · 쿨다운 14:14 KST까지",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("출력에 %q가 없음", want)
+		}
+	}
+	if strings.Contains(out, filepath.Dir(repo)) {
+		t.Error("worktree 경로는 짧게 보여야 함")
+	}
+	if strings.Contains(out, "feature/other") {
+		t.Error("steward/가 아닌 브랜치는 보이면 안 됨")
+	}
+	if t.Failed() {
+		t.Log(out)
+	}
+
+	got := Compact(s, false)
+	if got != "steward | 확인필요 5 | 워커 5(진행3 리뷰1 막힘1) | CLI: claude✓ codex✗(14m) agy✓ | wt 1" {
+		t.Fatalf("compact = %q", got)
+	}
+}
+
+func TestSnapshotJSON(t *testing.T) {
+	repo := newRepo(t)
+	s := Collect(context.Background(), baseInput(mixedState(t, repo), repo))
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"version", "generatedAt", "attention", "workers", "clis", "worktrees", "events"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("JSON에 %s가 없음", k)
+		}
+	}
+	if string(m["version"]) != "1" || string(m["generatedAt"]) != `"2026-12-21T05:00:00Z"` {
+		t.Fatalf("version·generatedAt = %s %s", m["version"], m["generatedAt"])
+	}
+	var clis []CLI
+	json.Unmarshal(m["clis"], &clis)
+	if clis[1].Available || clis[1].RemainingSeconds != 810 || clis[1].Until == nil {
+		t.Fatalf("codex 쿨다운 = %+v", clis[1])
+	}
+
+	empty := Collect(context.Background(), baseInput(t.TempDir(), t.TempDir()))
+	data, _ = json.Marshal(empty)
+	for _, k := range []string{`"attention":[]`, `"workers":[]`, `"worktrees":[]`, `"events":[]`, `"inRepo":false`} {
+		if !strings.Contains(string(data), k) {
+			t.Errorf("빈 상태 JSON에 %s가 없음: %s", k, data)
+		}
+	}
+}
+
+func TestColor(t *testing.T) {
+	repo := newRepo(t)
+	s := Collect(context.Background(), baseInput(mixedState(t, repo), repo))
+	var on, off bytes.Buffer
+	Render(&on, s, RenderOptions{Color: true})
+	Render(&off, s, RenderOptions{Color: false})
+	if !strings.Contains(on.String(), colorRed) || !strings.Contains(on.String(), colorReset) {
+		t.Fatal("색상이 켜지면 ANSI 코드가 있어야 함")
+	}
+	if strings.Contains(off.String(), "\x1b[") || strings.Contains(Compact(s, false), "\x1b[") {
+		t.Fatal("--no-color면 ANSI 코드가 없어야 함")
+	}
+	// 색상 코드는 정렬 폭에 들어가지 않는다: 색을 지우면 같은 출력이어야 한다.
+	stripped := on.String()
+	for _, c := range []string{colorReset, colorBold, colorDim, colorRed, colorGreen, colorYellow, colorCyan} {
+		stripped = strings.ReplaceAll(stripped, c, "")
+	}
+	if stripped != off.String() {
+		t.Fatalf("색상만 다른 같은 출력이어야 함\n%s\n---\n%s", stripped, off.String())
+	}
+}
+
+func TestCorruptStateDoesNotStop(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "workers.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitEnv(t)
+	s := Collect(context.Background(), baseInput(dir, t.TempDir()))
+	if len(s.Errors) != 1 || len(s.Attention) != 1 || s.Attention[0].Kind != AttentionStateError {
+		t.Fatalf("손상된 상태 파일은 확인 필요로 보여야 함: %+v", s)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "workers.json")); err != nil {
+		t.Fatal("상태 뷰는 파일을 옮기면 안 됨")
+	}
+}
+
+// syncBuffer는 Watch가 쓰는 동안 테스트가 읽어도 경쟁이 없게 한다.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func TestWatchRestoresTerminalOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var out syncBuffer
+	var mu sync.Mutex
+	frames := 0
+	done := make(chan error, 1)
+	go func() {
+		done <- Watch(ctx, &out, 10*time.Millisecond, true, func() string {
+			mu.Lock()
+			defer mu.Unlock()
+			frames++
+			if frames == 3 {
+				cancel()
+			}
+			return "줄1\n줄2\n"
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("취소 후 끝나야 함")
+	}
+	got := out.String()
+	if !strings.HasPrefix(got, altScreenOn+cursorHide) {
+		t.Fatalf("대체 화면·커서 숨김으로 시작해야 함: %q", got)
+	}
+	if !strings.HasSuffix(got, cursorShow+altScreenOff) {
+		t.Fatalf("커서·화면을 되돌리고 끝나야 함: %q", got)
+	}
+	if strings.Count(got, cursorHome) != 3 || !strings.Contains(got, "줄1"+clearLineEnd+"\n") {
+		t.Fatalf("프레임마다 커서 홈으로 덮어써야 함: %q", got)
+	}
+}
+
+func TestWatchAlreadyCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out bytes.Buffer
+	if err := Watch(ctx, &out, time.Second, true, func() string { return "x\n" }); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != altScreenOn+cursorHide+cursorShow+altScreenOff {
+		t.Fatalf("취소된 ctx면 그리지 않고 복원만 해야 함: %q", out.String())
+	}
+}
+
+func TestWatchNonTTYHasNoControlCodes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var out bytes.Buffer
+	n := 0
+	err := Watch(ctx, &out, time.Millisecond, false, func() string {
+		n++
+		if n == 2 {
+			cancel()
+		}
+		return "frame\n"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "frame\n\nframe\n" {
+		t.Fatalf("비-TTY 출력 = %q", out.String())
+	}
+}
+
+func TestShortDuration(t *testing.T) {
+	cases := map[time.Duration]string{
+		0: "0m", 30 * time.Second: "<1m", time.Minute: "1m", 13*time.Minute + 30*time.Second: "14m",
+		65 * time.Minute: "1h05m", 50 * time.Hour: "2d2h",
+	}
+	for d, want := range cases {
+		if got := ShortDuration(d); got != want {
+			t.Errorf("ShortDuration(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+func TestProcessAlive(t *testing.T) {
+	if !ProcessAlive(os.Getpid()) {
+		t.Fatal("자기 자신은 살아 있어야 함")
+	}
+	if ProcessAlive(0) || ProcessAlive(-1) {
+		t.Fatal("0 이하 PID는 살아 있지 않음")
+	}
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Skip("true를 실행할 수 없음")
+	}
+	if ProcessAlive(cmd.Process.Pid) {
+		t.Fatal("끝나고 회수된 프로세스는 살아 있지 않아야 함")
+	}
+}
+
+// TestRenderStripsControlChars는 상태 파일·설정·git에서 온 글자의 제어 문자(ESC·OSC·C1)가
+// 렌더 결과에 남지 않는지 확인한다(색상을 꺼서 렌더러 자체의 ESC도 없게 둔다).
+func TestRenderStripsControlChars(t *testing.T) {
+	const esc = "\x1b[2J\x1b]0;pwned\x07\u009b31m\x7f\r\n"
+	s := Snapshot{
+		GeneratedAt: now,
+		Attention:   []Attention{{Kind: "x" + esc, Slug: "job" + esc, Message: "msg" + esc}},
+		Workers:     []Worker{{Slug: "job" + esc, Status: "running", CLI: "claude" + esc, Model: "opus" + esc, Branch: "steward/job" + esc, Worktree: "/tmp/wt" + esc}},
+		CLIs:        []CLI{{CLI: "codex" + esc, Model: "gpt" + esc, Available: true}},
+		Repo:        Repo{Path: "/tmp/repo" + esc, InRepo: true, Base: "main" + esc},
+		Worktrees:   []Worktree{{Slug: "job" + esc, Branch: "steward/job" + esc, Reason: "why" + esc}},
+		Events:      []state.Event{{At: now, Type: "review_failed" + esc, Slug: "job" + esc, CLI: "claude" + esc, Status: "done" + esc, Detail: "리뷰 모델 " + esc}},
+	}
+	hasControl := func(out string) bool {
+		for _, r := range strings.ReplaceAll(out, "\n", "") {
+			if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+				return true
+			}
+		}
+		return false
+	}
+	var b bytes.Buffer
+	if err := Render(&b, s, RenderOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if hasControl(b.String()) {
+		t.Fatalf("렌더 결과에 제어 문자가 남음: %q", b.String())
+	}
+	if !strings.Contains(b.String(), "opus[2J]0;pwned31m") {
+		t.Fatalf("제어 문자만 지우고 나머지 글자는 남겨야 함: %q", b.String())
+	}
+	if c := Compact(s, false); hasControl(c) {
+		t.Fatalf("한 줄 요약에 제어 문자가 남음: %q", c)
+	}
+	s.Repo.Error = "fatal" + esc
+	b.Reset()
+	Render(&b, s, RenderOptions{})
+	if hasControl(b.String()) {
+		t.Fatalf("저장소 오류에 제어 문자가 남음: %q", b.String())
+	}
+	if got := StripControl("a\x00b\x1fc\x7fd\u0080e\u009ff한글"); got != "abcdef한글" {
+		t.Fatalf("StripControl = %q", got)
+	}
+}

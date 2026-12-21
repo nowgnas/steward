@@ -69,13 +69,14 @@ func (a app) workerAdd(args []string) int {
 	cli := fs.String("cli", "", "")
 	wtPath := fs.String("worktree", "", "")
 	session := fs.String("session", "", "")
+	model := fs.String("model", "", "")
 	asJSON := fs.Bool("json", false, "")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
 		return a.usage("%s", flagError(err))
 	}
 	if len(rest) != 1 || !worktree.ValidSlug(rest[0]) {
-		return a.usage("사용법: steward worker add <slug> --cli <%s> [--worktree <경로>] [--session <id>]", strings.Join(route.KnownCLIs(), "|"))
+		return a.usage("사용법: steward worker add <slug> --cli <%s> [--model <모델>] [--worktree <경로>] [--session <id>]", strings.Join(route.KnownCLIs(), "|"))
 	}
 	if !config.IsKnownCLI(*cli) {
 		return a.usage("--cli가 필요합니다 (%s)", strings.Join(route.KnownCLIs(), "|"))
@@ -97,7 +98,7 @@ func (a app) workerAdd(args []string) int {
 	var added state.Worker
 	err = store.UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
 		next, w, err := worker.Add(cur, state.Worker{
-			Slug: slug, CLI: *cli, Worktree: wt.Path, RepoRoot: wt.RepoRoot, Branch: wt.Branch, Session: *session,
+			Slug: slug, CLI: *cli, Model: strings.TrimSpace(*model), Worktree: wt.Path, RepoRoot: wt.RepoRoot, Branch: wt.Branch, Session: *session,
 		}, cfg.MaxWorkers, a.clock())
 		added = w
 		return next, err
@@ -105,6 +106,7 @@ func (a app) workerAdd(args []string) int {
 	if err != nil {
 		return a.workerFail(err)
 	}
+	a.recordEvent(cfg, state.Event{Type: state.EventWorkerAdded, Slug: slug, CLI: added.CLI, Status: added.Status})
 	if *asJSON {
 		return a.writeJSON(workerOutput{Version: route.OutputVersion, Worker: added})
 	}
@@ -158,6 +160,7 @@ func (a app) workerUpdate(args []string) int {
 	fs := newFlagSet("worker update")
 	status := fs.String("status", "", "")
 	session := fs.String("session", "", "")
+	model := fs.String("model", "", "")
 	force := fs.Bool("force", false, "")
 	asJSON := fs.Bool("json", false, "")
 	rest, err := parseInterspersed(fs, args)
@@ -165,7 +168,7 @@ func (a app) workerUpdate(args []string) int {
 		return a.usage("%s", flagError(err))
 	}
 	if len(rest) != 1 {
-		return a.usage("사용법: steward worker update <slug> [--status <%s>] [--session <id>] [--force]", strings.Join(worker.Statuses(), "|"))
+		return a.usage("사용법: steward worker update <slug> [--status <%s>] [--model <모델>] [--session <id>] [--force]", strings.Join(worker.Statuses(), "|"))
 	}
 	var ch worker.Change
 	set := map[string]bool{}
@@ -179,19 +182,33 @@ func (a app) workerUpdate(args []string) int {
 	if set["session"] {
 		ch.Session = session
 	}
+	if set["model"] {
+		m := strings.TrimSpace(*model)
+		ch.Model = &m
+	}
 
 	cfg, err := config.Load()
 	if err != nil {
 		return a.fail(err)
 	}
 	var updated state.Worker
+	from := ""
 	err = state.Open(cfg.StateDir).UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
+		for _, w := range cur {
+			if w.Slug == rest[0] {
+				from = w.Status
+			}
+		}
 		next, w, err := worker.Update(cur, rest[0], ch, cfg.MaxWorkers, *force, a.clock())
 		updated = w
 		return next, err
 	})
 	if err != nil {
 		return a.workerFail(err)
+	}
+	a.recordEvent(cfg, state.Event{Type: state.EventWorkerUpdated, Slug: updated.Slug, CLI: updated.CLI, Status: updated.Status, Detail: statusEventDetail(from, updated.Status)})
+	if from != updated.Status {
+		a.notifyTransition(cfg, updated)
 	}
 	if *asJSON {
 		return a.writeJSON(workerOutput{Version: route.OutputVersion, Worker: updated})
@@ -351,28 +368,69 @@ func (a app) workerRemove(args []string) int {
 	if err != nil {
 		return a.workerFail(err)
 	}
+	a.recordEvent(cfg, state.Event{Type: state.EventWorkerRemoved, Slug: rest[0]})
 	fmt.Fprintf(a.stdout, "워커 기록 %s를 지웠습니다(worktree·세션은 그대로입니다)\n", rest[0])
 	return exitOK
 }
 
-// touchWorker는 worker run이 실행한 worktree에 연결된 워커 기록(완료 제외)의 갱신 시각을 바꾼다.
+// touchWorker는 worker run이 실행한 worktree에 연결된 워커 기록(완료 제외)의 갱신 시각을 바꾸고,
+// pid가 있으면 PID도 바꾼다(0이면 지움). 바꾼 워커의 slug를 돌려준다.
 // slug가 아니라 worktree 경로로 찾는다(`worker add --worktree`로 다른 slug를 붙일 수 있음).
 // 기록이 없거나 실패해도 실행에는 영향을 주지 않는다(실패만 경고).
-func (a app) touchWorker(cfg config.Config, wt state.Worktree) {
+func (a app) touchWorker(cfg config.Config, wt state.Worktree, pid *int) []string {
+	var slugs []string
 	err := state.Open(cfg.StateDir).UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
 		next := cur
+		slugs = nil
 		for _, w := range cur {
 			if w.Status == worker.StatusDone || !samePath(w.Worktree, wt.Path) {
 				continue
 			}
 			var err error
-			if next, _, err = worker.Update(next, w.Slug, worker.Change{}, cfg.MaxWorkers, false, a.clock()); err != nil {
+			if next, _, err = worker.Update(next, w.Slug, worker.Change{PID: pid}, cfg.MaxWorkers, false, a.clock()); err != nil {
+				return nil, err
+			}
+			slugs = append(slugs, w.Slug)
+		}
+		return next, nil
+	})
+	if err != nil {
+		fmt.Fprintf(a.stderr, "steward: 경고: 워커 기록의 갱신 시각을 바꾸지 못했습니다: %v\n", err)
+		return nil
+	}
+	return slugs
+}
+
+// finishWorker는 worker run이 끝났을 때 워커 기록을 정리한다. 이 실행이 기록한 PID(pid)와 같은 PID만 지운다
+// (같은 worktree에서 다른 worker run이 이어 띄운 PID는 남긴다). 실행 도중 완료로 바뀐 워커도 PID는 지우되,
+// 완료 기록의 갱신 시각은 바꾸지 않는다. 완료가 아닌 워커는 touchWorker처럼 갱신 시각을 바꾼다.
+func (a app) finishWorker(cfg config.Config, wt state.Worktree, pid int) {
+	err := state.Open(cfg.StateDir).UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
+		next := append([]state.Worker(nil), cur...)
+		for i, w := range next {
+			if !samePath(w.Worktree, wt.Path) {
+				continue
+			}
+			ours := pid > 0 && w.PID == pid
+			if w.Status == worker.StatusDone {
+				if ours {
+					next[i].PID = 0
+				}
+				continue
+			}
+			var ch worker.Change
+			if ours {
+				noPID := 0
+				ch.PID = &noPID
+			}
+			var err error
+			if next, _, err = worker.Update(next, w.Slug, ch, cfg.MaxWorkers, false, a.clock()); err != nil {
 				return nil, err
 			}
 		}
 		return next, nil
 	})
 	if err != nil {
-		fmt.Fprintf(a.stderr, "steward: 경고: 워커 기록의 갱신 시각을 바꾸지 못했습니다: %v\n", err)
+		fmt.Fprintf(a.stderr, "steward: 경고: 워커 기록의 PID를 지우지 못했습니다: %v\n", err)
 	}
 }

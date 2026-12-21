@@ -718,3 +718,30 @@ func TestRemoveRechecksBeforeDelete(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenErrNotRepoOnlyOutsideRepo는 저장소 밖일 때만 ErrNotRepo를 돌려주고,
+// git 미설치·safe.directory 같은 오류는 실제 오류로 구분하는지 확인한다.
+func TestOpenErrNotRepoOnlyOutsideRepo(t *testing.T) {
+	gitEnv(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	if _, err := Open(ctx, Options{Repo: dir, StateDir: t.TempDir()}); !errors.Is(err, ErrNotRepo) {
+		t.Fatalf("저장소 밖이면 ErrNotRepo여야 함: %v", err)
+	}
+
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho \"fatal: detected dubious ownership in repository at '$2'\" >&2\nexit 128\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	_, err := Open(ctx, Options{Repo: dir, StateDir: t.TempDir()})
+	if err == nil || errors.Is(err, ErrNotRepo) || !strings.Contains(err.Error(), "dubious ownership") {
+		t.Fatalf("safe.directory 오류는 ErrNotRepo가 아니어야 함: %v", err)
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	if _, err := Open(ctx, Options{Repo: dir, StateDir: t.TempDir()}); err == nil || errors.Is(err, ErrNotRepo) {
+		t.Fatalf("git이 없으면 ErrNotRepo가 아니어야 함: %v", err)
+	}
+}

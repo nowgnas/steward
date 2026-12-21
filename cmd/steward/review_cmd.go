@@ -94,6 +94,7 @@ func (a app) reviewRecord(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	a.recordEvent(cfg, state.Event{Type: state.EventReviewRecorded, Slug: slug, CLI: cli, Detail: "구현 모델 " + reviewEventModel(table, model)})
 	if _, ok := table.Lookup(model); !ok {
 		fmt.Fprintf(a.stderr, "steward: 경고: %s는 등급표에 없습니다. review check는 판단 불가(종료 코드 4)가 됩니다. 설정 modelGrades에 추가하세요\n", table.Normalize(model))
 	}
@@ -121,17 +122,20 @@ func (a app) reviewCheck(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	res, err := review.Check(list, slug, cli, model, review.NewTable(cfg.ModelGrades))
+	table := review.NewTable(cfg.ModelGrades)
+	res, err := review.Check(list, slug, cli, model, table)
 	if err != nil {
 		return a.fail(err)
 	}
 	code = exitOK
+	typ := state.EventReviewPassed
 	switch res.Verdict {
 	case review.VerdictFail:
-		code = exitCheckFail
+		code, typ = exitCheckFail, state.EventReviewFailed
 	case review.VerdictUnknown:
-		code = exitUnknownModel
+		code, typ = exitUnknownModel, state.EventReviewUnknown
 	}
+	a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: cli, Detail: "리뷰 모델 " + reviewEventModel(table, model)})
 	if asJSON {
 		if c := a.writeJSON(reviewCheckOutput{Version: route.OutputVersion, Result: res}); c != exitOK {
 			return c
@@ -147,6 +151,18 @@ func (a app) reviewCheck(args []string) int {
 		fmt.Fprintf(a.stdout, "  - %s\n", r)
 	}
 	return code
+}
+
+// unknownModelDetail은 등급표에 없는 모델을 이벤트에 남길 때 쓰는 일반화된 이름이다.
+const unknownModelDetail = "등급표에 없는 모델"
+
+// reviewEventModel은 events.jsonl에 남길 모델 이름이다. 등급표(설정)에 있는 모델만 정식 이름으로 남긴다.
+// 표에 없는 --model 값은 사용자 입력 원문이라 경로·토큰·제어 문자가 섞일 수 있어 남기지 않는다.
+func reviewEventModel(t *review.Table, model string) string {
+	if g, ok := t.Lookup(model); ok {
+		return g.Name
+	}
+	return unknownModelDetail
 }
 
 func gradedText(g review.Graded) string {
