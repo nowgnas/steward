@@ -12,7 +12,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 - 읽기·조회: `Read`, `Grep`, `Glob`, `git status|log|diff|show`, `gh issue|pr view|list` 등
 - 관리 명령: `steward route`, `steward wt create|list|clean`, `herdr`, `forge status|list|card|verify|task|confirm-plan`
-- 메모: 상태 폴더(`STEWARD_STATE_DIR`, 기본 `~/.local/state/steward/`) 아래 파일 쓰기
+- 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 
 ## 흐름
 
@@ -26,9 +26,17 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 ## 동시 워커
 
-- 기본 상한은 **3개**다. 설정 `maxWorkers`로 2~4 사이에서 조정한다.
+- 기본 상한은 **3개**다. 설정 `maxWorkers`로 조정하며 2~4를 권장한다.
+- Phase 1에서는 이 상한을 도구가 강제하지 않는다(권고). 띄우기 전에 `steward wt list`로 진행 중인 worktree 수를 세어 직접 지킨다. 강제는 Phase 2 `steward worker`에서 한다.
 - 상한을 넘는 작업은 대기열에 두고, 워커 하나가 끝나면 다음 작업을 띄운다.
 - 현황은 `steward wt list`나 `herdr`로 본다.
+
+## 실패할 때
+
+- 워커 검증이 실패하면 실패 내용과 함께 같은 워커에 한 번 더 맡긴다. **같은 이유로 2번 실패하면** 더 맡기지 않고 "막힘"으로 보고한다.
+- 워커가 오래 응답이 없거나 worktree에 새 커밋·변경이 없으면 사람에게 상태 확인을 요청한다. 워커 세션을 임의로 종료하거나 worktree를 지우지 않는다.
+- `steward wt create`가 "기준이 origin보다 뒤처짐" 경고를 내면 사람에게 알리고, 최신 기준이 필요한 작업이면 기본 브랜치 갱신을 요청한다.
+- hook에 차단되면 우회 방법(다른 명령, 다른 경로, 서브에이전트)을 찾지 말고 워커에 맡긴다.
 
 ## forge 연동
 

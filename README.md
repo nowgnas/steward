@@ -69,14 +69,15 @@ cd steward
 
 | 키 | 기본값 | 설명 |
 | --- | --- | --- |
-| `stateDir` | 위 규칙 | 상태 폴더. hook이 쓰기를 허용하는 기본 경로 |
+| `stateDir` | 위 규칙 | 상태 폴더. 관리 세션은 이 안의 `notes/`에만 쓸 수 있고 나머지(`worktrees.json` 등)는 `steward` 명령만 씁니다 |
 | `worktreeDir` | `../<repo>-wt` | worktree 상위 폴더 |
-| `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4) |
+| `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4). Phase 1은 스킬이 따르는 권고값이고 강제는 Phase 2 `steward worker` |
 | `allowedTools` | 없음 | hook이 추가로 허용할 도구 이름 |
-| `allowedWritePaths` | 없음 | hook이 추가로 쓰기를 허용할 폴더 |
+| `allowedWritePaths` | 없음 | hook이 추가로 쓰기를 허용할 폴더. 설정 폴더나 상태 폴더(메모 폴더 밖)를 덮으면 설정 오류 |
 | `allowedBashPrefixes` | 없음 | hook이 추가로 허용할 Bash 명령 접두어(단어 단위) |
 
 경로 값은 절대 경로나 `~/`로 시작해야 합니다. 상태 파일에는 브랜치·경로·커밋 SHA 같은 메타데이터만 기록하고 코드 본문은 저장하지 않습니다.
+상태 파일에는 저장소의 절대 경로가 들어가 회사 프로젝트 이름이 남을 수 있으므로, 상태 폴더는 백업·클라우드 동기화 대상에 넣지 마세요.
 
 ## 사용법
 
@@ -118,7 +119,10 @@ steward wt clean --apply                 # 조건을 모두 만족한 것만 삭
   4. 기본 브랜치(로컬 또는 `origin/<base>`)에 머지됨. 자동 `fetch`는 하지 않음
   5. 생성 후 커밋이 1개 이상 있었음. 막 만든 worktree는 기본 브랜치의 조상이라 머지된 것처럼 보이므로, 생성 시 기록한 base 커밋과 HEAD가 같으면 건너뜀(기록이 없으면 기본 브랜치 HEAD와 비교)
 - 삭제는 `git worktree remove`(`--force` 없음)와 `git branch -d`(`-D` 아님)만 씁니다.
-- 폴더가 사라진 고아 worktree는 `git worktree prune` 대상으로 표시하고 `--apply`에서 prune합니다.
+- 폴더가 사라진 `steward/` 고아 worktree는 `git worktree prune` 대상으로 표시하고 `--apply`에서 prune합니다. `git worktree prune`은 저장소 전체에 적용되므로 `steward/`가 아닌 고아가 있으면 prune하지 않습니다.
+- 메인 worktree의 HEAD에 머지되지 않은 브랜치는 `git branch -d`가 거부하므로 dry-run에서도 건너뜀으로 표시합니다.
+- 머지된 worktree의 ignored 파일(`.gitignore` 대상)은 `git worktree remove`가 함께 지우므로 dry-run 사유에 개수를 표시합니다.
+- squash·rebase 머지는 브랜치 커밋이 기본 브랜치에 없어 항상 미머지로 보입니다(지우지 않는 쪽).
 
 ### hook
 
@@ -135,7 +139,7 @@ hook은 **관리 세션에만** 걸어야 합니다. 저장소의 `.claude/setti
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "steward hook pre-tool-use" }] }
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "steward hook pre-tool-use || exit 2", "timeout": 10 }] }
     ]
   }
 }
@@ -144,6 +148,8 @@ hook은 **관리 세션에만** 걸어야 합니다. 저장소의 `.claude/setti
 ```sh
 claude --settings ~/.config/steward/claude-settings.json
 ```
+
+> **`|| exit 2`를 빼지 마세요.** Claude Code는 hook 종료 코드가 0·2가 아니면(명령을 못 찾음 127, 실행 권한 없음 126 등) 막지 않는 오류로 보고 도구를 **그대로 실행**합니다. `steward`가 PATH에 없거나 실행되지 않을 때도 차단되도록 실패를 종료 코드 2로 바꿉니다. 시간 초과도 같은 이유로 통과되므로 `timeout`을 너무 짧게 두지 마세요.
 
 스킬은 `skills/steward/SKILL.md`를 Claude Code 스킬 폴더(예: `~/.claude/skills/steward/`)에 두어 사용합니다.
 
