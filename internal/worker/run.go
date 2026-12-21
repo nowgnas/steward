@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/nowgnas/steward/internal/config"
 )
@@ -39,6 +40,9 @@ const (
 	stdoutTailLines = 20
 	maxMatchLen     = 200
 )
+
+// outputDrainTimeout은 워커가 끝난 뒤 남은 출력을 기다리는 최대 시간이다(변수: 테스트에서 줄임).
+var outputDrainTimeout = 2 * time.Second
 
 // ErrCommandNotAllowed는 명령이 --cli로 지정한 CLI의 실행 파일이 아닌 경우다.
 var ErrCommandNotAllowed = errors.New("worker run은 지정한 CLI의 실행 파일만 실행합니다")
@@ -192,6 +196,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	cmd.Env = workerEnv(os.Environ())
 	// 터미널 입력이 필요 없는 헤드리스 실행은 워커를 별도 프로세스 그룹으로 띄워, 받은 신호를
 	// 워커와 그 하위 프로세스에 한 번만 전달한다.
+	// 워커가 출력을 물려받은 백그라운드 자식(서버 등)을 남기고 끝나면 파이프가 닫히지 않아 Wait가
+	// 끝나지 않는다. 워커가 끝난 뒤 출력은 이 시간까지만 기다린다.
+	cmd.WaitDelay = outputDrainTimeout
 	ownGroup := !opts.Interactive && !opts.StdinIsTerminal
 	if ownGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -288,7 +295,8 @@ func workerEnv(env []string) []string {
 
 // exitCode는 Wait 결과를 셸과 같은 종료 코드로 바꾼다(신호로 끝나면 128+신호 번호).
 func exitCode(err error) int {
-	if err == nil {
+	// 워커는 성공했지만 남은 자식 프로세스가 출력을 붙잡고 있어 기다림을 멈춘 경우다.
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 		return 0
 	}
 	var ee *exec.ExitError

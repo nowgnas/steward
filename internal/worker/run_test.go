@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -277,5 +278,23 @@ func TestRunForwardsDirectSigint(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("SIGINT를 받고도 워커가 끝나지 않음")
+	}
+}
+
+// TestRunDoesNotHangOnLeftoverChild는 워커가 출력을 물려받은 백그라운드 자식을 남기고 끝나도
+// Run이 워커의 종료 코드로 곧 돌아오는지 확인한다.
+func TestRunDoesNotHangOnLeftoverChild(t *testing.T) {
+	old := outputDrainTimeout
+	outputDrainTimeout = 200 * time.Millisecond
+	defer func() { outputDrainTimeout = old }()
+	for _, code := range []int{0, 3} {
+		start := time.Now()
+		res, _, _ := runFake(t, fmt.Sprintf(`sleep 30 & echo started; exit %d`, code), false)
+		if res.ExitCode != code {
+			t.Fatalf("종료 코드 = %d, want %d", res.ExitCode, code)
+		}
+		if d := time.Since(start); d > 10*time.Second {
+			t.Fatalf("남은 자식 때문에 %v 동안 기다림", d)
+		}
 	}
 }
