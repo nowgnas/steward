@@ -1,0 +1,230 @@
+// Package worker는 워커 CLI 실행을 감싸 한도 오류를 감지한다.
+// 출력은 그대로 사용자에게 넘기고, 판단에 필요한 끝부분만 메모리에 잠시 둔다(파일에 남기지 않음).
+package worker
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+
+	"github.com/nowgnas/steward/internal/config"
+)
+
+// DefaultLimitPatterns는 설정 limitPatterns가 없을 때 쓰는 한도 오류 정규식이다.
+// 각 CLI의 실제 메시지를 확인하지 못해 넓게 잡았다. 오탐을 줄이려고 종료 코드가 0이 아닐 때
+// stderr 끝부분과 stdout 마지막 줄만 검사한다.
+var DefaultLimitPatterns = []string{
+	`(?i)usage limit`,
+	`(?i)rate[ _-]?limit`,
+	`(?i)limit (reached|exceeded)`,
+	`(?i)too many requests`,
+	`\b429\b`,
+	`(?i)quota (exceeded|exhausted)`,
+}
+
+// 검사 범위.
+const (
+	stderrTailBytes = 16 << 10
+	stdoutTailBytes = 16 << 10
+	stdoutTailLines = 20
+	maxMatchLen     = 200
+)
+
+// ErrCommandNotAllowed는 명령이 --cli로 지정한 CLI의 실행 파일이 아닌 경우다.
+var ErrCommandNotAllowed = errors.New("worker run은 지정한 CLI의 실행 파일만 실행합니다")
+
+// CheckCommand는 argv[0]의 파일 이름이 cli 이름이거나 설정 cliCommands에 등록된 이름인지 본다.
+// steward 명령은 hook이 모두 허용하므로, 이 검사가 없으면 worker run으로 아무 명령이나 실행할 수 있다.
+func CheckCommand(cli string, argv []string, commands map[string]string) error {
+	if !config.IsKnownCLI(cli) {
+		return fmt.Errorf("알 수 없는 CLI: %q (가능한 값: %s)", cli, strings.Join(config.KnownCLIs(), ", "))
+	}
+	if len(argv) == 0 || argv[0] == "" {
+		return errors.New("실행할 명령이 없습니다(-- 뒤에 워커 CLI 명령을 적으세요)")
+	}
+	base := filepath.Base(argv[0])
+	allowed := []string{cli}
+	if alias, ok := commands[cli]; ok {
+		allowed = append(allowed, alias)
+	}
+	for _, a := range allowed {
+		if base == a {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: --cli %s에는 %s만 쓸 수 있습니다(받은 명령: %s)", ErrCommandNotAllowed, cli, strings.Join(allowed, ", "), base)
+}
+
+// Patterns는 CLI의 한도 정규식이다. 설정에 있으면 그것을, 없으면 기본값을 쓴다.
+// 설정 값은 config.Load에서 이미 컴파일을 확인했다.
+func Patterns(cli string, configured map[string][]string) ([]*regexp.Regexp, error) {
+	src := DefaultLimitPatterns
+	if p, ok := configured[cli]; ok {
+		src = p
+	}
+	out := make([]*regexp.Regexp, 0, len(src))
+	for _, s := range src {
+		re, err := regexp.Compile(s)
+		if err != nil {
+			return nil, fmt.Errorf("한도 정규식이 잘못되었습니다(%q): %w", s, err)
+		}
+		out = append(out, re)
+	}
+	return out, nil
+}
+
+// Options는 Run의 입력이다.
+type Options struct {
+	Argv   []string
+	Dir    string
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	// Interactive면 입출력을 그대로 연결하고 감지하지 않는다(TTY에 붙은 대화형 세션).
+	Interactive bool
+	Patterns    []*regexp.Regexp
+}
+
+// Result는 Run의 결과다.
+type Result struct {
+	ExitCode int
+	// Checked는 출력 검사를 했는지다(헤드리스이고 종료 코드가 0이 아닐 때만).
+	Checked bool
+	Limited bool
+	// Match는 한도로 본 출력 줄(앞뒤 공백 제거, 최대 200자)이다. 화면에만 보여 주고 저장하지 않는다.
+	Match string
+}
+
+// Run은 명령을 실행하고 종료 코드와 한도 감지 결과를 돌려준다. 오류는 명령을 시작하지 못한 경우뿐이다.
+func Run(ctx context.Context, opts Options) (Result, error) {
+	cmd := exec.CommandContext(ctx, opts.Argv[0], opts.Argv[1:]...)
+	cmd.Dir = opts.Dir
+	cmd.Stdin = opts.Stdin
+
+	var outTail, errTail *tailBuffer
+	if opts.Interactive {
+		cmd.Stdout, cmd.Stderr = opts.Stdout, opts.Stderr
+	} else {
+		outTail, errTail = newTailBuffer(stdoutTailBytes), newTailBuffer(stderrTailBytes)
+		cmd.Stdout = io.MultiWriter(opts.Stdout, outTail)
+		cmd.Stderr = io.MultiWriter(opts.Stderr, errTail)
+	}
+
+	// 터미널의 Ctrl-C는 같은 프로세스 그룹인 워커도 받는다. steward는 그 신호로 먼저 죽지 않고
+	// 워커의 종료를 기다려 결과를 기록한다. SIGTERM·SIGHUP은 워커에 전달한다.
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigs)
+
+	if err := cmd.Start(); err != nil {
+		return Result{}, fmt.Errorf("워커 명령을 시작할 수 없습니다(%s): %w", opts.Argv[0], err)
+	}
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case s := <-sigs:
+				if s != os.Interrupt {
+					_ = cmd.Process.Signal(s)
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	waitErr := cmd.Wait()
+	close(done)
+
+	res := Result{ExitCode: exitCode(waitErr)}
+	if opts.Interactive || res.ExitCode == 0 {
+		return res, nil
+	}
+	res.Checked = true
+	text := errTail.String() + "\n" + lastLines(outTail.String(), stdoutTailLines)
+	for _, line := range strings.Split(text, "\n") {
+		for _, re := range opts.Patterns {
+			if re.MatchString(line) {
+				res.Limited = true
+				res.Match = truncate(strings.TrimSpace(line), maxMatchLen)
+				return res, nil
+			}
+		}
+	}
+	return res, nil
+}
+
+// exitCode는 Wait 결과를 셸과 같은 종료 코드로 바꾼다(신호로 끝나면 128+신호 번호).
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
+		if c := ee.ExitCode(); c >= 0 {
+			return c
+		}
+	}
+	return 1
+}
+
+func lastLines(s string, n int) string {
+	s = strings.TrimRight(s, "\n")
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
+
+// tailBuffer는 마지막 max바이트만 남기는 io.Writer다.
+type tailBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func newTailBuffer(max int) *tailBuffer { return &tailBuffer{max: max} }
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		t.buf = append(t.buf[:0], t.buf[over:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// 잘린 앞부분의 깨진 UTF-8·반쪽 줄은 첫 줄바꿈까지 버린다.
+	b := t.buf
+	if len(b) == t.max {
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			b = b[i+1:]
+		}
+	}
+	return string(b)
+}
