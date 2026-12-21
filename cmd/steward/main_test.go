@@ -901,8 +901,8 @@ func TestCommandsRecordEvents(t *testing.T) {
 		t.Fatal("다른 계열 동급은 통과")
 	}
 
-	// 워커 스크립트는 실행 중의 workers.json을 출력한다(PID가 기록됐는지 확인).
-	writeScript(t, bin, "claude", `cat "$STEWARD_STATE_DIR/workers.json"; exit 3`)
+	// 워커 스크립트는 PID가 기록될 때까지 잠시 기다린 뒤 workers.json을 출력한다.
+	writeScript(t, bin, "claude", `i=0; while [ "$i" -lt 100 ]; do out="$(cat "$STEWARD_STATE_DIR/workers.json")"; case "$out" in *'"pid": '*) printf '%s' "$out"; exit 3 ;; esac; i=$((i+1)); sleep 0.01; done; cat "$STEWARD_STATE_DIR/workers.json"; exit 3`)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
 	code, out, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude")
 	if code != 3 {
@@ -974,15 +974,20 @@ func TestReviewEventsDoNotRecordUnknownModelInput(t *testing.T) {
 // TestWorkerRunClearsOwnPID는 worker run이 끝날 때 자신이 기록한 PID만 지우고,
 // 실행 도중 완료로 바뀐 워커의 PID도 지우는지 확인한다.
 func TestWorkerRunClearsOwnPID(t *testing.T) {
+	sedPath, err := exec.LookPath("sed")
+	if err != nil {
+		t.Fatalf("sed를 찾을 수 없음: %v", err)
+	}
 	wt, bin := workerEnv(t)
 	if code, _, stderr := runAt(fixedNow, "worker", "add", "job", "--cli", "claude"); code != exitOK {
 		t.Fatalf("worker add: %s", stderr)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
 	workersJSON := `"$STEWARD_STATE_DIR/workers.json"`
+	waitPID := `i=0; while [ "$i" -lt 100 ]; do case "$(cat ` + workersJSON + `)" in *'"pid": '*) break ;; esac; i=$((i+1)); sleep 0.01; done; `
 
 	// 실행 도중 완료로 바뀌어도 이 실행의 PID는 지운다.
-	writeScript(t, bin, "claude", `sed -i.bak 's/"status": "running"/"status": "done"/' `+workersJSON)
+	writeScript(t, bin, "claude", waitPID+sedPath+` -i.bak 's/"status": "running"/"status": "done"/' `+workersJSON)
 	if code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude"); code != exitOK {
 		t.Fatalf("worker run: %d %s", code, stderr)
 	}
@@ -994,7 +999,7 @@ func TestWorkerRunClearsOwnPID(t *testing.T) {
 	if code, _, stderr := runAt(fixedNow, "worker", "update", "job", "--status", "running", "--force"); code != exitOK {
 		t.Fatalf("worker update: %s", stderr)
 	}
-	writeScript(t, bin, "claude", `sed -i.bak 's/"pid": [0-9]*/"pid": 999999/' `+workersJSON)
+	writeScript(t, bin, "claude", waitPID+sedPath+` -i.bak 's/"pid": [0-9]*/"pid": 999999/' `+workersJSON)
 	if code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude"); code != exitOK {
 		t.Fatalf("worker run: %d %s", code, stderr)
 	}
