@@ -25,7 +25,7 @@ type limitsDoc struct {
 func (s *Store) ListLimits() ([]Limit, error) {
 	var doc limitsDoc
 	err := s.withLock(limitsFile, syscall.LOCK_SH, func() error {
-		return s.read(limitsFile, &doc)
+		return s.read(limitsFile, &doc, false)
 	})
 	if err != nil {
 		return nil, err
@@ -42,7 +42,7 @@ func (s *Store) UpdateLimits(fn func([]Limit) ([]Limit, error)) error {
 	}
 	return s.withLock(limitsFile, syscall.LOCK_EX, func() error {
 		var doc limitsDoc
-		if err := s.read(limitsFile, &doc); err != nil {
+		if err := s.read(limitsFile, &doc, true); err != nil {
 			return err
 		}
 		next, err := fn(doc.Limits)

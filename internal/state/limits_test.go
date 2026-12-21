@@ -1,7 +1,10 @@
 package state
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -69,5 +72,26 @@ func TestUpdateLimitsErrorKeepsFile(t *testing.T) {
 	}
 	if got, _ := s.ListLimits(); len(got) != 1 {
 		t.Fatalf("fn 오류 시 파일이 바뀌면 안 됨: %+v", got)
+	}
+}
+
+func TestCorruptLimitsReadDoesNotMove(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, limitsFile)
+	if err := os.WriteFile(p, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(dir)
+	if _, err := s.ListLimits(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("읽기는 파일을 옮기면 안 됨: %v", err)
+	}
+	if err := s.UpdateLimits(func(l []Limit) ([]Limit, error) { return l, nil }); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("err = %v", err)
+	}
+	if moved, _ := filepath.Glob(p + ".corrupt-*"); len(moved) != 1 {
+		t.Fatalf("쓰기에서 옮겨야 함: %v", moved)
 	}
 }
