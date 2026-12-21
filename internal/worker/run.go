@@ -176,6 +176,8 @@ type Options struct {
 	// StdinIsTerminal이면 워커를 steward와 같은 프로세스 그룹에 둔다(다른 그룹은 터미널 입력을 읽다 멈춤).
 	StdinIsTerminal bool
 	Patterns        []*regexp.Regexp
+	// Started는 워커 프로세스가 시작된 직후 그 PID로 불린다(워커 기록에 PID를 남길 때 씀). 비어도 된다.
+	Started func(pid int)
 }
 
 // Result는 Run의 결과다.
@@ -223,6 +225,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 	if err := cmd.Start(); err != nil {
 		return Result{}, fmt.Errorf("워커 명령을 시작할 수 없습니다(%s): %w", opts.Argv[0], err)
+	}
+	if opts.Started != nil {
+		opts.Started(cmd.Process.Pid)
 	}
 	done := make(chan struct{})
 	go func() {

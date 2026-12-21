@@ -196,3 +196,16 @@ func TestConcurrentAddRespectsCapacity(t *testing.T) {
 		t.Fatalf("기록 %d개 중 진행 %d개, want %d개 중 %d개", len(got), running, n, max)
 	}
 }
+
+func TestUpdateModelAndPID(t *testing.T) {
+	pid := 4242
+	_, w, err := Update(ws("a", StatusRunning), "a", Change{Model: ptr("opus"), PID: &pid}, 3, false, t0)
+	if err != nil || w.Model != "opus" || w.PID != 4242 {
+		t.Fatalf("모델·PID = %+v %v", w, err)
+	}
+	zero := 0
+	next, _, _ := Update([]state.Worker{w}, "a", Change{PID: &zero}, 3, false, t0)
+	if next[0].PID != 0 || next[0].Model != "opus" {
+		t.Fatalf("PID만 지워야 함: %+v", next[0])
+	}
+}

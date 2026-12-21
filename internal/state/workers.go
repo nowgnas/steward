@@ -11,13 +11,17 @@ const workersFile = "workers.json"
 
 // Worker는 워커 세션 하나의 상태 기록이다. slug가 키다.
 type Worker struct {
-	Slug      string    `json:"slug"`
-	CLI       string    `json:"cli"`
-	Status    string    `json:"status"`
-	Worktree  string    `json:"worktree"`
-	RepoRoot  string    `json:"repoRoot"`
-	Branch    string    `json:"branch"`
-	Session   string    `json:"session,omitempty"`
+	Slug     string `json:"slug"`
+	CLI      string `json:"cli"`
+	Status   string `json:"status"`
+	Worktree string `json:"worktree"`
+	RepoRoot string `json:"repoRoot"`
+	Branch   string `json:"branch"`
+	Session  string `json:"session,omitempty"`
+	// Model은 워커가 쓰는 모델 이름이다(선택).
+	Model string `json:"model,omitempty"`
+	// PID는 steward worker run이 띄운 워커 프로세스 번호다. 실행 중일 때만 있고 끝나면 0이다.
+	PID       int       `json:"pid,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
