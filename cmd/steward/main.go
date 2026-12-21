@@ -42,6 +42,14 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward worker run --cli <claude|codex|agy> [--dir <worktree>] -- <명령...>
                                             기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
                                             (종료 코드는 워커 명령의 값을 그대로 돌려줌)
+  steward worker add <slug> --cli <cli> [--worktree <경로>] [--session <id>] [--json]
+                                            워커 기록 추가(상한 안이면 running, 넘으면 waiting)
+  steward worker update <slug> [--status <waiting|running|review|blocked|done>] [--session <id>] [--force] [--json]
+                                            상태·세션 변경. 값 없이 부르면 갱신 시각만 바꿈
+  steward worker list [--json]              워커 기록 목록
+  steward worker stale [--idle <기간>] [--json]
+                                            완료됐거나 오래 갱신되지 않은 워커 목록(종료는 하지 않음)
+  steward worker remove <slug> [--force]    워커 기록 삭제(완료가 아니면 --force)
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--repo <경로>] [--base <브랜치>] [--json]
@@ -514,15 +522,12 @@ func shortSHA(s string) string {
 	return s
 }
 
-func (a app) runWorker(args []string) int {
-	if len(args) == 0 || args[0] != "run" {
-		return a.usage("사용법: steward worker run --cli <%s> [--dir <worktree>] -- <명령...>", strings.Join(route.KnownCLIs(), "|"))
-	}
+func (a app) runWorkerRun(args []string) int {
 	fs := newFlagSet("worker run")
 	cli := fs.String("cli", "", "")
 	dir := fs.String("dir", "", "")
 	// 워커 명령의 옵션을 steward가 해석하지 않도록 플래그는 명령 앞에만 받는다(-- 뒤는 그대로 넘김).
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return a.usage("%s", flagError(err))
 	}
 	argv := fs.Args()
@@ -569,6 +574,8 @@ func (a app) runWorker(args []string) int {
 	}
 	argv = append([]string{exe}, argv[1:]...)
 
+	// 이 worktree의 워커 기록이 있으면 시작·종료 때 갱신 시각을 바꿔 worker stale 판단에 쓴다.
+	a.touchWorker(cfg, rec)
 	interactive := worker.IsTerminal(a.stdout)
 	res, err := worker.Run(ctx, worker.Options{
 		Argv: argv, Dir: wd, Stdin: a.stdin, Stdout: a.stdout, Stderr: a.stderr,
@@ -578,6 +585,7 @@ func (a app) runWorker(args []string) int {
 		return a.fail(err)
 	}
 	a.recordWorkerResult(cfg, *cli, res, interactive)
+	a.touchWorker(cfg, rec)
 	return res.ExitCode
 }
 

@@ -77,6 +77,9 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if cfg.CooldownMinutes != DefaultCooldownMinutes {
 		t.Errorf("CooldownMinutes = %d", cfg.CooldownMinutes)
 	}
+	if cfg.StaleIdleMinutes != DefaultStaleIdleMinutes {
+		t.Errorf("StaleIdleMinutes = %d", cfg.StaleIdleMinutes)
+	}
 	if cfg.StateDir != filepath.Join(home, ".local", "state", "steward") {
 		t.Errorf("StateDir = %q", cfg.StateDir)
 	}
@@ -321,9 +324,11 @@ func TestNotesSymlinkMustStayInsideState(t *testing.T) {
 func TestLoadRejectsNegativeCooldown(t *testing.T) {
 	home := t.TempDir()
 	setEnv(t, home)
-	writeConfig(t, `{"cooldownMinutes": -5}`)
-	if _, err := Load(); err == nil {
-		t.Fatal("음수 cooldownMinutes는 오류여야 함")
+	for _, body := range []string{`{"cooldownMinutes": -5}`, `{"staleIdleMinutes": -1}`} {
+		writeConfig(t, body)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s는 오류여야 함", body)
+		}
 	}
 }
 

@@ -61,6 +61,9 @@ func ValidateModels(models map[string]string) error {
 // DefaultMaxWorkers는 동시에 돌릴 워커 수의 기본값이다.
 const DefaultMaxWorkers = 3
 
+// DefaultStaleIdleMinutes는 `worker stale`이 활성 워커를 오래된 것으로 보는 기본 유휴 시간(분)이다.
+const DefaultStaleIdleMinutes = 120
+
 // DefaultCooldownMinutes는 리셋 시각을 모르는 한도 기록에 적용하는 기본 쿨다운(분)이다.
 const DefaultCooldownMinutes = 30
 
@@ -78,6 +81,8 @@ type Config struct {
 	Models map[string]string `json:"models,omitempty"`
 	// LimitPatterns는 `worker run`이 한도 오류로 볼 출력 정규식(Go RE2)이다. CLI별로 기본값을 통째로 바꾼다.
 	LimitPatterns map[string][]string `json:"limitPatterns,omitempty"`
+	// StaleIdleMinutes는 `worker stale`의 기본 유휴 시간(분)이다. 0이면 기본값.
+	StaleIdleMinutes int `json:"staleIdleMinutes,omitempty"`
 	// CLICommands는 `worker run`이 그 CLI로 인정하는 실행 파일 이름이다(기본은 CLI 이름 그대로).
 	// 예: {"agy": "agy-run"}
 	CLICommands map[string]string `json:"cliCommands,omitempty"`
@@ -167,6 +172,12 @@ func (c *Config) normalize(configPath string) error {
 	}
 	if c.CooldownMinutes < 1 {
 		return fmt.Errorf("cooldownMinutes는 1 이상이어야 합니다: %d", c.CooldownMinutes)
+	}
+	if c.StaleIdleMinutes == 0 {
+		c.StaleIdleMinutes = DefaultStaleIdleMinutes
+	}
+	if c.StaleIdleMinutes < 1 {
+		return fmt.Errorf("staleIdleMinutes는 1 이상이어야 합니다: %d", c.StaleIdleMinutes)
 	}
 	// route --live에서만 쓰지만, 오타가 CLI 선택 단계에서야 드러나지 않도록 모든 명령에서 확인한다.
 	if err := ValidateModels(c.Models); err != nil {
