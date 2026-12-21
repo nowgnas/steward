@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -150,11 +151,12 @@ func (m *Manager) resolveCommit(ctx context.Context, ref string) (string, error)
 
 // CreateResult는 `wt create` 결과다.
 type CreateResult struct {
-	Slug       string `json:"slug"`
-	Branch     string `json:"branch"`
-	Path       string `json:"path"`
-	Base       string `json:"base"`
-	BaseCommit string `json:"baseCommit"`
+	Slug       string   `json:"slug"`
+	Branch     string   `json:"branch"`
+	Path       string   `json:"path"`
+	Base       string   `json:"base"`
+	BaseCommit string   `json:"baseCommit"`
+	Warnings   []string `json:"warnings,omitempty"`
 }
 
 // Create는 `<wtDir>/<slug>`에 `steward/<slug>` 브랜치로 worktree를 만들고 base 커밋을 기록한다.
@@ -187,6 +189,9 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 		path = real
 	}
 	res := CreateResult{Slug: slug, Branch: branch, Path: path, Base: m.base, BaseCommit: baseCommit}
+	if w := m.staleBaseWarning(ctx, baseRef, baseCommit); w != "" {
+		res.Warnings = append(res.Warnings, w)
+	}
 	if m.store != nil {
 		err := m.store.PutWorktree(state.Worktree{
 			Slug: slug, Branch: branch, Path: path, RepoRoot: m.mainRoot,
@@ -197,6 +202,24 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 		}
 	}
 	return res, nil
+}
+
+// staleBaseWarning은 로컬 기본 브랜치가 마지막으로 받은 origin보다 뒤처졌으면 경고 문장을 돌려준다.
+// 자동 fetch·갱신은 하지 않는다(사람이 판단).
+func (m *Manager) staleBaseWarning(ctx context.Context, baseRef, baseCommit string) string {
+	originRef := "refs/remotes/origin/" + m.base
+	if baseRef == originRef || !m.refExists(ctx, originRef) {
+		return ""
+	}
+	origin, err := m.resolveCommit(ctx, originRef)
+	if err != nil || origin == baseCommit {
+		return ""
+	}
+	n, err := git(ctx, m.mainRoot, "rev-list", "--count", baseCommit+".."+origin)
+	if err != nil || n == "0" {
+		return ""
+	}
+	return fmt.Sprintf("로컬 %s가 origin/%s보다 %s커밋 뒤처진 기준에서 만들었습니다(자동 fetch 없음). 최신 기준이 필요하면 기본 브랜치를 갱신한 뒤 다시 만드세요", m.base, m.base, n)
 }
 
 // Info는 worktree 하나의 상태다.
@@ -211,6 +234,7 @@ type Info struct {
 	MergedInto []string `json:"mergedInto,omitempty"`
 	Fresh      bool     `json:"fresh"` // 생성 후 커밋이 없는 새 worktree(머지된 것처럼 보이지만 정리 대상 아님)
 	Dirty      bool     `json:"dirty"`
+	Ignored    int      `json:"ignored"` // .gitignore 대상 파일 수(-1: 확인 실패). git worktree remove는 이 파일도 지운다
 	Locked     bool     `json:"locked"`
 	LockReason string   `json:"lockReason,omitempty"`
 	Prunable   bool     `json:"prunable"`
@@ -282,7 +306,11 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 	w.Main = first || w.Path == m.mainRoot
 	w.Steward = strings.HasPrefix(w.Branch, BranchPrefix)
 	if _, err := os.Stat(w.Path); err != nil {
-		w.Missing = true
+		if errors.Is(err, fs.ErrNotExist) {
+			w.Missing = true
+		} else {
+			w.Error = "경로 확인 실패: " + err.Error()
+		}
 	}
 	w.Orphan = w.Prunable || w.Missing
 
@@ -294,6 +322,9 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 			w.Error = "변경 사항 확인 실패: " + err.Error()
 		} else {
 			w.Dirty = out != ""
+		}
+		if !w.Dirty && w.Error == "" {
+			w.Ignored = m.countIgnored(ctx, w.Path)
 		}
 	}
 	if w.Main || w.Head == "" {
@@ -308,6 +339,21 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 	if w.Merged && !w.Orphan {
 		w.Fresh, _ = m.isFresh(ctx, *w)
 	}
+}
+
+// countIgnored는 worktree의 ignored 파일 수를 센다. 셀 수 없으면 -1이다.
+func (m *Manager) countIgnored(ctx context.Context, path string) int {
+	out, err := git(ctx, path, "--no-optional-locks", "status", "--porcelain", "--ignored", "--untracked-files=all")
+	if err != nil {
+		return -1
+	}
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "!! ") {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *Manager) isAncestor(ctx context.Context, commit, ref string) bool {
@@ -349,13 +395,27 @@ func (m *Manager) Clean(ctx context.Context, apply bool) (CleanReport, error) {
 		return CleanReport{}, err
 	}
 	rep := CleanReport{Repo: m.mainRoot, Base: m.base, Apply: apply}
+	foreignPrunable := false
 	for _, w := range list.Worktrees {
 		if w.Main {
 			continue
 		}
+		if w.Prunable && !w.Steward && !w.Locked {
+			foreignPrunable = true
+		}
 		item := CleanItem{Path: w.Path, Branch: w.Branch, Head: w.Head}
 		item.Action, item.Reason = m.decide(ctx, w)
 		rep.Items = append(rep.Items, item)
+	}
+	// git worktree prune은 저장소의 prunable 항목을 모두 정리한다. steward/가 아닌 고아가
+	// 함께 지워지지 않도록, 그런 항목이 있으면 steward 고아의 prune도 하지 않는다.
+	if foreignPrunable {
+		for i := range rep.Items {
+			if rep.Items[i].Action == ActionPrune {
+				rep.Items[i].Action = ActionSkip
+				rep.Items[i].Reason = "steward/가 아닌 고아 worktree가 함께 prune되므로 건너뜀(그 항목을 직접 정리한 뒤 다시 실행)"
+			}
+		}
 	}
 	if !apply {
 		return rep, nil
@@ -381,6 +441,27 @@ func (m *Manager) Clean(ctx context.Context, apply bool) (CleanReport, error) {
 				}
 				pruned = true
 			}
+		}
+	}
+	if pruned {
+		// prune이 실제로 등록을 지웠는지 다시 확인한다.
+		after, err := git(ctx, m.mainRoot, "worktree", "list", "--porcelain")
+		remaining := map[string]bool{}
+		if err == nil {
+			for _, w := range parsePorcelain(after) {
+				remaining[w.Path] = true
+			}
+		}
+		for i := range rep.Items {
+			it := &rep.Items[i]
+			if it.Action != ActionPrune || it.Error != "" {
+				continue
+			}
+			if err != nil || remaining[it.Path] {
+				it.Error = "git worktree prune 후에도 등록이 남아 있음"
+				rep.Failed++
+				continue
+			}
 			it.Done = true
 		}
 	}
@@ -389,15 +470,22 @@ func (m *Manager) Clean(ctx context.Context, apply bool) (CleanReport, error) {
 
 // decide는 삭제 조건을 하나라도 만족하지 못하면 skip과 사유를 돌려준다.
 func (m *Manager) decide(ctx context.Context, w Info) (string, string) {
+	if !w.Steward {
+		if w.Orphan {
+			return ActionSkip, "steward/ 브랜치가 아닌 고아 worktree(직접 확인 후 정리)"
+		}
+		return ActionSkip, "steward/ 브랜치가 아님"
+	}
 	if w.Orphan {
-		if w.Locked {
+		switch {
+		case w.Locked:
 			return ActionSkip, "고아 worktree지만 잠겨 있음(git worktree unlock 후 prune)"
+		case !w.Prunable:
+			return ActionSkip, "폴더가 없지만 git이 prunable로 보지 않음(직접 확인)"
 		}
 		return ActionPrune, "고아 worktree(폴더 없음 또는 prunable): git worktree prune 대상"
 	}
 	switch {
-	case !w.Steward:
-		return ActionSkip, "steward/ 브랜치가 아님"
 	case w.Locked:
 		return ActionSkip, "잠긴 worktree"
 	case w.Error != "":
@@ -410,7 +498,19 @@ func (m *Manager) decide(ctx context.Context, w Info) (string, string) {
 	if fresh, why := m.isFresh(ctx, w); fresh {
 		return ActionSkip, why
 	}
-	return ActionRemove, fmt.Sprintf("%s에 머지됨(%s)", m.base, strings.Join(w.MergedInto, ", "))
+	// git branch -d는 메인 worktree의 HEAD 기준으로 머지 여부를 본다. dry-run과 apply의
+	// 결과가 같도록 판단 단계에서 같은 조건을 확인한다.
+	if !m.isAncestor(ctx, w.Head, "HEAD") {
+		return ActionSkip, "origin에는 머지됐지만 메인 worktree의 HEAD에 없어 git branch -d가 거부함(로컬 기본 브랜치를 최신으로 맞춘 뒤 다시 실행)"
+	}
+	reason := fmt.Sprintf("%s에 머지됨(%s)", m.base, strings.Join(w.MergedInto, ", "))
+	switch {
+	case w.Ignored > 0:
+		reason += fmt.Sprintf(" — ignored 파일 %d개도 함께 지워짐", w.Ignored)
+	case w.Ignored < 0:
+		reason += " — ignored 파일 수를 확인하지 못함"
+	}
+	return ActionRemove, reason
 }
 
 // isFresh는 아직 커밋이 하나도 없는 새 worktree인지 본다. 이런 브랜치는

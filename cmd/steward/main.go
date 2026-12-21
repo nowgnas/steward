@@ -253,6 +253,9 @@ func (a app) wtCreate(ctx context.Context, m *worktree.Manager, slug string, asJ
 	}
 	fmt.Fprintf(a.stdout, "worktree를 만들었습니다\n  경로:   %s\n  브랜치: %s\n  기준:   %s (%s)\n",
 		res.Path, res.Branch, res.Base, shortSHA(res.BaseCommit))
+	for _, w := range res.Warnings {
+		fmt.Fprintf(a.stderr, "steward: 경고: %s\n", w)
+	}
 	return exitOK
 }
 
@@ -273,6 +276,9 @@ func (a app) wtList(ctx context.Context, m *worktree.Manager, asJSON bool) int {
 		fmt.Fprintf(a.stdout, "\n%s\n  브랜치: %s\n  상태:   %s\n", w.Path, branch, strings.Join(listTags(w), ", "))
 		if w.Error != "" {
 			fmt.Fprintf(a.stdout, "  오류:   %s\n", w.Error)
+		}
+		if w.Ignored > 0 {
+			fmt.Fprintf(a.stdout, "  ignored: %d개(정리 시 함께 지워짐)\n", w.Ignored)
 		}
 	}
 	return exitOK
