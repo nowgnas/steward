@@ -34,21 +34,48 @@ var (
 func Parse(input []byte) (Findings, error) {
 	trimmed := bytes.TrimSpace(input)
 	if len(trimmed) > 0 && trimmed[0] == '{' {
-		var f Findings
+		// review format --json 출력(version 포함)도 다시 받는다.
+		var in struct {
+			Version *int `json:"version"`
+			Findings
+		}
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&f); err != nil {
+		if err := dec.Decode(&in); err != nil {
 			return Findings{}, fmt.Errorf("리뷰 결과 JSON 형식이 잘못되었습니다: %w", err)
 		}
-		return clean(f), nil
+		if in.Version != nil && *in.Version != 1 {
+			return Findings{}, fmt.Errorf("리뷰 결과 JSON의 version %d는 모릅니다(1만 읽습니다)", *in.Version)
+		}
+		return clean(in.Findings), nil
 	}
 
 	var f Findings
 	var cur *[]string
 	found := false
 	inItem := false
+	fence := "" // 코드 블록 안이면 여는 기호(``` 또는 ~~~)
 	for _, line := range strings.Split(string(input), "\n") {
 		line = strings.TrimRight(line, " \t\r")
+		// 코드 블록 안의 줄(# 주석, 목록 기호, 빈 줄 포함)은 표제어·항목으로 보지 않고 현재 항목에 그대로 붙인다.
+		if marker := fenceMarker(line); fence != "" || marker != "" {
+			switch {
+			case fence == "":
+				fence = marker
+			case marker != "" && strings.HasPrefix(marker, fence):
+				fence = ""
+			}
+			if cur == nil {
+				continue
+			}
+			if !inItem || len(*cur) == 0 {
+				*cur = append(*cur, unindent(line))
+				inItem = true
+				continue
+			}
+			(*cur)[len(*cur)-1] += "\n" + unindent(line)
+			continue
+		}
 		if m := headingRe.FindStringSubmatch(line); m != nil {
 			title := strings.TrimRight(strings.TrimSpace(m[1]), ":：")
 			switch title {
@@ -76,7 +103,7 @@ func Parse(input []byte) (Findings, error) {
 		}
 		text := strings.TrimSpace(line)
 		if inItem && len(*cur) > 0 {
-			(*cur)[len(*cur)-1] += "\n" + text
+			(*cur)[len(*cur)-1] += "\n" + unindent(line)
 			continue
 		}
 		*cur = append(*cur, text) // 목록 기호 없는 문단도 한 항목으로 본다
@@ -86,6 +113,27 @@ func Parse(input []byte) (Findings, error) {
 		return Findings{}, ErrNoSections
 	}
 	return clean(f), nil
+}
+
+// fenceMarker는 줄이 코드 블록 경계(``` 또는 ~~~로 시작, 앞 공백 무시)면 그 기호를 돌려준다.
+func fenceMarker(line string) string {
+	t := strings.TrimLeft(line, " ")
+	for _, m := range []string{"```", "~~~"} {
+		if strings.HasPrefix(t, m) {
+			n := len(t) - len(strings.TrimLeft(t, m[:1]))
+			return t[:n]
+		}
+	}
+	return ""
+}
+
+// unindent는 항목 본문 들여쓰기(최대 3칸)를 뺀다. Markdown 출력이 이어지는 줄에 3칸을 붙이므로
+// 다시 읽어도 같은 결과가 된다.
+func unindent(line string) string {
+	for i := 0; i < 3 && strings.HasPrefix(line, " "); i++ {
+		line = line[1:]
+	}
+	return line
 }
 
 func clean(f Findings) Findings {
@@ -116,6 +164,10 @@ func Markdown(f Findings) string {
 			lines := strings.Split(it, "\n")
 			fmt.Fprintf(&b, "%d. %s\n", i+1, lines[0])
 			for _, l := range lines[1:] {
+				if l == "" {
+					b.WriteString("\n")
+					continue
+				}
 				b.WriteString("   " + l + "\n")
 			}
 		}

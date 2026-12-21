@@ -65,3 +65,42 @@ func TestMarkdownOutput(t *testing.T) {
 		t.Fatalf("다시 정리하면 같아야 함: %+v %v", f, err)
 	}
 }
+
+func TestParseCodeBlockKeepsSection(t *testing.T) {
+	in := "## 꼭 고칠 것\n" +
+		"1. 설정 예시가 틀렸습니다.\n" +
+		"   ```sh\n" +
+		"   # 주석은 표제어가 아님\n" +
+		"   - 목록도 아님\n" +
+		"\n" +
+		"   steward route\n" +
+		"   ```\n" +
+		"2. 두 번째 지적\n" +
+		"## 개선할 것\n" +
+		"- 없음\n"
+	f, err := Parse([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.MustFix) != 2 || f.MustFix[1] != "두 번째 지적" {
+		t.Fatalf("코드 블록 뒤 항목이 빠지면 안 됨: %q", f.MustFix)
+	}
+	want := "설정 예시가 틀렸습니다.\n```sh\n# 주석은 표제어가 아님\n- 목록도 아님\n\nsteward route\n```"
+	if f.MustFix[0] != want {
+		t.Fatalf("코드 블록 내용 = %q", f.MustFix[0])
+	}
+	out := Markdown(f)
+	if g, err := Parse([]byte(out)); err != nil || Markdown(g) != out {
+		t.Fatalf("다시 정리하면 같아야 함:\n%s", out)
+	}
+}
+
+func TestParseAcceptsOwnJSONOutput(t *testing.T) {
+	f, err := Parse([]byte(`{"version":1,"mustFix":["a"],"improve":[]}`))
+	if err != nil || len(f.MustFix) != 1 {
+		t.Fatalf("version 포함 JSON: %+v %v", f, err)
+	}
+	if _, err := Parse([]byte(`{"version":2,"mustFix":[],"improve":[]}`)); err == nil {
+		t.Fatal("모르는 version은 오류")
+	}
+}
