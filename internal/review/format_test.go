@@ -104,3 +104,21 @@ func TestParseAcceptsOwnJSONOutput(t *testing.T) {
 		t.Fatal("모르는 version은 오류")
 	}
 }
+
+func TestParseNestedListStaysInItem(t *testing.T) {
+	in := "## 꼭 고칠 것\n- 문제 설명\n  - 재현 조건\n  - 기대 결과\n- 다음 지적\n## 개선할 것\n"
+	f, err := Parse([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.MustFix) != 2 || f.MustFix[0] != "문제 설명\n- 재현 조건\n- 기대 결과" {
+		t.Fatalf("하위 목록은 부모 항목에: %q", f.MustFix)
+	}
+	// JSON → Markdown → 다시 읽기에서 항목 수가 그대로여야 한다.
+	j, _ := Parse([]byte(`{"mustFix":["문제 설명\n- 재현 조건"],"improve":[]}`))
+	out := Markdown(j)
+	g, err := Parse([]byte(out))
+	if err != nil || len(g.MustFix) != 1 || Markdown(g) != out {
+		t.Fatalf("다시 읽으면 같아야 함: %q\n%s", g.MustFix, out)
+	}
+}

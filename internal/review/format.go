@@ -25,7 +25,7 @@ type Findings struct {
 
 var (
 	headingRe = regexp.MustCompile(`^#{1,6}\s+(.*?)\s*#*\s*$`)
-	itemRe    = regexp.MustCompile(`^\s{0,3}(?:[-*+]|\d+[.)])\s+(.*)$`)
+	itemRe    = regexp.MustCompile(`^( {0,3})(?:[-*+]|\d+[.)])\s+(.*)$`)
 )
 
 // Parse는 리뷰 결과를 읽는다. 첫 글자가 `{`면 JSON(mustFix·improve), 아니면 Markdown이다.
@@ -96,8 +96,9 @@ func Parse(input []byte) (Findings, error) {
 			inItem = false
 			continue
 		}
-		if m := itemRe.FindStringSubmatch(line); m != nil {
-			*cur = append(*cur, strings.TrimSpace(m[1]))
+		// 항목 안에서 두 칸 이상 들여쓴 목록은 하위 목록이므로 현재 항목에 이어 붙인다.
+		if m := itemRe.FindStringSubmatch(line); m != nil && !(inItem && len(m[1]) >= 2) {
+			*cur = append(*cur, strings.TrimSpace(m[2]))
 			inItem = true
 			continue
 		}
