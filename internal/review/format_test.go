@@ -256,3 +256,13 @@ func TestParseIndentedTopLevelList(t *testing.T) {
 		t.Fatalf("같은 깊이는 별도 항목, 더 깊으면 하위: %q", f.MustFix)
 	}
 }
+
+func TestParseBlankLineBetweenIndentedItems(t *testing.T) {
+	f, err := Parse([]byte("## 꼭 고칠 것\n  - 첫 번째 문제\n\n  - 두 번째 문제\n\n    이어지는 문단\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.MustFix) != 2 || f.MustFix[1] != "두 번째 문제\n\n이어지는 문단" {
+		t.Fatalf("빈 줄 뒤 같은 깊이 항목은 별도: %q", f.MustFix)
+	}
+}

@@ -114,9 +114,9 @@ func Parse(input []byte) (Findings, error) {
 			blank = inItem
 			continue
 		}
-		indented := strings.HasPrefix(line, "  ")
-		// 빈 줄 뒤라도 들여쓴 줄은 같은 항목의 다음 문단이다(빈 줄 보존).
-		if blank && inItem && indented && len(*cur) > 0 {
+		// 빈 줄 뒤라도 현재 항목 본문 시작 칸 이상 들여쓴 줄은 같은 항목의 다음 문단이다(빈 줄 보존).
+		// 그보다 얕은 목록 기호는 같은 깊이의 새 항목이다.
+		if blank && inItem && leadingSpaces(line) >= itemIndent && len(*cur) > 0 {
 			(*cur)[len(*cur)-1] += "\n\n" + stripSpaces(line, itemIndent)
 			blank = false
 			continue
