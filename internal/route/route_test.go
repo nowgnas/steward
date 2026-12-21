@@ -1,0 +1,107 @@
+package route
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRecommend(t *testing.T) {
+	cases := []struct {
+		task, impl string
+		want       string
+	}{
+		{"fix", "", `{"task":"fix","cli":"codex","model":"gpt-6-sol","fallback":[{"cli":"claude","model":"claude-opus-5-5"}]}`},
+		{"impl", "", `{"task":"impl","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6-sol"}]}`},
+		{"review", "", `{"task":"review","cli":"codex","model":"gpt-6-sol","fallback":[{"cli":"agy","model":"agy-run"}]}`},
+		{"review", "claude", `{"task":"review","cli":"codex","model":"gpt-6-sol","fallback":[{"cli":"agy","model":"agy-run"}]}`},
+		{"review", "agy", `{"task":"review","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6-sol"}]}`},
+		{"review", "codex", `{"task":"review","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"agy","model":"agy-run"}]}`},
+		{"read", "", `{"task":"read","cli":"agy","model":"agy-run","fallback":[{"cli":"claude","model":"claude-opus-5-5"},{"cli":"codex","model":"gpt-6-sol"}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.task+"/"+tc.impl, func(t *testing.T) {
+			r, err := Recommend(tc.task, tc.impl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := json.Marshal(r)
+			if string(got) != tc.want {
+				t.Fatalf("got  %s\nwant %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecommendErrors(t *testing.T) {
+	for _, task := range []string{"", "deploy", "FIX", "review "} {
+		if _, err := Recommend(task, ""); !errors.Is(err, ErrUnknownTask) {
+			t.Errorf("task %q: err = %v", task, err)
+		}
+	}
+	if _, err := Recommend("review", "gemini"); !errors.Is(err, ErrUnknownCLI) {
+		t.Errorf("모르는 --impl: err = %v", err)
+	}
+	for _, task := range []string{"fix", "impl", "read"} {
+		if _, err := Recommend(task, CLICodex); !errors.Is(err, ErrImplNotApplicable) {
+			t.Errorf("%s에 --impl: err = %v", task, err)
+		}
+	}
+}
+
+func TestReviewUsesDifferentFamily(t *testing.T) {
+	for _, impl := range []string{CLIClaude, CLICodex, CLIAgy} {
+		r, err := Recommend("review", impl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.CLI == impl {
+			t.Errorf("구현 %s의 리뷰가 같은 계열 %s로 배정됨", impl, r.CLI)
+		}
+		for _, fb := range r.Fallback {
+			if fb.CLI == impl {
+				t.Errorf("구현 %s의 리뷰 폴백에 같은 계열이 있음", impl)
+			}
+		}
+	}
+}
+
+func TestFormatText(t *testing.T) {
+	r, _ := Recommend("read", "")
+	got := FormatText(r)
+	for _, want := range []string{"작업: read (대용량 읽기·조사)", "추천: agy (agy-run)", "1. claude (claude-opus-5-5)", "2. codex (gpt-6-sol)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("출력에 %q 없음:\n%s", want, got)
+		}
+	}
+}
+
+func TestRoutingMarkdownMatchesTable(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "routing.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const begin, end = "<!-- route-table:begin -->\n", "<!-- route-table:end -->"
+	s := string(data)
+	i := strings.Index(s, begin)
+	j := strings.Index(s, end)
+	if i < 0 || j < i {
+		t.Fatal("routing.md에 route-table 표시가 없습니다")
+	}
+	got := s[i+len(begin) : j]
+	if want := MarkdownTable(); got != want {
+		t.Fatalf("routing.md 배정표가 코드와 다릅니다. `steward route --table --markdown` 출력으로 바꿔 주세요.\n--- routing.md\n%s\n--- 코드\n%s", got, want)
+	}
+}
+
+func TestTextTableCoversAllTasks(t *testing.T) {
+	out := TextTable()
+	for _, task := range Tasks() {
+		if !strings.Contains(out, task) {
+			t.Errorf("표에 %s 없음", task)
+		}
+	}
+}

@@ -1,0 +1,214 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func setEnv(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("STEWARD_CONFIG", "")
+	t.Setenv("STEWARD_STATE_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+}
+
+func TestResolveConfigPath(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+
+	got, err := ResolveConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".config", "steward", "config.json"); got != want {
+		t.Errorf("기본 경로 = %q, want %q", got, want)
+	}
+
+	t.Setenv("XDG_CONFIG_HOME", "relative/ignored")
+	if got, _ := ResolveConfigPath(); got != filepath.Join(home, ".config", "steward", "config.json") {
+		t.Errorf("상대 XDG_CONFIG_HOME은 무시해야 함: %q", got)
+	}
+
+	xdg := filepath.Join(home, "xdg")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if got, _ := ResolveConfigPath(); got != filepath.Join(xdg, "steward", "config.json") {
+		t.Errorf("XDG 경로 = %q", got)
+	}
+
+	t.Setenv("STEWARD_CONFIG", "~/custom.json")
+	if got, _ := ResolveConfigPath(); got != filepath.Join(home, "custom.json") {
+		t.Errorf("STEWARD_CONFIG 경로 = %q", got)
+	}
+}
+
+func TestResolveStateDir(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+
+	if got, _ := ResolveStateDir(); got != filepath.Join(home, ".local", "state", "steward") {
+		t.Errorf("기본 상태 폴더 = %q", got)
+	}
+	xdg := filepath.Join(home, "xdgstate")
+	t.Setenv("XDG_STATE_HOME", xdg)
+	if got, _ := ResolveStateDir(); got != filepath.Join(xdg, "steward") {
+		t.Errorf("XDG 상태 폴더 = %q", got)
+	}
+	t.Setenv("STEWARD_STATE_DIR", filepath.Join(home, "st"))
+	if got, _ := ResolveStateDir(); got != filepath.Join(home, "st") {
+		t.Errorf("STEWARD_STATE_DIR = %q", got)
+	}
+}
+
+func TestLoadMissingFileReturnsDefaults(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("파일이 없으면 오류가 아니어야 함: %v", err)
+	}
+	if cfg.MaxWorkers != DefaultMaxWorkers {
+		t.Errorf("MaxWorkers = %d", cfg.MaxWorkers)
+	}
+	if cfg.StateDir != filepath.Join(home, ".local", "state", "steward") {
+		t.Errorf("StateDir = %q", cfg.StateDir)
+	}
+	if cfg.WorktreeDir != "" {
+		t.Errorf("WorktreeDir 기본값은 비어 있어야 함: %q", cfg.WorktreeDir)
+	}
+}
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_CONFIG", p)
+	return p
+}
+
+func TestLoadValidFile(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	writeConfig(t, `{
+		"stateDir": "~/state",
+		"worktreeDir": "~/wt",
+		"maxWorkers": 4,
+		"allowedTools": ["mcp__notes__read"],
+		"allowedWritePaths": ["~/notes/"],
+		"allowedBashPrefixes": ["make test"]
+	}`)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StateDir != filepath.Join(home, "state") {
+		t.Errorf("StateDir = %q", cfg.StateDir)
+	}
+	if cfg.WorktreeDir != filepath.Join(home, "wt") {
+		t.Errorf("WorktreeDir = %q", cfg.WorktreeDir)
+	}
+	if cfg.MaxWorkers != 4 {
+		t.Errorf("MaxWorkers = %d", cfg.MaxWorkers)
+	}
+	if len(cfg.AllowedWritePaths) != 1 || cfg.AllowedWritePaths[0] != filepath.Join(home, "notes") {
+		t.Errorf("AllowedWritePaths = %v", cfg.AllowedWritePaths)
+	}
+	if len(cfg.AllowedTools) != 1 || len(cfg.AllowedBashPrefixes) != 1 {
+		t.Errorf("허용 목록 로드 실패: %+v", cfg)
+	}
+
+	t.Setenv("STEWARD_STATE_DIR", filepath.Join(home, "env-state"))
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StateDir != filepath.Join(home, "env-state") {
+		t.Errorf("환경 변수가 설정 파일보다 우선해야 함: %q", cfg.StateDir)
+	}
+}
+
+func TestLoadInvalidFileFails(t *testing.T) {
+	cases := map[string]string{
+		"깨진 JSON":         `{"maxWorkers": `,
+		"빈 파일":            ``,
+		"모르는 키":           `{"allowedTool": ["X"]}`,
+		"음수 워커":           `{"maxWorkers": -1}`,
+		"상대 경로":           `{"allowedWritePaths": ["notes"]}`,
+		"타입 오류":           `{"maxWorkers": "3"}`,
+		"JSON 값 여러개":      `{} {}`,
+		"루트 stateDir":     `{"stateDir": "/"}`,
+		"홈 stateDir":      `{"stateDir": "~"}`,
+		"홈 stateDir 슬래시":  `{"stateDir": "~/"}`,
+		"루트 쓰기 경로":        `{"allowedWritePaths": ["/"]}`,
+		"홈 쓰기 경로":         `{"allowedWritePaths": ["~"]}`,
+		"Bash 허용 도구":      `{"allowedTools": ["Bash"]}`,
+		"Edit 허용 도구":      `{"allowedTools": ["mcp__x", "Edit"]}`,
+		"Write 허용 도구":     `{"allowedTools": ["Write"]}`,
+		"MultiEdit 허용 도구": `{"allowedTools": ["MultiEdit"]}`,
+		"NotebookEdit 허용": `{"allowedTools": ["NotebookEdit"]}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			setEnv(t, t.TempDir())
+			writeConfig(t, body)
+			if _, err := Load(); err == nil {
+				t.Fatalf("오류가 나야 함: %s", body)
+			}
+		})
+	}
+}
+
+func TestLoadUnreadableFileFails(t *testing.T) {
+	setEnv(t, t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("STEWARD_CONFIG", dir) // 디렉토리는 읽기 오류가 난다
+	if _, err := Load(); err == nil {
+		t.Fatal("읽기 오류는 error를 돌려줘야 함")
+	}
+}
+
+func TestRelativeEnvPathsFail(t *testing.T) {
+	setEnv(t, t.TempDir())
+	t.Setenv("STEWARD_CONFIG", "relative/config.json")
+	if _, err := ResolveConfigPath(); err == nil {
+		t.Error("상대 경로 STEWARD_CONFIG는 오류여야 함")
+	}
+	if _, err := Load(); err == nil {
+		t.Error("상대 경로 STEWARD_CONFIG면 Load도 오류여야 함")
+	}
+
+	setEnv(t, t.TempDir())
+	t.Setenv("STEWARD_STATE_DIR", "relative/state")
+	if _, err := ResolveStateDir(); err == nil {
+		t.Error("상대 경로 STEWARD_STATE_DIR은 오류여야 함")
+	}
+	if _, err := Load(); err == nil {
+		t.Error("상대 경로 STEWARD_STATE_DIR이면 Load도 오류여야 함")
+	}
+}
+
+func TestBroadStateDirEnvFails(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	for _, v := range []string{"/", "~", home} {
+		t.Setenv("STEWARD_STATE_DIR", v)
+		if _, err := Load(); err == nil {
+			t.Errorf("STEWARD_STATE_DIR=%q는 오류여야 함", v)
+		}
+	}
+}
+
+func TestLoadTrailingJSONTokenError(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	writeConfig(t, "{}}")
+	if _, err := Load(); err == nil {
+		t.Fatal("최상위 JSON 뒤의 여분 토큰(})은 오류여야 함")
+	}
+}

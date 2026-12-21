@@ -1,0 +1,5 @@
+bin/
+/steward
+*.test
+coverage.out
+.DS_Store
