@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // fakeCLI는 name이라는 이름의 셸 스크립트를 만든다. 워커 CLI 대신 출력·종료 코드를 흉내 낸다.
@@ -156,5 +159,69 @@ func TestTailBuffer(t *testing.T) {
 	small.Write([]byte("x\ny"))
 	if small.String() != "x\ny" {
 		t.Fatalf("tail = %q", small.String())
+	}
+}
+
+func TestWorkerEnvDropsGitRepoVars(t *testing.T) {
+	got := workerEnv([]string{"PATH=/bin", "GIT_DIR=/main/.git", "GIT_WORK_TREE=/main", "GIT_INDEX_FILE=/i",
+		"GIT_COMMON_DIR=/c", "GIT_OBJECT_DIRECTORY=/o", "GIT_AUTHOR_NAME=a", "HOME=/h"})
+	want := "PATH=/bin,GIT_AUTHOR_NAME=a,HOME=/h"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("env = %v, want %s", got, want)
+	}
+}
+
+// TestRunDoesNotLeakGitDir는 부모의 GIT_DIR이 워커에 전달되지 않는지 실제 실행으로 확인한다.
+func TestRunDoesNotLeakGitDir(t *testing.T) {
+	t.Setenv("GIT_DIR", "/should/not/leak")
+	_, out, _ := runFake(t, `echo "GIT_DIR=${GIT_DIR-unset}"`, false)
+	if out != "GIT_DIR=unset\n" {
+		t.Fatalf("out = %q", out)
+	}
+}
+
+// TestRunForwardsDirectSigint는 터미널이 아니라 steward 프로세스에만 보낸 SIGINT도
+// 헤드리스 워커를 멈추는지 확인한다.
+func TestRunForwardsDirectSigint(t *testing.T) {
+	pats, _ := Patterns("claude", nil)
+	script := fakeCLI(t, "claude", `trap 'exit 130' INT; echo ready; while :; do sleep 0.05; done`)
+	pr, pw := io.Pipe()
+	ready := make(chan struct{})
+	go func() {
+		buf := make([]byte, 64)
+		n, _ := pr.Read(buf)
+		if strings.Contains(string(buf[:n]), "ready") {
+			close(ready)
+		}
+		_, _ = io.Copy(io.Discard, pr)
+	}()
+	type result struct {
+		res Result
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := Run(context.Background(), Options{
+			Argv: []string{script}, Dir: t.TempDir(), Stdin: strings.NewReader(""),
+			Stdout: pw, Stderr: io.Discard, Patterns: pats,
+		})
+		pw.Close()
+		done <- result{res, err}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("워커가 시작되지 않음")
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil || r.res.ExitCode != 130 {
+			t.Fatalf("결과 = %+v, %v", r.res, r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SIGINT를 받고도 워커가 끝나지 않음")
 	}
 }

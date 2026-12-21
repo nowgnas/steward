@@ -92,7 +92,9 @@ type Options struct {
 	Stderr io.Writer
 	// Interactive면 입출력을 그대로 연결하고 감지하지 않는다(TTY에 붙은 대화형 세션).
 	Interactive bool
-	Patterns    []*regexp.Regexp
+	// StdinIsTerminal이면 워커를 steward와 같은 프로세스 그룹에 둔다(다른 그룹은 터미널 입력을 읽다 멈춤).
+	StdinIsTerminal bool
+	Patterns        []*regexp.Regexp
 }
 
 // Result는 Run의 결과다.
@@ -110,6 +112,13 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	cmd := exec.CommandContext(ctx, opts.Argv[0], opts.Argv[1:]...)
 	cmd.Dir = opts.Dir
 	cmd.Stdin = opts.Stdin
+	cmd.Env = workerEnv(os.Environ())
+	// 터미널 입력이 필요 없는 헤드리스 실행은 워커를 별도 프로세스 그룹으로 띄워, 받은 신호를
+	// 워커와 그 하위 프로세스에 한 번만 전달한다.
+	ownGroup := !opts.Interactive && !opts.StdinIsTerminal
+	if ownGroup {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 
 	var outTail, errTail *tailBuffer
 	if opts.Interactive {
@@ -120,8 +129,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		cmd.Stderr = io.MultiWriter(opts.Stderr, errTail)
 	}
 
-	// 터미널의 Ctrl-C는 같은 프로세스 그룹인 워커도 받는다. steward는 그 신호로 먼저 죽지 않고
-	// 워커의 종료를 기다려 결과를 기록한다. SIGTERM·SIGHUP은 워커에 전달한다.
+	// steward는 신호로 먼저 죽지 않고 워커의 종료를 기다려 결과를 기록한다. 받은 신호는 워커에 넘긴다.
+	// 대화형 실행은 터미널의 Ctrl-C를 워커도 직접 받으므로 SIGINT는 넘기지 않는다(두 번 받으면
+	// 대화형 CLI가 종료될 수 있음). 그래서 대화형에서 steward에만 보낸 SIGINT는 워커에 가지 않는다.
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigs)
@@ -134,7 +144,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		for {
 			select {
 			case s := <-sigs:
-				if s != os.Interrupt {
+				switch {
+				case s == os.Interrupt && opts.Interactive:
+				case ownGroup:
+					_ = syscall.Kill(-cmd.Process.Pid, s.(syscall.Signal))
+				default:
 					_ = cmd.Process.Signal(s)
 				}
 			case <-done:
@@ -161,6 +175,26 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// gitRepoEnv는 git이 저장소·작업 트리를 고르는 데 쓰는 환경 변수다. 워커에 물려주면 확인한
+// worktree가 아닌 다른 저장소(예: 메인 체크아웃)를 건드릴 수 있다.
+var gitRepoEnv = map[string]bool{
+	"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_INDEX_FILE": true, "GIT_COMMON_DIR": true,
+	"GIT_OBJECT_DIRECTORY": true, "GIT_ALTERNATE_OBJECT_DIRECTORIES": true, "GIT_NAMESPACE": true,
+}
+
+// workerEnv는 env에서 저장소를 고르는 git 변수를 뺀다. 나머지(PATH, 인증 등)는 그대로 둔다.
+func workerEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if gitRepoEnv[key] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // exitCode는 Wait 결과를 셸과 같은 종료 코드로 바꾼다(신호로 끝나면 128+신호 번호).

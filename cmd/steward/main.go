@@ -561,7 +561,7 @@ func (a app) runWorker(args []string) int {
 	interactive := isTerminal(a.stdout)
 	res, err := worker.Run(ctx, worker.Options{
 		Argv: argv, Dir: wd, Stdin: a.stdin, Stdout: a.stdout, Stderr: a.stderr,
-		Interactive: interactive, Patterns: pats,
+		Interactive: interactive, StdinIsTerminal: isTerminal(a.stdin), Patterns: pats,
 	})
 	if err != nil {
 		return a.fail(err)
@@ -616,9 +616,9 @@ func (a app) recordWorkerResult(cfg config.Config, cli string, res worker.Result
 	}
 }
 
-// isTerminal은 w가 터미널(문자 장치)인지 본다. 대화형 워커는 출력을 가로채지 않는다.
-func isTerminal(w io.Writer) bool {
-	f, ok := w.(*os.File)
+// isTerminal은 v(stdin·stdout)가 터미널(문자 장치)인지 본다. 대화형 워커는 출력을 가로채지 않는다.
+func isTerminal(v any) bool {
+	f, ok := v.(*os.File)
 	if !ok {
 		return false
 	}
