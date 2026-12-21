@@ -246,3 +246,13 @@ func TestRoundTripManyItems(t *testing.T) {
 		t.Fatalf("두 자리 번호 항목도 다시 읽으면 같아야 함: %q", g.MustFix)
 	}
 }
+
+func TestParseIndentedTopLevelList(t *testing.T) {
+	f, err := Parse([]byte("## 꼭 고칠 것\n  - 첫 번째 문제\n  - 두 번째 문제\n    - 하위\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.MustFix) != 2 || f.MustFix[1] != "두 번째 문제\n- 하위" {
+		t.Fatalf("같은 깊이는 별도 항목, 더 깊으면 하위: %q", f.MustFix)
+	}
+}

@@ -124,8 +124,9 @@ func Parse(input []byte) (Findings, error) {
 		if blank {
 			inItem, blank = false, false
 		}
-		// 항목 안에서 두 칸 이상 들여쓴 목록은 하위 목록이므로 현재 항목에 이어 붙인다.
-		if m := itemRe.FindStringSubmatch(line); m != nil && !(inItem && len(m[1]) >= 2) {
+		// 목록 기호가 현재 항목 본문 시작 칸 이상으로 들여써졌으면 하위 목록이므로 현재 항목에 이어 붙인다.
+		// 그보다 얕으면(목록 전체가 들여써진 경우 포함) 같은 깊이의 새 항목이다.
+		if m := itemRe.FindStringSubmatch(line); m != nil && !(inItem && len(m[1]) >= itemIndent) {
 			*cur = append(*cur, strings.TrimSpace(m[2]))
 			inItem, blank = true, false
 			itemIndent = displayCol(line, m[2])
