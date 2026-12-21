@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/nowgnas/steward/internal/hook"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/worker"
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
@@ -37,6 +39,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward route --table [--markdown]        작업 유형 × CLI 배정표
   steward route report --cli <claude|codex|agy> --status <ok|limited> [--reset <RFC3339>] [--json]
                                             실행 결과(한도·리셋 시각)를 쿨다운 기록에 반영
+  steward worker run --cli <claude|codex|agy> [--dir <worktree>] -- <명령...>
+                                            기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
+                                            (종료 코드는 워커 명령의 값을 그대로 돌려줌)
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--repo <경로>] [--base <브랜치>] [--json]
@@ -77,6 +82,8 @@ func (a app) run(args []string) int {
 		return a.runRoute(args[1:])
 	case "wt":
 		return a.runWorktree(args[1:])
+	case "worker":
+		return a.runWorker(args[1:])
 	case "version", "--version":
 		fmt.Fprintf(a.stdout, "steward %s\n", version)
 		return exitOK
@@ -505,4 +512,116 @@ func shortSHA(s string) string {
 		return s[:12]
 	}
 	return s
+}
+
+func (a app) runWorker(args []string) int {
+	if len(args) == 0 || args[0] != "run" {
+		return a.usage("사용법: steward worker run --cli <%s> [--dir <worktree>] -- <명령...>", strings.Join(route.KnownCLIs(), "|"))
+	}
+	fs := newFlagSet("worker run")
+	cli := fs.String("cli", "", "")
+	dir := fs.String("dir", "", "")
+	// 워커 명령의 옵션을 steward가 해석하지 않도록 플래그는 명령 앞에만 받는다(-- 뒤는 그대로 넘김).
+	if err := fs.Parse(args[1:]); err != nil {
+		return a.usage("%s", flagError(err))
+	}
+	argv := fs.Args()
+	if !config.IsKnownCLI(*cli) {
+		return a.usage("--cli가 필요합니다 (%s)", strings.Join(route.KnownCLIs(), "|"))
+	}
+	if len(argv) == 0 {
+		return a.usage("실행할 명령이 없습니다: steward worker run --cli %s -- <명령...>", *cli)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return a.fail(err)
+	}
+	if err := worker.CheckCommand(*cli, argv, cfg.CLICommands); err != nil {
+		return a.usage("%v", err)
+	}
+	pats, err := worker.Patterns(*cli, cfg.LimitPatterns)
+	if err != nil {
+		return a.fail(err)
+	}
+
+	wd := *dir
+	if wd == "" {
+		if wd, err = os.Getwd(); err != nil {
+			return a.fail(err)
+		}
+	} else if !filepath.IsAbs(wd) {
+		return a.usage("--dir은 절대 경로여야 합니다: %q", wd)
+	}
+	ctx := context.Background()
+	if _, err := worktree.LookupWorker(ctx, wd, cfg.StateDir); err != nil {
+		return a.fail(err)
+	}
+
+	interactive := isTerminal(a.stdout)
+	res, err := worker.Run(ctx, worker.Options{
+		Argv: argv, Dir: wd, Stdin: a.stdin, Stdout: a.stdout, Stderr: a.stderr,
+		Interactive: interactive, Patterns: pats,
+	})
+	if err != nil {
+		return a.fail(err)
+	}
+	a.recordWorkerResult(cfg, *cli, res, interactive)
+	return res.ExitCode
+}
+
+// recordWorkerResult는 실행 결과를 쿨다운 기록에 반영한다. 기록 실패는 경고만 내고
+// 워커의 종료 코드를 바꾸지 않는다(기록이 본 작업을 실패로 만들지 않음).
+func (a app) recordWorkerResult(cfg config.Config, cli string, res worker.Result, interactive bool) {
+	now := a.clock()
+	def := time.Duration(cfg.CooldownMinutes) * time.Minute
+	store := state.Open(cfg.StateDir)
+	switch {
+	case res.Limited:
+		var until time.Time
+		err := store.UpdateLimits(func(cur []state.Limit) ([]state.Limit, error) {
+			next, u, err := route.ApplyReport(cur, cli, route.StatusLimited, time.Time{}, now, def)
+			until = u
+			return next, err
+		})
+		if err != nil {
+			fmt.Fprintf(a.stderr, "steward: 경고: %s 한도를 감지했지만 기록하지 못했습니다: %v\n", cli, err)
+			return
+		}
+		fmt.Fprintf(a.stderr, "steward: %s 한도 오류로 보고 %s까지 쿨다운을 기록했습니다(감지한 줄: %q). 리셋 시각을 알면 steward route report로 고치세요\n",
+			cli, route.FormatKST(until), res.Match)
+	case interactive:
+		if res.ExitCode != 0 {
+			fmt.Fprintf(a.stderr, "steward: 대화형 실행이라 한도를 감지하지 않았습니다. 한도였다면 steward route report --cli %s --status limited로 기록하세요\n", cli)
+		}
+	case res.ExitCode == 0:
+		// 헤드리스 실행이 성공했으면 그 CLI는 쓸 수 있다. 쿨다운 중일 때만 풀어 불필요한 쓰기를 피한다.
+		limits, err := store.ListLimits()
+		if err != nil {
+			fmt.Fprintf(a.stderr, "steward: 경고: 쿨다운 기록을 읽지 못했습니다: %v\n", err)
+			return
+		}
+		if _, cooling := route.Active(limits, now)[cli]; !cooling {
+			return
+		}
+		err = store.UpdateLimits(func(cur []state.Limit) ([]state.Limit, error) {
+			next, _, err := route.ApplyReport(cur, cli, route.StatusOK, time.Time{}, now, def)
+			return next, err
+		})
+		if err != nil {
+			fmt.Fprintf(a.stderr, "steward: 경고: %s 쿨다운을 풀지 못했습니다: %v\n", cli, err)
+			return
+		}
+		fmt.Fprintf(a.stderr, "steward: %s 실행이 성공해 쿨다운을 풀었습니다\n", cli)
+	}
+}
+
+// isTerminal은 w가 터미널(문자 장치)인지 본다. 대화형 워커는 출력을 가로채지 않는다.
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }

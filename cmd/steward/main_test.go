@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -225,5 +226,115 @@ func TestInvalidModelsConfigFailsAnyCommand(t *testing.T) {
 	code, _, stderr := runAt(fixedNow, "route", "report", "--cli", "claude", "--status", "ok")
 	if code != exitError || !strings.Contains(stderr, "models") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+// workerEnv는 git 저장소와 steward worktree 하나를 만들고, 가짜 워커 CLI 스크립트를 쓸 폴더를 돌려준다.
+func workerEnv(t *testing.T) (wtPath, binDir string) {
+	t.Helper()
+	isolate(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo := filepath.Join(t.TempDir(), "repo")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	code, out, stderr := runApp("", "wt", "create", "job", "--repo", repo, "--json")
+	if code != exitOK {
+		t.Fatalf("wt create: %d %s", code, stderr)
+	}
+	var res struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	return res.Path, t.TempDir()
+}
+
+func writeScript(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestWorkerRunRecordsLimit는 worker run이 한도 오류를 감지해 limits.json에 기록하고 --live가
+// 그 CLI를 건너뛰며, 다음 성공 실행이 쿨다운을 푸는지 확인한다.
+func TestWorkerRunRecordsLimit(t *testing.T) {
+	wt, bin := workerEnv(t)
+	limited := writeScript(t, bin, "claude", `echo "Claude usage limit reached" >&2; exit 1`)
+
+	code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", limited, "-p", "x")
+	if code != 1 || !strings.Contains(stderr, "2026-12-21 14:30 KST까지 쿨다운") {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	code, out, _ := runAt(fixedNow, "route", "--task", "impl", "--live")
+	if code != exitOK || !strings.Contains(out, "추천: codex") {
+		t.Fatalf("live: code=%d out=%q", code, out)
+	}
+
+	okDir := t.TempDir()
+	ok := writeScript(t, okDir, "claude", `pwd; exit 0`)
+	code, out, stderr = runAt(fixedNow.Add(time.Minute), "worker", "run", "--cli", "claude", "--dir", wt, "--", ok)
+	if code != exitOK || !strings.Contains(stderr, "쿨다운을 풀었습니다") {
+		t.Fatalf("성공 실행: code=%d stderr=%q", code, stderr)
+	}
+	if real, _ := filepath.EvalSymlinks(wt); strings.TrimSpace(out) != real && strings.TrimSpace(out) != wt {
+		t.Fatalf("worktree에서 실행해야 함: pwd=%q", out)
+	}
+	if code, out, _ := runAt(fixedNow.Add(time.Minute), "route", "--task", "impl", "--live"); code != exitOK || !strings.Contains(out, "추천: claude") {
+		t.Fatalf("해제 후: code=%d out=%q", code, out)
+	}
+}
+
+func TestWorkerRunPassesExitCodeWithoutLimit(t *testing.T) {
+	wt, bin := workerEnv(t)
+	failing := writeScript(t, bin, "codex", `echo "tests failed" >&2; exit 7`)
+	code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "codex", "--dir", wt, "--", failing)
+	if code != 7 || strings.Contains(stderr, "쿨다운") {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	limits, err := os.ReadFile(filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "limits.json"))
+	if err == nil && strings.Contains(string(limits), "codex") {
+		t.Fatalf("한도가 아니면 기록하지 않아야 함: %s", limits)
+	}
+}
+
+// TestWorkerRunRejects는 hook 우회(임의 명령)와 worktree 밖 실행을 막는지 확인한다.
+func TestWorkerRunRejects(t *testing.T) {
+	wt, bin := workerEnv(t)
+	sh := writeScript(t, bin, "sh-like", `exit 0`)
+	claude := writeScript(t, bin, "claude", `exit 0`)
+	repo := filepath.Join(filepath.Dir(filepath.Dir(wt)), "repo")
+	cases := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"하위 명령 없음", []string{"worker"}, exitUsage},
+		{"모르는 하위 명령", []string{"worker", "list"}, exitUsage},
+		{"--cli 없음", []string{"worker", "run", "--", claude}, exitUsage},
+		{"모르는 cli", []string{"worker", "run", "--cli", "gemini", "--", claude}, exitUsage},
+		{"명령 없음", []string{"worker", "run", "--cli", "claude", "--dir", wt}, exitUsage},
+		{"다른 실행 파일", []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", sh}, exitUsage},
+		{"셸로 감싸기", []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", "sh", "-c", claude}, exitUsage},
+		{"상대 --dir", []string{"worker", "run", "--cli", "claude", "--dir", "rel", "--", claude}, exitUsage},
+		{"메인 체크아웃", []string{"worker", "run", "--cli", "claude", "--dir", repo, "--", claude}, exitError},
+		{"git 밖", []string{"worker", "run", "--cli", "claude", "--dir", t.TempDir(), "--", claude}, exitError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if code, _, stderr := runAt(fixedNow, tc.args...); code != tc.want {
+				t.Fatalf("code=%d, want %d (stderr=%q)", code, tc.want, stderr)
+			}
+		})
 	}
 }
