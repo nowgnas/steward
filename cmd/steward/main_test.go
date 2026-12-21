@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nowgnas/steward/internal/hook"
 )
@@ -50,6 +53,15 @@ func TestExitCodes(t *testing.T) {
 		{"wt 잘못된 slug", []string{"wt", "create", "Bad_Slug"}, exitUsage},
 		{"hook 하위 명령 없음", []string{"hook"}, exitUsage},
 		{"git 저장소 아님", []string{"wt", "list", "--repo", t.TempDir()}, exitError},
+		{"route live", []string{"route", "--task", "impl", "--live"}, exitOK},
+		{"route live table", []string{"route", "--table", "--live"}, exitUsage},
+		{"route live 모르는 task", []string{"route", "--task", "deploy", "--live"}, exitUsage},
+		{"route 모르는 하위 명령", []string{"route", "status"}, exitUsage},
+		{"report 인자 없음", []string{"route", "report"}, exitUsage},
+		{"report 모르는 cli", []string{"route", "report", "--cli", "gemini", "--status", "ok"}, exitUsage},
+		{"report 모르는 상태", []string{"route", "report", "--cli", "claude", "--status", "busy"}, exitUsage},
+		{"report ok에 reset", []string{"route", "report", "--cli", "claude", "--status", "ok", "--reset", "2026-12-21T06:00:00Z"}, exitUsage},
+		{"report 위치 인자", []string{"route", "report", "x", "--cli", "claude", "--status", "ok"}, exitUsage},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,5 +109,121 @@ func TestHookRelativeStateDirDenies(t *testing.T) {
 	code, out, _ := runApp(`{"tool_name":"Read","tool_input":{"file_path":"/x"}}`, "hook", "pre-tool-use")
 	if code != exitOK || out != hook.DenyOutput {
 		t.Fatalf("상대 경로 STEWARD_STATE_DIR이면 0 종료 + 차단이어야 함: code=%d out=%q", code, out)
+	}
+}
+
+var fixedNow = time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC) // 14:00 KST
+
+func runAt(now time.Time, args ...string) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, now: func() time.Time { return now }}
+	code := a.run(args)
+	return code, stdout.String(), stderr.String()
+}
+
+// TestRouteReportThenLive는 report로 남긴 쿨다운을 --live가 읽어 폴백을 고르고,
+// 모든 후보가 쿨다운이면 종료 코드 3, 리셋 시각이 지나면 자동으로 풀리는지 확인한다.
+func TestRouteReportThenLive(t *testing.T) {
+	isolate(t)
+	code, out, stderr := runAt(fixedNow, "route", "report", "--cli", "claude", "--status", "limited", "--reset", "2026-12-21T14:10:00+09:00")
+	if code != exitOK || out != "claude 쿨다운 기록: 2026-12-21 14:10 KST까지\n" {
+		t.Fatalf("report: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+
+	code, out, _ = runAt(fixedNow, "route", "--task", "impl", "--live", "--json")
+	var rec struct {
+		Version     int    `json:"version"`
+		CLI         string `json:"cli"`
+		ReasonCode  string `json:"reasonCode"`
+		Reason      string `json:"reason"`
+		ModelSource string `json:"modelSource"`
+	}
+	if err := json.Unmarshal([]byte(out), &rec); err != nil {
+		t.Fatalf("JSON 아님: %q", out)
+	}
+	if code != exitOK || rec.Version != 1 || rec.CLI != "codex" || rec.ReasonCode != "cooldown" || rec.ModelSource != "default" ||
+		rec.Reason != "claude 쿨다운(리셋 2026-12-21 14:10 KST)" {
+		t.Fatalf("live: code=%d %+v", code, rec)
+	}
+
+	// codex도 막히면 impl 후보가 모두 쿨다운 → 종료 코드 3, 가장 빠른 해제(claude 14:10).
+	if code, _, _ := runAt(fixedNow, "route", "report", "--cli", "codex", "--status", "limited"); code != exitOK {
+		t.Fatalf("report codex: %d", code)
+	}
+	code, out, stderr = runAt(fixedNow, "route", "--task", "impl", "--live", "--json")
+	if code != exitNoCLI || !strings.Contains(out, `"availableAt":"2026-12-21T05:10:00Z"`) || !strings.Contains(stderr, "2026-12-21 14:10 KST") {
+		t.Fatalf("전체 쿨다운: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	// 종료 코드를 보지 않는 스크립트가 빈 CLI 이름을 쓰지 않도록 cli·model은 빠진다.
+	for _, key := range []string{`"cli":`, `"model":`, `"modelSource":`} {
+		if strings.Contains(strings.SplitN(out, `"skipped"`, 2)[0], key) {
+			t.Fatalf("전체 쿨다운 JSON에 %s가 있으면 안 됨: %q", key, out)
+		}
+	}
+
+	// 리셋 시각이 지나면 claude가 다시 고른다(codex는 기본 30분이라 아직 쿨다운).
+	code, out, _ = runAt(fixedNow.Add(11*time.Minute), "route", "--task", "impl", "--live")
+	if code != exitOK || !strings.Contains(out, "추천: claude") {
+		t.Fatalf("리셋 후: code=%d out=%q", code, out)
+	}
+
+	// ok 보고는 쿨다운을 푼다.
+	code, out, _ = runAt(fixedNow, "route", "report", "--cli", "codex", "--status", "ok", "--json")
+	if code != exitOK || out != `{"version":1,"cli":"codex","status":"ok"}`+"\n" {
+		t.Fatalf("ok report: code=%d out=%q", code, out)
+	}
+}
+
+func TestRouteReportBadResetUsesDefault(t *testing.T) {
+	isolate(t)
+	for _, reset := range []string{"14:10", "2026-12-21T04:00:00Z"} {
+		code, out, stderr := runAt(fixedNow, "route", "report", "--cli", "agy", "--status", "limited", "--reset", reset)
+		if code != exitOK || out != "agy 쿨다운 기록: 2026-12-21 14:30 KST까지\n" || !strings.Contains(stderr, "기본 쿨다운") {
+			t.Fatalf("%s: code=%d out=%q stderr=%q", reset, code, out, stderr)
+		}
+	}
+}
+
+func TestRouteReportUsesConfigCooldown(t *testing.T) {
+	isolate(t)
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(`{"cooldownMinutes": 90, "models": {"codex": "gpt-x"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_CONFIG", cfg)
+	code, out, _ := runAt(fixedNow, "route", "report", "--cli", "claude", "--status", "limited")
+	if code != exitOK || out != "claude 쿨다운 기록: 2026-12-21 15:30 KST까지\n" {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+	code, out, _ = runAt(fixedNow, "route", "--task", "impl", "--live")
+	if code != exitOK || !strings.Contains(out, "추천: codex (gpt-x, 모델 출처 config)") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
+func TestRouteLiveCorruptLimitsIsError(t *testing.T) {
+	isolate(t)
+	dir := os.Getenv("STEWARD_STATE_DIR")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "limits.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runAt(fixedNow, "route", "--task", "impl", "--live"); code != exitError || !strings.Contains(stderr, "corrupt-") {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestInvalidModelsConfigFailsAnyCommand(t *testing.T) {
+	isolate(t)
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(`{"models": {"gemini": "x"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_CONFIG", cfg)
+	code, _, stderr := runAt(fixedNow, "route", "report", "--cli", "claude", "--status", "ok")
+	if code != exitError || !strings.Contains(stderr, "models") {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
 }

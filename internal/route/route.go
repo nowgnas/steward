@@ -4,15 +4,16 @@ package route
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
+
+	"github.com/nowgnas/steward/internal/config"
 )
 
 // CLI 이름과 기본 모델.
 const (
-	CLIClaude = "claude"
-	CLICodex  = "codex"
-	CLIAgy    = "agy"
+	CLIClaude = config.CLIClaude
+	CLICodex  = config.CLICodex
+	CLIAgy    = config.CLIAgy
 
 	ModelClaude = "claude-opus-5-5"
 	ModelCodex  = "gpt-6-sol"
@@ -84,15 +85,11 @@ func Tasks() []string {
 }
 
 // KnownCLIs는 --impl에 쓸 수 있는 CLI 목록이다.
-func KnownCLIs() []string {
-	out := []string{CLIClaude, CLICodex, CLIAgy}
-	sort.Strings(out)
-	return out
-}
+func KnownCLIs() []string { return config.KnownCLIs() }
 
 // Recommend는 작업 유형(task)과 구현 CLI(impl, review에서만 쓰며 비어도 됨)로 추천을 정한다.
 func Recommend(task, impl string) (Recommendation, error) {
-	if impl != "" && impl != CLIClaude && impl != CLICodex && impl != CLIAgy {
+	if impl != "" && !config.IsKnownCLI(impl) {
 		return Recommendation{}, fmt.Errorf("%w: %q (가능한 값: %s)", ErrUnknownCLI, impl, strings.Join(KnownCLIs(), ", "))
 	}
 	var match *Rule

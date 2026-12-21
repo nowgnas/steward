@@ -93,7 +93,7 @@ func (s *Store) DeleteWorktree(repoRoot, branch string) error {
 func (s *Store) ListWorktrees() ([]Worktree, error) {
 	var doc worktreeDoc
 	err := s.withLock(worktreesFile, syscall.LOCK_SH, func() error {
-		return s.read(worktreesFile, &doc)
+		return s.read(worktreesFile, &doc, false)
 	})
 	if err != nil {
 		return nil, err
@@ -108,14 +108,24 @@ func (s *Store) ListWorktrees() ([]Worktree, error) {
 	return doc.Worktrees, nil
 }
 
+// CheckWorktrees는 worktrees.json을 배타 잠금 안에서 읽어 쓸 수 있는 상태인지 확인한다.
+// 손상됐으면 옮기고 오류를 돌려준다. `wt create`가 git worktree를 만들기 전에 불러,
+// 기록할 수 없는 worktree가 남지 않게 한다.
+func (s *Store) CheckWorktrees() error {
+	return s.withLock(worktreesFile, syscall.LOCK_EX, func() error {
+		var doc worktreeDoc
+		return s.read(worktreesFile, &doc, true)
+	})
+}
+
 func (s *Store) updateWorktrees(fn func(*worktreeDoc)) error {
 	return s.withLock(worktreesFile, syscall.LOCK_EX, func() error {
 		var doc worktreeDoc
-		if err := s.read(worktreesFile, &doc); err != nil {
+		if err := s.read(worktreesFile, &doc, true); err != nil {
 			return err
 		}
 		fn(&doc)
-		doc.Version = 1
+		doc.Version = schemaVersion
 		return s.writeAtomic(worktreesFile, doc)
 	})
 }
@@ -144,18 +154,68 @@ func (s *Store) withLock(name string, how int, fn func() error) error {
 	return fn()
 }
 
-func (s *Store) read(name string, v any) error {
-	data, err := os.ReadFile(filepath.Join(s.dir, name))
+// schemaVersion은 이 steward가 읽고 쓰는 상태 파일 스키마 버전이다.
+const schemaVersion = 1
+
+// ErrCorrupt는 상태 파일을 해석할 수 없는 경우다. 파일은 `<이름>.corrupt-<UTC시각>`으로 옮겨진다.
+var ErrCorrupt = errors.New("상태 파일이 손상되었습니다")
+
+// ErrUnknownVersion은 상태 파일의 version을 이 steward가 모르는 경우다.
+// 새 버전 steward가 쓴 파일일 수 있으므로 옮기거나 덮어쓰지 않는다.
+var ErrUnknownVersion = errors.New("모르는 상태 파일 버전")
+
+// read는 상태 파일을 읽는다. 파일이 없으면 v를 그대로 둔다. 잠금 안에서 불러야 한다.
+//
+// 손상된 파일(JSON 오류·version 없음)은 quarantine이 true일 때만 옮긴다. 옮기는 것은
+// 배타 잠금(LOCK_EX)을 잡은 쓰기 경로에서만 하고, 공유 잠금의 읽기 명령(route --live,
+// wt list, wt clean --dry-run 등)은 파일을 건드리지 않고 오류만 낸다.
+func (s *Store) read(name string, v any, quarantine bool) error {
+	path := filepath.Join(s.dir, name)
+	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("상태 파일을 읽을 수 없습니다: %w", err)
 	}
-	if err := json.Unmarshal(data, v); err != nil {
-		return fmt.Errorf("상태 파일 형식이 잘못되었습니다(%s): %w", name, err)
+	var head struct {
+		Version *int `json:"version"`
 	}
-	return nil
+	cause := ""
+	switch err := json.Unmarshal(data, &head); {
+	case err != nil:
+		cause = err.Error()
+	case head.Version == nil:
+		cause = "version 필드가 없습니다"
+	case *head.Version != schemaVersion:
+		return fmt.Errorf("%w(%s): version %d (이 steward는 %d만 읽습니다)", ErrUnknownVersion, path, *head.Version, schemaVersion)
+	default:
+		if err := json.Unmarshal(data, v); err != nil {
+			cause = err.Error()
+		}
+	}
+	if cause == "" {
+		return nil
+	}
+	if !quarantine {
+		return fmt.Errorf("%w(%s): %s. 이 파일을 쓰는 steward 명령이 실행되면 %s.corrupt-<UTC시각>으로 옮겨집니다", ErrCorrupt, path, cause, name)
+	}
+	return s.quarantine(name, cause)
+}
+
+// quarantine은 손상된 상태 파일을 같은 폴더의 `<이름>.corrupt-<UTC시각>`으로 옮기고 오류를 돌려준다.
+// 원본을 남겨 두면 이후 쓰기가 계속 실패하고, 지우면 원인을 볼 수 없으므로 옮긴다.
+func (s *Store) quarantine(name, cause string) error {
+	src := filepath.Join(s.dir, name)
+	dst := src + ".corrupt-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+	if err := os.Rename(src, dst); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// 잠금 밖의 무언가가 먼저 옮기거나 지웠다. 어느 쪽이든 원본은 이미 없다.
+			return fmt.Errorf("%w(%s): %s. 파일이 이미 옮겨졌습니다", ErrCorrupt, src, cause)
+		}
+		return fmt.Errorf("%w(%s): %s. 옮기지 못했습니다: %v", ErrCorrupt, src, cause, err)
+	}
+	return fmt.Errorf("%w(%s): %s. %s로 옮겼습니다", ErrCorrupt, src, cause, dst)
 }
 
 // writeAtomic은 같은 폴더의 임시 파일에 쓰고 fsync한 뒤 rename으로 교체한다.

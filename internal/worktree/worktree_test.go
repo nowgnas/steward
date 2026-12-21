@@ -152,6 +152,36 @@ func TestCreate(t *testing.T) {
 	}
 }
 
+// TestCreateStopsOnCorruptState는 worktrees.json이 손상돼 있으면 git worktree·브랜치를 만들기 전에
+// 멈추고(파일은 옮겨짐), 다시 실행하면 정상적으로 만들고 기록하는지 확인한다.
+func TestCreateStopsOnCorruptState(t *testing.T) {
+	repo := newRepo(t, "main")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	writeFile(t, filepath.Join(stateDir, "worktrees.json"), "{")
+	m := newManager(t, repo, stateDir)
+	ctx := context.Background()
+
+	if _, err := m.Create(ctx, "feat-a"); !errors.Is(err, state.ErrCorrupt) {
+		t.Fatalf("손상 오류여야 함: %v", err)
+	}
+	if out := run(t, repo, "branch", "--list", "steward/feat-a"); out != "" {
+		t.Fatalf("브랜치가 만들어지면 안 됨: %q", out)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(repo), "repo-wt", "feat-a")); err == nil {
+		t.Fatal("worktree 폴더가 만들어지면 안 됨")
+	}
+	if moved, _ := filepath.Glob(filepath.Join(stateDir, "worktrees.json.corrupt-*")); len(moved) != 1 {
+		t.Fatalf("손상 파일은 옮겨져야 함: %v", moved)
+	}
+
+	if _, err := m.Create(ctx, "feat-a"); err != nil {
+		t.Fatalf("다시 실행하면 만들어야 함: %v", err)
+	}
+	if _, ok, err := state.Open(stateDir).GetWorktree(repo, "steward/feat-a"); err != nil || !ok {
+		t.Fatalf("상태 기록 없음: %v", err)
+	}
+}
+
 func TestCreateWithWorktreeDir(t *testing.T) {
 	repo := newRepo(t, "main")
 	dir := filepath.Join(t.TempDir(), "custom")

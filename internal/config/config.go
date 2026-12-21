@@ -25,8 +25,43 @@ func NotesDir(stateDir string) string {
 	return filepath.Join(stateDir, NotesDirName)
 }
 
+// CLI 식별자. #1 규약으로 claude·codex·agy 세 개로 고정한다.
+// route 등 다른 패키지도 이 값을 쓴다(config가 route를 가져오면 순환이 생기므로 여기에 둔다).
+const (
+	CLIClaude = "claude"
+	CLICodex  = "codex"
+	CLIAgy    = "agy"
+)
+
+// KnownCLIs는 CLI 식별자 목록(이름 순)이다.
+func KnownCLIs() []string { return []string{CLIAgy, CLIClaude, CLICodex} }
+
+// IsKnownCLI는 cli가 정해진 CLI 식별자인지 본다.
+func IsKnownCLI(cli string) bool {
+	return cli == CLIClaude || cli == CLICodex || cli == CLIAgy
+}
+
+// ErrInvalidModels는 설정 models 값이 잘못된 경우다.
+var ErrInvalidModels = errors.New("설정 models 값이 잘못되었습니다")
+
+// ValidateModels는 CLI별 모델 덮어쓰기 값을 확인한다. 키는 정해진 CLI, 값은 비어 있지 않아야 한다.
+func ValidateModels(models map[string]string) error {
+	for cli, model := range models {
+		if !IsKnownCLI(cli) {
+			return fmt.Errorf("%w: 모르는 CLI %q (가능한 값: %s)", ErrInvalidModels, cli, strings.Join(KnownCLIs(), ", "))
+		}
+		if strings.TrimSpace(model) == "" {
+			return fmt.Errorf("%w: %s의 모델이 비어 있습니다", ErrInvalidModels, cli)
+		}
+	}
+	return nil
+}
+
 // DefaultMaxWorkers는 동시에 돌릴 워커 수의 기본값이다.
 const DefaultMaxWorkers = 3
+
+// DefaultCooldownMinutes는 리셋 시각을 모르는 한도 기록에 적용하는 기본 쿨다운(분)이다.
+const DefaultCooldownMinutes = 30
 
 // Config는 steward 설정이다. 경로 값은 절대 경로이거나 `~/`로 시작해야 한다.
 type Config struct {
@@ -36,6 +71,10 @@ type Config struct {
 	AllowedTools        []string `json:"allowedTools,omitempty"`
 	AllowedWritePaths   []string `json:"allowedWritePaths,omitempty"`
 	AllowedBashPrefixes []string `json:"allowedBashPrefixes,omitempty"`
+	// CooldownMinutes는 리셋 시각을 모르는 한도 기록의 쿨다운(분)이다. 0이면 기본값.
+	CooldownMinutes int `json:"cooldownMinutes,omitempty"`
+	// Models는 `route --live`에서 CLI별 기본 모델을 덮어쓴다(키: claude·codex·agy).
+	Models map[string]string `json:"models,omitempty"`
 }
 
 // ResolveConfigPath는 STEWARD_CONFIG → $XDG_CONFIG_HOME/steward/config.json →
@@ -116,6 +155,16 @@ func (c *Config) normalize(configPath string) error {
 	}
 	if c.MaxWorkers < 1 {
 		return fmt.Errorf("maxWorkers는 1 이상이어야 합니다: %d", c.MaxWorkers)
+	}
+	if c.CooldownMinutes == 0 {
+		c.CooldownMinutes = DefaultCooldownMinutes
+	}
+	if c.CooldownMinutes < 1 {
+		return fmt.Errorf("cooldownMinutes는 1 이상이어야 합니다: %d", c.CooldownMinutes)
+	}
+	// route --live에서만 쓰지만, 오타가 CLI 선택 단계에서야 드러나지 않도록 모든 명령에서 확인한다.
+	if err := ValidateModels(c.Models); err != nil {
+		return err
 	}
 
 	switch {
