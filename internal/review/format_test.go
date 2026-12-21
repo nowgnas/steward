@@ -184,15 +184,22 @@ func TestMarkdownRoundTripCombinations(t *testing.T) {
 					continue // 첫 줄이 목록·표제어·들여쓰기면 항목 경계가 모호하므로 JSON 입력으로 쓰지 않는다
 				}
 				n++
-				f := Findings{MustFix: []string{item, "다음"}, Improve: []string{"개선 " + item}}
-				out := Markdown(f)
-				g, err := Parse([]byte(out))
-				if err != nil {
-					t.Fatalf("%q: %v", item, err)
+				filler := make([]string, 9) // 두 자리 번호(10번) 위치도 확인한다
+				for i := range filler {
+					filler[i] = "채움"
 				}
-				if len(g.MustFix) != 2 || len(g.Improve) != 1 || Markdown(g) != out ||
-					(strings.Contains(item, "```") && g.MustFix[0] != item) {
-					t.Fatalf("항목 %q가 다시 읽을 때 바뀜:\n%s\n→ %q / %q", item, out, g.MustFix, g.Improve)
+				for _, pre := range [][]string{nil, filler} {
+					must := append(append([]string{}, pre...), item, "다음")
+					f := Findings{MustFix: must, Improve: []string{"개선 " + item}}
+					out := Markdown(f)
+					g, err := Parse([]byte(out))
+					if err != nil {
+						t.Fatalf("%q: %v", item, err)
+					}
+					if len(g.MustFix) != len(must) || len(g.Improve) != 1 || Markdown(g) != out ||
+						(strings.Contains(item, "```") && g.MustFix[len(pre)] != item) {
+						t.Fatalf("항목 %q가 다시 읽을 때 바뀜:\n%s\n→ %q / %q", item, out, g.MustFix, g.Improve)
+					}
 				}
 			}
 		}
@@ -220,5 +227,22 @@ func TestParseKeepsCodeIndentation(t *testing.T) {
 	f, _ = Parse([]byte("## 개선할 것\n- 예시\n  ```go\n  if x {\n      y()\n  }\n  ```\n"))
 	if len(f.Improve) != 1 || f.Improve[0] != "예시\n```go\nif x {\n    y()\n}\n```" {
 		t.Fatalf("항목 안 코드 = %q", f.Improve)
+	}
+}
+
+func TestRoundTripManyItems(t *testing.T) {
+	var items []string
+	for i := 0; i < 11; i++ {
+		items = append(items, "항목\n둘째 줄")
+	}
+	items = append(items, "```python\ndef f():\n    return 1\n```")
+	f := Findings{MustFix: items}
+	out := Markdown(f)
+	if !strings.Contains(out, "12. ```python\n    def f():\n        return 1\n") {
+		t.Fatalf("10번 이후는 4칸 들여쓰기:\n%s", out)
+	}
+	g, err := Parse([]byte(out))
+	if err != nil || len(g.MustFix) != 12 || g.MustFix[11] != items[11] || g.MustFix[10] != items[10] || Markdown(g) != out {
+		t.Fatalf("두 자리 번호 항목도 다시 읽으면 같아야 함: %q", g.MustFix)
 	}
 }

@@ -64,6 +64,7 @@ func Parse(input []byte) (Findings, error) {
 	blank := false // 항목 안에서 빈 줄을 지났는지(다음 줄이 들여쓴 문단이면 같은 항목)
 	fence := ""    // 코드 블록 안이면 여는 기호(``` 또는 ~~~)
 	fenceIndent := 0
+	itemIndent := 3 // 현재 항목 본문이 시작하는 칸(이어지는 줄은 이만큼만 뺀다)
 	for _, line := range strings.Split(string(input), "\n") {
 		line = strings.TrimRight(line, " \t\r")
 		// 코드 블록 안의 줄(# 주석, 목록 기호, 빈 줄 포함)은 표제어·항목으로 보지 않고 현재 항목에 붙인다.
@@ -83,6 +84,7 @@ func Parse(input []byte) (Findings, error) {
 			if !inItem || len(*cur) == 0 {
 				*cur = append(*cur, text)
 				inItem, blank = true, false
+				itemIndent = fenceIndent
 				continue
 			}
 			if blank && opening {
@@ -115,7 +117,7 @@ func Parse(input []byte) (Findings, error) {
 		indented := strings.HasPrefix(line, "  ")
 		// 빈 줄 뒤라도 들여쓴 줄은 같은 항목의 다음 문단이다(빈 줄 보존).
 		if blank && inItem && indented && len(*cur) > 0 {
-			(*cur)[len(*cur)-1] += "\n\n" + unindent(line)
+			(*cur)[len(*cur)-1] += "\n\n" + stripSpaces(line, itemIndent)
 			blank = false
 			continue
 		}
@@ -126,6 +128,7 @@ func Parse(input []byte) (Findings, error) {
 		if m := itemRe.FindStringSubmatch(line); m != nil && !(inItem && len(m[1]) >= 2) {
 			*cur = append(*cur, strings.TrimSpace(m[2]))
 			inItem, blank = true, false
+			itemIndent = displayCol(line, m[2])
 			// 항목이 코드 블록으로 시작하면(1. ```go) 여기서 펜스가 열리고, 본문 시작 위치가 기준 들여쓰기다.
 			if fence = fenceMarker(m[2]); fence != "" {
 				fenceIndent = displayCol(line, m[2])
@@ -134,10 +137,11 @@ func Parse(input []byte) (Findings, error) {
 		}
 		text := strings.TrimSpace(line)
 		if inItem && len(*cur) > 0 {
-			(*cur)[len(*cur)-1] += "\n" + unindent(line)
+			(*cur)[len(*cur)-1] += "\n" + stripSpaces(line, itemIndent)
 			continue
 		}
 		*cur = append(*cur, text) // 목록 기호 없는 문단도 한 항목으로 본다
+		itemIndent = leadingSpaces(line)
 		inItem = true
 	}
 	if !found {
@@ -176,15 +180,6 @@ func displayCol(line, sub string) int {
 	return 0
 }
 
-// unindent는 항목 본문 들여쓰기(최대 3칸)를 뺀다. Markdown 출력이 이어지는 줄에 3칸을 붙이므로
-// 다시 읽어도 같은 결과가 된다.
-func unindent(line string) string {
-	for i := 0; i < 3 && strings.HasPrefix(line, " "); i++ {
-		line = line[1:]
-	}
-	return line
-}
-
 func clean(f Findings) Findings {
 	keep := func(items []string) []string {
 		out := []string{}
@@ -211,13 +206,15 @@ func Markdown(f Findings) string {
 		}
 		for i, it := range items {
 			lines := strings.Split(it, "\n")
-			fmt.Fprintf(&b, "%d. %s\n", i+1, lines[0])
+			prefix := fmt.Sprintf("%d. ", i+1)
+			indent := strings.Repeat(" ", len(prefix)) // 이어지는 줄은 본문 시작 칸에 맞춘다(10번부터 4칸)
+			b.WriteString(prefix + lines[0] + "\n")
 			for _, l := range lines[1:] {
 				if l == "" {
 					b.WriteString("\n")
 					continue
 				}
-				b.WriteString("   " + l + "\n")
+				b.WriteString(indent + l + "\n")
 			}
 		}
 	}
