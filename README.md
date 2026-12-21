@@ -21,9 +21,9 @@ flowchart TD
 | `steward` 세션 | 요청 접수, 복잡한 요청의 의도 확인, 스펙 정리, CLI 배정, 워커 관리, 보고 취합. 코드는 고치지 않음 |
 | 워커 세션 | 작업마다 git worktree로 격리해 구현·테스트·PR 생성 |
 | `forge` | 작업 단계·게이트·상태·증거·vault 게시. `steward`는 호출만 함 |
-| `herdr` | 세션·worktree 현황 보기 |
+| `steward status` | 단일 터미널 상태 뷰. 확인 필요 항목·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시(별도 앱 불필요) |
 
-## 기능 (Phase 1)
+## 기능
 
 | 명령 | 하는 일 |
 | --- | --- |
@@ -34,6 +34,9 @@ flowchart TD
 | `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류를 감지해 쿨다운으로 기록 |
 | `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
+| `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
+| 이벤트 로그 | 워커·한도·리뷰 게이트 이벤트를 상태 폴더의 `events.jsonl`에 자동 기록(메타데이터만) |
+| Slack 알림(선택) | 워커가 완료·리뷰·막힘으로 바뀌면 알림. 기본 꺼짐, `notify.allowedRepos`에 맞는 저장소만 |
 
 ## 설치
 
@@ -85,6 +88,7 @@ cd steward
 | `staleIdleMinutes` | `120` | `worker stale`이 활성 워커를 오래된 것으로 보는 유휴 시간(분, 1 이상) |
 | `modelGrades` | 아래 기본 등급표 | `review check` 등급표. `{"name", "vendor", "tier", "aliases"}` 목록이며 같은 이름은 덮어쓰고 새 이름은 더함 |
 | `cliCommands` | 없음 | `worker run`이 그 CLI로 인정할 실행 파일 이름(경로 아님). 예: `{"agy": "agy-run"}` |
+| `notify` | 꺼짐 | 선택적 Slack 알림. 아래 [Slack 알림](#slack-알림-선택) 참고 |
 
 경로 값은 절대 경로나 `~/`로 시작해야 합니다. 상태 파일에는 브랜치·경로·커밋 SHA 같은 메타데이터만 기록하고 코드 본문은 저장하지 않습니다.
 상태 파일에는 저장소의 절대 경로가 들어가 회사 프로젝트 이름이 남을 수 있으므로, 상태 폴더는 백업·클라우드 동기화 대상에 넣지 마세요.
@@ -120,6 +124,96 @@ steward route report --cli claude --status ok   # 쿨다운 해제
 
 쿨다운 규칙과 `--live --json` 형식은 [`routing.md`](routing.md#쿨다운과---live)에 있습니다.
 
+### status (단일 터미널 상태 뷰)
+
+별도 앱 없이 터미널 하나에서 전체 상태를 봅니다. 상태 파일과 git만 읽고 상태 데이터는 바꾸지 않습니다(읽기용 잠금 파일만 만들 수 있습니다).
+
+```sh
+steward status                      # 한 번 출력
+steward status --watch              # 실시간 대시보드(2초마다 갱신, Ctrl+C로 종료)
+steward status -w --interval 5s     # 갱신 주기 변경
+steward status --compact            # 한 줄 요약(프롬프트·tmux 상태줄·터미널 상단용)
+# steward | 확인필요 1 | 워커 2(진행1 리뷰1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
+steward status --json               # 기계용 스냅샷
+steward status --repo ~/src/app --events 20
+```
+
+| 옵션 | 설명 |
+| --- | --- |
+| `--watch`, `-w` | 실시간 대시보드. stdout이 터미널이면 대체 화면을 쓰고 커서를 숨긴 뒤, 끝날 때(Ctrl+C·SIGTERM) 원래 화면과 커서를 되돌리고 종료 코드 0으로 끝납니다. 터미널이 아니면 프레임을 차례로 출력합니다 |
+| `--interval <기간>` | `--watch` 갱신 주기(기본 `2s`). 0 이하·형식 오류는 사용법 오류(2) |
+| `--compact` | 한 줄 요약. `--json`·`--watch`와 함께 쓸 수 없습니다 |
+| `--json` | `version`(1), `generatedAt`(UTC RFC3339), `attention`, `workers`, `clis`, `repo`, `worktrees`, `events`, `errors`를 담은 스냅샷. 이벤트는 최신순입니다 |
+| `--no-color` | 색상 끔. stdout이 터미널이 아니거나 `NO_COLOR` 환경 변수가 있으면 자동으로 끕니다 |
+| `--repo <경로>` | worktree를 볼 저장소(기본 현재 폴더). git 저장소 밖이면 실패하지 않고 "git 저장소 밖"으로 표시합니다 |
+| `--events <N>` | 최근 이벤트 수(기본 10, 0이면 표시 안 함, 음수는 사용법 오류) |
+
+화면 구성:
+
+1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
+2. **확인 필요** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 리뷰 대기, 상태 파일 읽기 오류
+3. **워커** — slug, 상태, CLI(모델), 브랜치, worktree(마지막 폴더 이름만), 경과 시간, PID와 생존 여부(신호 0으로 확인)
+4. **CLI 사용량·쿨다운** — claude·codex·agy의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
+5. **Git worktree** — 현재 저장소의 `steward/` worktree와 정리 가능 여부(`wt clean` dry-run과 같은 판단)
+6. **최근 이벤트** — `events.jsonl`의 최근 N건(KST 시각, 종류, slug, 요약)
+
+상태 파일 하나가 손상돼도 화면은 멈추지 않고 "확인 필요"에 상태 오류로 표시합니다(파일은 옮기지 않음).
+
+tmux 상태줄 예시:
+
+```sh
+set -g status-right '#(steward status --compact --no-color)'
+set -g status-interval 10
+```
+
+### 이벤트 로그 (events.jsonl)
+
+steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남깁니다(`flock` 잠금, 쓰기 배타·읽기 공유, 권한 600).
+
+```json
+{"version":1,"at":"2026-12-21T05:00:00Z","type":"worker_updated","slug":"fix-login","cli":"claude","status":"review","detail":"진행 → 리뷰"}
+```
+
+| 종류 | 기록하는 곳 |
+| --- | --- |
+| `worker_added`, `worker_updated`, `worker_removed` | `worker add`·`update`·`remove` |
+| `worker_run_started`, `worker_run_completed`, `worker_run_failed` | `worker run` 시작·종료(0 완료, 그 밖은 실패. `detail`에 종료 코드) |
+| `cli_limited`, `cli_recovered` | `route report`, `worker run`의 한도 감지·쿨다운 해제 |
+| `review_recorded`, `review_passed`, `review_failed`, `review_unknown` | `review record`·`check` |
+| `notify_sent`, `notify_failed` | Slack 알림 결과 |
+
+- 메타데이터(slug·CLI·상태·짧은 요약)만 씁니다. 소스 코드, 워커 출력(한도 감지 줄 포함), 토큰, 로컬 경로는 넣지 않습니다.
+- 이벤트 기록에 실패해도 경고만 내고 명령 결과는 바꾸지 않습니다.
+- 읽을 때 해석할 수 없는 줄은 건너뜁니다. 1MB를 넘으면 `events.jsonl.1`로 돌리고(한 세대만 남김) 새로 씁니다.
+
+### Slack 알림 (선택)
+
+워커가 **완료(done)·리뷰(review)·막힘(blocked)으로 바뀔 때**(`worker update`) Slack `chat.postMessage`로 알립니다. 기본은 꺼짐입니다.
+
+```json
+{
+  "notify": {
+    "enabled": true,
+    "slackTokenEnv": "STEWARD_SLACK_TOKEN",
+    "slackChannel": "#steward",
+    "allowedRepos": ["github.com/me/*", "~/personal/**"]
+  }
+}
+```
+
+| 키 | 설명 |
+| --- | --- |
+| `enabled` | `true`일 때만 보냅니다(기본 `false`) |
+| `slackTokenEnv` | 봇 토큰이 든 **환경 변수 이름**. 토큰 값은 설정 파일에 적지 않습니다(이름 형식이 아니면 설정 오류) |
+| `slackChannel` | 보낼 채널 |
+| `allowedRepos` | 외부로 보내도 되는 저장소. remote 패턴(`github.com/owner/*`, `https://…`, `git@…:owner/repo.git`은 `host/owner/repo`로 바꿔 비교)이나 경로 패턴(`/`·`~/`로 시작, `*` glob, `/**`는 하위 전체) |
+
+- **회사 작업 차단:** `enabled`가 `true`여도 워커 저장소(경로 또는 `origin` URL)가 `allowedRepos`에 명시적으로 맞을 때만 보냅니다. 목록이 비었거나 맞지 않으면 외부로 보내지 않고 로컬 `events.jsonl`에만 남습니다.
+- **본문:** slug와 상태만 보냅니다(예: `[steward] fix-login: 리뷰 대기`). 코드·경로·브랜치는 넣지 않습니다.
+- **중복 방지:** slug + 상태 + 전이 시각으로 키를 만들어 상태 폴더 `notified.json`에 남기고, 같은 키는 다시 보내지 않습니다.
+- **토큰:** 환경 변수에서 읽기만 하고 파일·로그·오류 메시지에 쓰지 않습니다. 변수가 비어 있으면 변수 이름만 경고합니다.
+- **실패:** 전송 실패(5초 시간 제한)는 경고와 `notify_failed` 이벤트만 남기고 명령은 성공합니다.
+
 ### worker run
 
 ```sh
@@ -137,6 +231,7 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 - **쿨다운 해제:** 헤드리스 실행이 성공하면 그 CLI의 쿨다운을 풉니다.
 - **대화형 실행:** 출력이 실제 터미널(TTY)이면(`/dev/null`·파이프는 아님) 화면을 그대로 넘기고 감지하지 않습니다. 한도였다면 `route report`로 직접 기록합니다.
 - **종료 코드:** 워커 명령의 종료 코드를 그대로 돌려줍니다(신호로 끝나면 128+번호). 기록에 실패해도 경고만 내고 종료 코드는 바꾸지 않습니다. 감지한 출력 줄은 화면에만 보여 주고 저장하지 않습니다.
+- **PID 기록:** 워커 프로세스가 시작되면 그 worktree에 연결된 워커 기록에 PID를 남기고, 끝나면 지웁니다. `steward status`가 생존 여부를 표시합니다.
 - **환경 변수:** 워커에 넘기지 않는 변수가 두 종류 있습니다. 나머지(PATH, 인증, 사용자 설정)는 그대로 넘깁니다.
   - 저장소를 고르는 git 변수(`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` 등): 확인한 worktree가 아닌 저장소를 건드리지 않게 합니다.
   - 관리 세션의 Claude Code 세션 식별 변수(`CLAUDECODE`, 세션 ID, 메시징 소켓·토큰 등): claude 워커가 중첩 실행으로 거부되지 않고, 관리 세션 정보가 워커로 새지 않게 합니다.
@@ -173,7 +268,7 @@ cat review.md | steward review format                               # 꼭 고칠
 ### worker (상태 추적)
 
 ```sh
-steward worker add fix-login --cli claude            # steward wt create로 만든 worktree(slug 같음)에 연결
+steward worker add fix-login --cli claude --model opus   # steward wt create로 만든 worktree(slug 같음)에 연결
 # 워커 fix-login를 진행 상태로 기록했습니다(claude, ...)
 steward worker update fix-login --status review     # 상태 변경
 steward worker update fix-login                     # 값 없이 부르면 갱신 시각만 바꿈(살아 있음 표시)
@@ -188,7 +283,9 @@ steward worker remove fix-login                     # 완료된 기록 삭제
 - **변경 규칙:** 완료에서 다른 상태로 되돌리거나 상한을 넘겨 올리려면 `--force`가 필요합니다. 없는 slug에 `update`하면 실행 오류(1)입니다.
 - **같은 slug 다시 추가:** 이전 기록이 완료면 새 기록으로 바꾸고, 아니면 오류입니다. worktree는 `--worktree <경로>`로 지정할 수 있습니다. 지정하지 않으면 slug가 같은 `wt create` 기록을 씁니다.
 - **stale:** 아무것도 종료하지 않습니다. `--idle 90m`처럼 기준을 바꿀 수 있고, 기본은 설정 `staleIdleMinutes`(120분)입니다. 대기 워커는 세션이 없으므로 넣지 않습니다.
-- **worker run 연동:** 기록된 워커의 worktree에서 `steward worker run`을 실행하면 시작과 종료 때 갱신 시각이 바뀝니다.
+- **worker run 연동:** 기록된 워커의 worktree에서 `steward worker run`을 실행하면 시작과 종료 때 갱신 시각이 바뀌고, 실행 중에는 PID가 기록됩니다.
+- **모델:** `--model`은 표시용입니다(`worker add`·`update`). 리뷰 게이트 기록은 `steward review record`가 따로 맡습니다.
+- **알림:** `update`로 완료·리뷰·막힘이 되면 설정 `notify`에 따라 Slack 알림을 보냅니다(기본 꺼짐).
 - **remove:** 기록만 지우고 worktree와 세션은 그대로 둡니다. 완료가 아닌 기록은 `--force`가 필요합니다.
 
 ### wt
@@ -277,6 +374,8 @@ internal/config/    설정 로딩, 경로 결정
 internal/state/     상태 파일 읽기·쓰기(flock + 원자적 쓰기)
 internal/hook/      PreToolUse 판정
 internal/route/     작업 유형별 CLI·모델 배정표
+internal/status/    단일 터미널 상태 뷰(수집·렌더링·watch)
+internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)
 internal/worktree/  worktree 생성·목록·정리
 skills/steward/     Chief of Staff 스킬
 routing.md          배정표(사람이 읽는 기준)
@@ -295,5 +394,5 @@ docs/               설정 문서
 | 단계 | 내용 |
 | --- | --- |
 | Phase 1 | `steward` 스킬, write 차단 hook, 정적 배정표(`routing.md`), worktree 생성·정리 |
-| Phase 2 | 한도·리셋 기록 기반 자동 분산과 폴백, 리뷰 게이트 자동화, `herdr`·Slack 알림 |
+| Phase 2 | 한도·리셋 기록 기반 자동 분산과 폴백, 리뷰 게이트 자동화, 단일 터미널 상태 뷰(`steward status`)·이벤트 로그·선택적 Slack 알림 |
 | Phase 3 | 멀티 프로젝트 리드 계층, 작업 큐와 GitHub Issues 동기화 |

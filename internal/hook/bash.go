@@ -452,7 +452,7 @@ func builtinAllowed(cmd string, args []string) bool {
 		return allowGit(args)
 	case "gh":
 		return allowGh(args)
-	case "steward", "herdr":
+	case "steward":
 		return true
 	case "forge":
 		return len(args) > 0 && forgeSubcommands[args[0]]

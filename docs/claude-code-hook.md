@@ -39,7 +39,7 @@
 - `git`: `status`, `log`, `diff`, `show`, `rev-parse`, `ls-files`(`--output`, `--ext-diff`, `--textconv` 제외), `remote`(인자 없이 이름 목록만. `-v`·`show`·`get-url`은 토큰이 든 URL을 출력해 차단), `tag`(목록), `branch`(목록), `worktree list`. 전역 옵션은 `-C <dir>`, `--no-pager` 등 읽기용만 허용하고 `-c`는 차단합니다.
   - `git`의 `cwd`·`-C` 대상과 `forge`의 경로 인자·`cwd`가 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다.
 - `gh`: `issue view|list`, `pr view|list|diff|checks|status`, `repo view`, `run view|list`
-- `steward`, `herdr`, `forge status|list|card|verify|task|confirm-plan`
+- `steward`(모든 하위 명령, `steward status` 포함), `forge status|list|card|verify|task|confirm-plan`
 - 리다이렉션은 `>/dev/null`, `1>/dev/null`, `2>/dev/null`, `&>/dev/null`, `2>&1`, `1>&2`, `>&1`, `>&2`만 허용합니다.
 - 명령 치환(`$(`, 백틱), 프로세스 치환(`<(`, `>(`), 변수 확장(`$VAR`), 개행, 백그라운드 `&`, 서브셸 `( )`, 따옴표 밖의 중괄호 `{ }`(중괄호 확장), `sh -c`·`bash -c`·`xargs`·`eval`·`exec`·`source`·`.`는 차단합니다.
 
@@ -97,6 +97,14 @@ hook을 저장소의 `.claude/settings.json`에 넣지 마세요. worktree는 �
 - `allowedWritePaths`나 `STEWARD_CONFIG`가 설정 폴더(`config.json`, `claude-settings.json`)나 상태 폴더의 기록 파일을 덮으면 설정 오류로 보고 모든 도구를 차단합니다. 관리 세션이 허용 목록을 스스로 넓히지 못하게 하기 위해서입니다.
 - 설정 파일(`~/.config/steward/config.json`)이 깨지면 hook은 `Read`까지 포함해 모든 도구를 차단합니다. 관리 세션 밖에서 설정을 고친 뒤 다시 시작하세요.
 - hook은 Claude Code에만 걸립니다. 관리 세션을 다른 CLI로 띄우는 경우는 Phase 1 범위 밖입니다.
+
+## 상태 보기
+
+관리 세션의 현황은 `steward status` 하나로 봅니다(별도 앱 없음). hook이 `steward` 명령을 모두 허용하므로 관리 세션 안에서 그대로 실행할 수 있습니다.
+
+- 관리 세션(Bash 도구): `steward status --compact` 또는 `steward status --json`. 한 번 출력하고 끝납니다.
+- 사람이 보는 대시보드: 다른 터미널 창·tmux 분할에서 `steward status --watch`. 끝나지 않는 명령이므로 관리 세션의 Bash 도구로 실행하지 않습니다.
+- `steward status`는 상태 파일과 git을 읽기만 합니다. 상태 파일·`events.jsonl`은 계속 `steward` 명령만 씁니다(관리 세션의 쓰기 허용은 `notes/`뿐).
 
 ## 동작 확인
 
