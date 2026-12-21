@@ -115,7 +115,7 @@ func (s *Store) updateWorktrees(fn func(*worktreeDoc)) error {
 			return err
 		}
 		fn(&doc)
-		doc.Version = 1
+		doc.Version = schemaVersion
 		return s.writeAtomic(worktreesFile, doc)
 	})
 }
@@ -144,18 +144,53 @@ func (s *Store) withLock(name string, how int, fn func() error) error {
 	return fn()
 }
 
+// schemaVersion은 이 steward가 읽고 쓰는 상태 파일 스키마 버전이다.
+const schemaVersion = 1
+
+// ErrCorrupt는 상태 파일을 해석할 수 없는 경우다. 파일은 `<이름>.corrupt-<UTC시각>`으로 옮겨진다.
+var ErrCorrupt = errors.New("상태 파일이 손상되었습니다")
+
+// ErrUnknownVersion은 상태 파일의 version을 이 steward가 모르는 경우다.
+// 새 버전 steward가 쓴 파일일 수 있으므로 옮기거나 덮어쓰지 않는다.
+var ErrUnknownVersion = errors.New("모르는 상태 파일 버전")
+
+// read는 상태 파일을 읽는다. 파일이 없으면 v를 그대로 둔다. 잠금 안에서 불러야 한다.
 func (s *Store) read(name string, v any) error {
-	data, err := os.ReadFile(filepath.Join(s.dir, name))
+	path := filepath.Join(s.dir, name)
+	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("상태 파일을 읽을 수 없습니다: %w", err)
 	}
+	var head struct {
+		Version *int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return s.quarantine(name, err.Error())
+	}
+	if head.Version == nil {
+		return s.quarantine(name, "version 필드가 없습니다")
+	}
+	if *head.Version != schemaVersion {
+		return fmt.Errorf("%w(%s): version %d (이 steward는 %d만 읽습니다)", ErrUnknownVersion, path, *head.Version, schemaVersion)
+	}
 	if err := json.Unmarshal(data, v); err != nil {
-		return fmt.Errorf("상태 파일 형식이 잘못되었습니다(%s): %w", name, err)
+		return s.quarantine(name, err.Error())
 	}
 	return nil
+}
+
+// quarantine은 손상된 상태 파일을 같은 폴더의 `<이름>.corrupt-<UTC시각>`으로 옮기고 오류를 돌려준다.
+// 원본을 남겨 두면 이후 쓰기가 계속 실패하고, 지우면 원인을 볼 수 없으므로 옮긴다.
+func (s *Store) quarantine(name, cause string) error {
+	src := filepath.Join(s.dir, name)
+	dst := src + ".corrupt-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+	if err := os.Rename(src, dst); err != nil {
+		return fmt.Errorf("%w(%s): %s. 옮기지 못했습니다: %v", ErrCorrupt, src, cause, err)
+	}
+	return fmt.Errorf("%w(%s): %s. %s로 옮겼습니다", ErrCorrupt, src, cause, dst)
 }
 
 // writeAtomic은 같은 폴더의 임시 파일에 쓰고 fsync한 뒤 rename으로 교체한다.

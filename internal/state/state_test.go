@@ -1,7 +1,9 @@
 package state
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -74,17 +76,52 @@ func TestPutWorktreeRequiresKey(t *testing.T) {
 	}
 }
 
-func TestCorruptFileIsError(t *testing.T) {
+// TestCorruptFileIsQuarantined는 손상된 상태 파일을 .corrupt-<UTC시각>으로 옮기고
+// 오류를 내는지, 원본을 덮어쓰지 않는지 확인한다.
+func TestCorruptFileIsQuarantined(t *testing.T) {
+	for _, body := range []string{"{", `{"worktrees":[]}`, `[]`} {
+		t.Run(body, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, worktreesFile), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s := Open(dir)
+			_, err := s.ListWorktrees()
+			if !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("손상 오류여야 함: %v", err)
+			}
+			moved, _ := filepath.Glob(filepath.Join(dir, worktreesFile+".corrupt-*"))
+			if len(moved) != 1 {
+				t.Fatalf("격리 파일 = %v, want 1개", moved)
+			}
+			if got, _ := os.ReadFile(moved[0]); string(got) != body {
+				t.Fatalf("격리 파일 내용이 바뀜: %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(dir, worktreesFile)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("원본은 옮겨져야 함: %v", err)
+			}
+		})
+	}
+}
+
+// TestUnknownVersionIsError는 모르는 version을 손상으로 보지 않고(새 steward가 쓴 파일일 수 있음)
+// 옮기지도 덮어쓰지도 않는지 확인한다.
+func TestUnknownVersionIsError(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, worktreesFile), []byte("{"), 0o600); err != nil {
+	p := filepath.Join(dir, worktreesFile)
+	body := `{"version":2,"worktrees":[]}`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := Open(dir)
-	if _, err := s.ListWorktrees(); err == nil {
-		t.Fatal("깨진 파일은 오류여야 함")
+	if _, err := s.ListWorktrees(); !errors.Is(err, ErrUnknownVersion) {
+		t.Fatalf("모르는 버전 오류여야 함: %v", err)
 	}
-	if err := s.PutWorktree(Worktree{RepoRoot: "/r", Branch: "b"}); err == nil {
-		t.Fatal("깨진 파일을 덮어쓰면 안 됨")
+	if err := s.PutWorktree(Worktree{RepoRoot: "/r", Branch: "b"}); !errors.Is(err, ErrUnknownVersion) {
+		t.Fatalf("모르는 버전 파일은 덮어쓰면 안 됨: %v", err)
+	}
+	if got, _ := os.ReadFile(p); string(got) != body {
+		t.Fatalf("원본이 바뀜: %q", got)
 	}
 }
 
