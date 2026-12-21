@@ -73,6 +73,9 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if cfg.MaxWorkers != DefaultMaxWorkers {
 		t.Errorf("MaxWorkers = %d", cfg.MaxWorkers)
 	}
+	if cfg.CooldownMinutes != DefaultCooldownMinutes {
+		t.Errorf("CooldownMinutes = %d", cfg.CooldownMinutes)
+	}
 	if cfg.StateDir != filepath.Join(home, ".local", "state", "steward") {
 		t.Errorf("StateDir = %q", cfg.StateDir)
 	}
@@ -98,6 +101,8 @@ func TestLoadValidFile(t *testing.T) {
 		"stateDir": "~/state",
 		"worktreeDir": "~/wt",
 		"maxWorkers": 4,
+		"cooldownMinutes": 45,
+		"models": {"codex": "gpt-x"},
 		"allowedTools": ["mcp__notes__read"],
 		"allowedWritePaths": ["~/notes/"],
 		"allowedBashPrefixes": ["make test"]
@@ -115,6 +120,9 @@ func TestLoadValidFile(t *testing.T) {
 	}
 	if cfg.MaxWorkers != 4 {
 		t.Errorf("MaxWorkers = %d", cfg.MaxWorkers)
+	}
+	if cfg.CooldownMinutes != 45 || cfg.Models["codex"] != "gpt-x" {
+		t.Errorf("CooldownMinutes·Models = %d, %v", cfg.CooldownMinutes, cfg.Models)
 	}
 	if len(cfg.AllowedWritePaths) != 1 || cfg.AllowedWritePaths[0] != filepath.Join(home, "notes") {
 		t.Errorf("AllowedWritePaths = %v", cfg.AllowedWritePaths)
@@ -306,5 +314,14 @@ func TestNotesSymlinkMustStayInsideState(t *testing.T) {
 				t.Fatal("설정 오류여야 함")
 			}
 		})
+	}
+}
+
+func TestLoadRejectsNegativeCooldown(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	writeConfig(t, `{"cooldownMinutes": -5}`)
+	if _, err := Load(); err == nil {
+		t.Fatal("음수 cooldownMinutes는 오류여야 함")
 	}
 }

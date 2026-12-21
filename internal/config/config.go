@@ -28,6 +28,9 @@ func NotesDir(stateDir string) string {
 // DefaultMaxWorkers는 동시에 돌릴 워커 수의 기본값이다.
 const DefaultMaxWorkers = 3
 
+// DefaultCooldownMinutes는 리셋 시각을 모르는 한도 기록에 적용하는 기본 쿨다운(분)이다.
+const DefaultCooldownMinutes = 30
+
 // Config는 steward 설정이다. 경로 값은 절대 경로이거나 `~/`로 시작해야 한다.
 type Config struct {
 	StateDir            string   `json:"stateDir,omitempty"`
@@ -36,6 +39,10 @@ type Config struct {
 	AllowedTools        []string `json:"allowedTools,omitempty"`
 	AllowedWritePaths   []string `json:"allowedWritePaths,omitempty"`
 	AllowedBashPrefixes []string `json:"allowedBashPrefixes,omitempty"`
+	// CooldownMinutes는 리셋 시각을 모르는 한도 기록의 쿨다운(분)이다. 0이면 기본값.
+	CooldownMinutes int `json:"cooldownMinutes,omitempty"`
+	// Models는 `route --live`에서 CLI별 기본 모델을 덮어쓴다(키: claude·codex·agy).
+	Models map[string]string `json:"models,omitempty"`
 }
 
 // ResolveConfigPath는 STEWARD_CONFIG → $XDG_CONFIG_HOME/steward/config.json →
@@ -116,6 +123,12 @@ func (c *Config) normalize(configPath string) error {
 	}
 	if c.MaxWorkers < 1 {
 		return fmt.Errorf("maxWorkers는 1 이상이어야 합니다: %d", c.MaxWorkers)
+	}
+	if c.CooldownMinutes == 0 {
+		c.CooldownMinutes = DefaultCooldownMinutes
+	}
+	if c.CooldownMinutes < 1 {
+		return fmt.Errorf("cooldownMinutes는 1 이상이어야 합니다: %d", c.CooldownMinutes)
 	}
 
 	switch {
