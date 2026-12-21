@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -323,5 +324,28 @@ func TestLoadRejectsNegativeCooldown(t *testing.T) {
 	writeConfig(t, `{"cooldownMinutes": -5}`)
 	if _, err := Load(); err == nil {
 		t.Fatal("음수 cooldownMinutes는 오류여야 함")
+	}
+}
+
+// TestLoadRejectsInvalidModels는 models 오타를 route --live 때가 아니라 설정을 읽을 때 잡는지 확인한다.
+func TestLoadRejectsInvalidModels(t *testing.T) {
+	for _, body := range []string{`{"models": {"gemini": "x"}}`, `{"models": {"codex": " "}}`} {
+		home := t.TempDir()
+		setEnv(t, home)
+		writeConfig(t, body)
+		if _, err := Load(); !errors.Is(err, ErrInvalidModels) {
+			t.Errorf("%s: err = %v", body, err)
+		}
+	}
+}
+
+func TestKnownCLIs(t *testing.T) {
+	for _, c := range KnownCLIs() {
+		if !IsKnownCLI(c) {
+			t.Errorf("%s가 IsKnownCLI에서 빠짐", c)
+		}
+	}
+	if IsKnownCLI("gemini") || len(KnownCLIs()) != 3 {
+		t.Fatal("CLI 식별자는 claude·codex·agy 세 개")
 	}
 }

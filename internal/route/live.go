@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/state"
 )
 
@@ -13,7 +14,8 @@ import (
 const OutputVersion = 1
 
 // DefaultCooldown은 리셋 시각을 모르는 한도 기록에 적용하는 기본 쿨다운이다.
-const DefaultCooldown = 30 * time.Minute
+// 출처는 config.DefaultCooldownMinutes 하나다.
+const DefaultCooldown = time.Duration(config.DefaultCooldownMinutes) * time.Minute
 
 // KST는 사람에게 보여 주는 시각의 시간대다. 저장은 항상 UTC다.
 var KST = time.FixedZone("KST", 9*60*60)
@@ -44,7 +46,7 @@ var ErrUnknownStatus = errors.New("알 수 없는 상태")
 var ErrAllCooldown = errors.New("사용 가능한 CLI가 없습니다")
 
 // ErrInvalidModels는 설정의 models 값이 잘못된 경우다(설정 오류).
-var ErrInvalidModels = errors.New("설정 models 값이 잘못되었습니다")
+var ErrInvalidModels = config.ErrInvalidModels
 
 // LiveChoice는 --live에서 고른 CLI·모델과 모델값의 출처다.
 type LiveChoice struct {
@@ -62,34 +64,18 @@ type Skipped struct {
 // LiveRecommendation은 `steward route --live --json` 출력 형식이다.
 // task·cli·model·fallback은 정적 추천(Recommendation)과 같은 뜻이다.
 type LiveRecommendation struct {
-	Version     int          `json:"version"`
-	Task        string       `json:"task"`
-	CLI         string       `json:"cli"`
-	Model       string       `json:"model"`
-	ModelSource string       `json:"modelSource"`
+	Version int    `json:"version"`
+	Task    string `json:"task"`
+	// CLI·Model·ModelSource는 모든 후보가 쿨다운(all_cooldown)이면 빠진다.
+	CLI         string       `json:"cli,omitempty"`
+	Model       string       `json:"model,omitempty"`
+	ModelSource string       `json:"modelSource,omitempty"`
 	Reason      string       `json:"reason"`
 	ReasonCode  string       `json:"reasonCode"`
 	Fallback    []LiveChoice `json:"fallback"`
 	Skipped     []Skipped    `json:"skipped"`
 	// AvailableAt은 모든 후보가 쿨다운일 때 가장 빨리 풀리는 시각이다.
 	AvailableAt *time.Time `json:"availableAt,omitempty"`
-}
-
-// ValidateModels는 설정의 CLI별 모델 덮어쓰기 값을 확인한다.
-func ValidateModels(models map[string]string) error {
-	for cli, model := range models {
-		if !knownCLI(cli) {
-			return fmt.Errorf("%w: 모르는 CLI %q (가능한 값: %s)", ErrInvalidModels, cli, strings.Join(KnownCLIs(), ", "))
-		}
-		if strings.TrimSpace(model) == "" {
-			return fmt.Errorf("%w: %s의 모델이 비어 있습니다", ErrInvalidModels, cli)
-		}
-	}
-	return nil
-}
-
-func knownCLI(cli string) bool {
-	return cli == CLIClaude || cli == CLICodex || cli == CLIAgy
 }
 
 // ApplyReport는 CLI 하나의 실행 결과를 쿨다운 기록에 반영한 새 목록과, 반영 후 그 CLI의
@@ -100,7 +86,7 @@ func knownCLI(cli string) bool {
 //     이미 쿨다운 중이면 더 늦은 쪽을 남긴다.
 //   - 이미 지난 기록은 이번 쓰기에서 지운다.
 func ApplyReport(cur []state.Limit, cli, status string, reset, now time.Time, def time.Duration) ([]state.Limit, time.Time, error) {
-	if !knownCLI(cli) {
+	if !config.IsKnownCLI(cli) {
 		return nil, time.Time{}, fmt.Errorf("%w: %q (가능한 값: %s)", ErrUnknownCLI, cli, strings.Join(KnownCLIs(), ", "))
 	}
 	if status != StatusOK && status != StatusLimited {
@@ -153,7 +139,7 @@ func Active(limits []state.Limit, now time.Time) map[string]time.Time {
 // models는 설정의 CLI별 모델 덮어쓰기다. 모든 후보가 쿨다운이면 ErrAllCooldown과 함께
 // 가장 빨리 풀리는 시각(AvailableAt)을 채운 결과를 돌려준다.
 func Live(task, impl string, limits []state.Limit, models map[string]string, now time.Time) (LiveRecommendation, error) {
-	if err := ValidateModels(models); err != nil {
+	if err := config.ValidateModels(models); err != nil {
 		return LiveRecommendation{}, err
 	}
 	rec, err := Recommend(task, impl)

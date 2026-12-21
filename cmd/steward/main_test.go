@@ -154,6 +154,12 @@ func TestRouteReportThenLive(t *testing.T) {
 	if code != exitNoCLI || !strings.Contains(out, `"availableAt":"2026-12-21T05:10:00Z"`) || !strings.Contains(stderr, "2026-12-21 14:10 KST") {
 		t.Fatalf("전체 쿨다운: code=%d out=%q stderr=%q", code, out, stderr)
 	}
+	// 종료 코드를 보지 않는 스크립트가 빈 CLI 이름을 쓰지 않도록 cli·model은 빠진다.
+	for _, key := range []string{`"cli":`, `"model":`, `"modelSource":`} {
+		if strings.Contains(strings.SplitN(out, `"skipped"`, 2)[0], key) {
+			t.Fatalf("전체 쿨다운 JSON에 %s가 있으면 안 됨: %q", key, out)
+		}
+	}
 
 	// 리셋 시각이 지나면 claude가 다시 고른다(codex는 기본 30분이라 아직 쿨다운).
 	code, out, _ = runAt(fixedNow.Add(11*time.Minute), "route", "--task", "impl", "--live")
@@ -205,6 +211,19 @@ func TestRouteLiveCorruptLimitsIsError(t *testing.T) {
 		t.Fatal(err)
 	}
 	if code, _, stderr := runAt(fixedNow, "route", "--task", "impl", "--live"); code != exitError || !strings.Contains(stderr, "corrupt-") {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestInvalidModelsConfigFailsAnyCommand(t *testing.T) {
+	isolate(t)
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(`{"models": {"gemini": "x"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_CONFIG", cfg)
+	code, _, stderr := runAt(fixedNow, "route", "report", "--cli", "claude", "--status", "ok")
+	if code != exitError || !strings.Contains(stderr, "models") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
 }
