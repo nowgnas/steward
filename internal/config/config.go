@@ -61,6 +61,71 @@ func ValidateModels(models map[string]string) error {
 // DefaultMaxWorkers는 동시에 돌릴 워커 수의 기본값이다.
 const DefaultMaxWorkers = 3
 
+// ModelGrade는 review 게이트의 모델 등급표 한 줄이다.
+// Vendor는 계열(같은 계열끼리는 리뷰하지 않음), Tier는 클수록 높은 등급이다.
+type ModelGrade struct {
+	Name    string   `json:"name"`
+	Vendor  string   `json:"vendor"`
+	Tier    int      `json:"tier"`
+	Aliases []string `json:"aliases,omitempty"`
+}
+
+// DefaultModelGrades는 기본 등급표다. 숫자는 초안이며 설정 modelGrades로 덮어쓴다.
+// agy는 실제 모델명이 정해지지 않아(agy-run은 실행 래퍼 이름) 넣지 않는다.
+func DefaultModelGrades() []ModelGrade {
+	return []ModelGrade{
+		{Name: "claude-opus-5-5", Vendor: "anthropic", Tier: 3, Aliases: []string{"opus", "opus-5.5", "claude-opus-5.5"}},
+		{Name: "claude-sonnet-5-5", Vendor: "anthropic", Tier: 2, Aliases: []string{"sonnet", "sonnet-5.5", "claude-sonnet-5.5"}},
+		{Name: "claude-haiku-5-5", Vendor: "anthropic", Tier: 1, Aliases: []string{"haiku", "haiku-5.5", "claude-haiku-5.5"}},
+		{Name: "gpt-6-sol", Vendor: "openai", Tier: 3},
+	}
+}
+
+// mergeModelGrades는 기본 등급표에 설정 값을 합친다. 같은 이름은 설정이 덮어쓰고 새 이름은 더한다.
+// 이름·alias는 대소문자를 구분하지 않고 겹치면 안 된다.
+func mergeModelGrades(custom []ModelGrade) ([]ModelGrade, error) {
+	out := DefaultModelGrades()
+	seen := map[string]bool{}
+	for _, g := range custom {
+		g.Name = strings.TrimSpace(g.Name)
+		g.Vendor = strings.TrimSpace(g.Vendor)
+		if g.Name == "" || g.Vendor == "" {
+			return nil, fmt.Errorf("modelGrades의 name·vendor는 비어 있을 수 없습니다: %+v", g)
+		}
+		if g.Tier < 1 {
+			return nil, fmt.Errorf("modelGrades.%s의 tier는 1 이상이어야 합니다: %d", g.Name, g.Tier)
+		}
+		key := strings.ToLower(g.Name)
+		if seen[key] {
+			return nil, fmt.Errorf("modelGrades에 %s가 두 번 있습니다", g.Name)
+		}
+		seen[key] = true
+		replaced := false
+		for i := range out {
+			if strings.EqualFold(out[i].Name, g.Name) {
+				out[i], replaced = g, true
+			}
+		}
+		if !replaced {
+			out = append(out, g)
+		}
+	}
+	names := map[string]string{} // 소문자 이름·alias → 모델
+	for _, g := range out {
+		for _, n := range append([]string{g.Name}, g.Aliases...) {
+			k := strings.ToLower(strings.TrimSpace(n))
+			if k == "" {
+				return nil, fmt.Errorf("modelGrades.%s에 빈 alias가 있습니다", g.Name)
+			}
+			if other, ok := names[k]; ok && other != g.Name {
+				return nil, fmt.Errorf("modelGrades: %q가 %s와 %s에 함께 쓰였습니다", n, other, g.Name)
+			}
+			names[k] = g.Name
+		}
+	}
+	return out, nil
+}
+
 // DefaultStaleIdleMinutes는 `worker stale`이 활성 워커를 오래된 것으로 보는 기본 유휴 시간(분)이다.
 const DefaultStaleIdleMinutes = 120
 
@@ -83,6 +148,8 @@ type Config struct {
 	LimitPatterns map[string][]string `json:"limitPatterns,omitempty"`
 	// StaleIdleMinutes는 `worker stale`의 기본 유휴 시간(분)이다. 0이면 기본값.
 	StaleIdleMinutes int `json:"staleIdleMinutes,omitempty"`
+	// ModelGrades는 review 게이트 등급표다. 설정에는 덮어쓸 줄만 적고, Load 뒤에는 기본값과 합친 전체 표가 들어 있다.
+	ModelGrades []ModelGrade `json:"modelGrades,omitempty"`
 	// CLICommands는 `worker run`이 그 CLI로 인정하는 실행 파일 이름이다(기본은 CLI 이름 그대로).
 	// 예: {"agy": "agy-run"}
 	CLICommands map[string]string `json:"cliCommands,omitempty"`
@@ -179,6 +246,11 @@ func (c *Config) normalize(configPath string) error {
 	if c.StaleIdleMinutes < 1 {
 		return fmt.Errorf("staleIdleMinutes는 1 이상이어야 합니다: %d", c.StaleIdleMinutes)
 	}
+	grades, err := mergeModelGrades(c.ModelGrades)
+	if err != nil {
+		return err
+	}
+	c.ModelGrades = grades
 	// route --live에서만 쓰지만, 오타가 CLI 선택 단계에서야 드러나지 않도록 모든 명령에서 확인한다.
 	if err := ValidateModels(c.Models); err != nil {
 		return err

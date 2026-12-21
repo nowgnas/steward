@@ -21,7 +21,7 @@
 
 ## 원칙
 
-- **리뷰는 구현과 다른 계열**에 맡깁니다. 구현이 폴백(Codex)으로 끝났다면 `steward route --task review --impl codex`로 물어봅니다. `--impl`은 `review`에서만 쓰며, 다른 작업에 주면 사용법 오류(종료 코드 2)입니다.
+- **리뷰는 구현과 다른 계열**에 맡깁니다. 구현이 폴백(Codex)으로 끝났다면 `steward route --task review --impl codex`로 물어봅니다. `--impl`은 `review`에서만 쓰며, 다른 작업에 주면 사용법 오류(종료 코드 2)입니다. 고른 리뷰 모델이 실제로 다른 계열·동급 이상인지는 `steward review check`가 등급표로 확인합니다(README의 review 절).
 - 모델 기본값은 위 표(코드에서 생성)를 따릅니다. 상위 티어 모델은 sangwon이 요청할 때만 씁니다.
 - 기본 CLI가 한도에 걸렸거나 실패하면 폴백 순서대로 바꿉니다. `--live`가 쿨다운 기록을 보고 이 선택을 대신합니다.
 

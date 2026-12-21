@@ -384,3 +384,42 @@ func TestLoadWorkerRunSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestModelGrades(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.ModelGrades) != len(DefaultModelGrades()) {
+		t.Fatalf("설정이 없으면 기본 등급표: %+v", cfg.ModelGrades)
+	}
+
+	writeConfig(t, `{"modelGrades": [{"name": "gpt-6-sol", "vendor": "openai", "tier": 4}, {"name": "agy-pro", "vendor": "google", "tier": 3, "aliases": ["agy"]}]}`)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]ModelGrade{}
+	for _, g := range cfg.ModelGrades {
+		byName[g.Name] = g
+	}
+	if byName["gpt-6-sol"].Tier != 4 || byName["agy-pro"].Vendor != "google" || byName["claude-opus-5-5"].Tier != 3 {
+		t.Fatalf("합친 표 = %+v", cfg.ModelGrades)
+	}
+
+	for _, body := range []string{
+		`{"modelGrades": [{"name": "", "vendor": "x", "tier": 1}]}`,
+		`{"modelGrades": [{"name": "m", "vendor": "", "tier": 1}]}`,
+		`{"modelGrades": [{"name": "m", "vendor": "x", "tier": 0}]}`,
+		`{"modelGrades": [{"name": "m", "vendor": "x", "tier": 1}, {"name": "M", "vendor": "x", "tier": 2}]}`,
+		`{"modelGrades": [{"name": "m", "vendor": "x", "tier": 1, "aliases": ["opus"]}]}`,
+		`{"modelGrades": [{"name": "m", "vendor": "x", "tier": 1, "aliases": [" "]}]}`,
+	} {
+		writeConfig(t, body)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s는 설정 오류여야 함", body)
+		}
+	}
+}
