@@ -122,3 +122,34 @@ func TestParseNestedListStaysInItem(t *testing.T) {
 		t.Fatalf("다시 읽으면 같아야 함: %q\n%s", g.MustFix, out)
 	}
 }
+
+func TestParseMultiParagraphItemRoundTrip(t *testing.T) {
+	j, err := Parse([]byte(`{"mustFix":["문제 설명\n\n재현 조건"],"improve":["a"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := Markdown(j)
+	g, err := Parse([]byte(out))
+	if err != nil || len(g.MustFix) != 1 || g.MustFix[0] != "문제 설명\n\n재현 조건" || Markdown(g) != out {
+		t.Fatalf("여러 문단 항목은 하나로 남아야 함: %q\n%s", g.MustFix, out)
+	}
+	// 빈 줄 뒤 들여쓰지 않은 문단은 새 항목이다.
+	f, _ := Parse([]byte("## 개선할 것\n- 하나\n\n둘\n"))
+	if len(f.Improve) != 2 {
+		t.Fatalf("들여쓰지 않은 문단은 새 항목: %q", f.Improve)
+	}
+}
+
+func TestParseRejectsTrailingJSON(t *testing.T) {
+	for _, in := range []string{
+		`{"mustFix":[],"improve":[]} {"mustFix":["수정 필요"],"improve":[]}`,
+		`{"mustFix":[],"improve":[]} garbage`,
+	} {
+		if _, err := Parse([]byte(in)); err == nil {
+			t.Errorf("%s는 오류여야 함", in)
+		}
+	}
+	if _, err := Parse([]byte("{\"mustFix\":[],\"improve\":[]}\n\n")); err != nil {
+		t.Fatalf("뒤 공백은 허용: %v", err)
+	}
+}

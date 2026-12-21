@@ -3,7 +3,9 @@ package review
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 )
@@ -44,6 +46,11 @@ func Parse(input []byte) (Findings, error) {
 		if err := dec.Decode(&in); err != nil {
 			return Findings{}, fmt.Errorf("리뷰 결과 JSON 형식이 잘못되었습니다: %w", err)
 		}
+		// 객체 뒤에 다른 내용(두 번째 객체 등)이 있으면 그 내용을 버리지 않고 오류로 본다.
+		var extra any
+		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+			return Findings{}, errors.New("리뷰 결과 JSON 뒤에 다른 내용이 있습니다(객체 하나만 받습니다)")
+		}
 		if in.Version != nil && *in.Version != 1 {
 			return Findings{}, fmt.Errorf("리뷰 결과 JSON의 version %d는 모릅니다(1만 읽습니다)", *in.Version)
 		}
@@ -54,7 +61,8 @@ func Parse(input []byte) (Findings, error) {
 	var cur *[]string
 	found := false
 	inItem := false
-	fence := "" // 코드 블록 안이면 여는 기호(``` 또는 ~~~)
+	blank := false // 항목 안에서 빈 줄을 지났는지(다음 줄이 들여쓴 문단이면 같은 항목)
+	fence := ""    // 코드 블록 안이면 여는 기호(``` 또는 ~~~)
 	for _, line := range strings.Split(string(input), "\n") {
 		line = strings.TrimRight(line, " \t\r")
 		// 코드 블록 안의 줄(# 주석, 목록 기호, 빈 줄 포함)은 표제어·항목으로 보지 않고 현재 항목에 그대로 붙인다.
@@ -70,10 +78,14 @@ func Parse(input []byte) (Findings, error) {
 			}
 			if !inItem || len(*cur) == 0 {
 				*cur = append(*cur, unindent(line))
-				inItem = true
+				inItem, blank = true, false
 				continue
 			}
+			if blank && fence != "" && marker != "" {
+				(*cur)[len(*cur)-1] += "\n"
+			}
 			(*cur)[len(*cur)-1] += "\n" + unindent(line)
+			blank = false
 			continue
 		}
 		if m := headingRe.FindStringSubmatch(line); m != nil {
@@ -86,15 +98,25 @@ func Parse(input []byte) (Findings, error) {
 			default:
 				cur = nil
 			}
-			inItem = false
+			inItem, blank = false, false
 			continue
 		}
 		if cur == nil {
 			continue
 		}
 		if strings.TrimSpace(line) == "" {
-			inItem = false
+			blank = inItem
 			continue
+		}
+		indented := strings.HasPrefix(line, "  ")
+		// 빈 줄 뒤라도 들여쓴 줄은 같은 항목의 다음 문단이다(빈 줄 보존).
+		if blank && inItem && indented && len(*cur) > 0 {
+			(*cur)[len(*cur)-1] += "\n\n" + unindent(line)
+			blank = false
+			continue
+		}
+		if blank {
+			inItem, blank = false, false
 		}
 		// 항목 안에서 두 칸 이상 들여쓴 목록은 하위 목록이므로 현재 항목에 이어 붙인다.
 		if m := itemRe.FindStringSubmatch(line); m != nil && !(inItem && len(m[1]) >= 2) {
