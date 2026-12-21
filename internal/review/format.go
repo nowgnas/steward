@@ -121,7 +121,9 @@ func Parse(input []byte) (Findings, error) {
 		// 항목 안에서 두 칸 이상 들여쓴 목록은 하위 목록이므로 현재 항목에 이어 붙인다.
 		if m := itemRe.FindStringSubmatch(line); m != nil && !(inItem && len(m[1]) >= 2) {
 			*cur = append(*cur, strings.TrimSpace(m[2]))
-			inItem = true
+			inItem, blank = true, false
+			// 항목이 코드 블록으로 시작하면(1. ```go) 여기서 펜스가 열린다.
+			fence = fenceMarker(m[2])
 			continue
 		}
 		text := strings.TrimSpace(line)

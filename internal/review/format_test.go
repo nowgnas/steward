@@ -2,6 +2,7 @@ package review
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -151,5 +152,51 @@ func TestParseRejectsTrailingJSON(t *testing.T) {
 	}
 	if _, err := Parse([]byte("{\"mustFix\":[],\"improve\":[]}\n\n")); err != nil {
 		t.Fatalf("뒤 공백은 허용: %v", err)
+	}
+}
+
+func TestParseItemStartingWithFence(t *testing.T) {
+	j, err := Parse([]byte("{\"mustFix\":[\"```go\\nx := 1\\n```\",\"둘째\"],\"improve\":[\"개선\"]}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := Markdown(j)
+	g, err := Parse([]byte(out))
+	if err != nil || len(g.MustFix) != 2 || len(g.Improve) != 1 || Markdown(g) != out {
+		t.Fatalf("코드 블록으로 시작하는 항목도 다시 읽으면 같아야 함: %+v\n%s", g, out)
+	}
+}
+
+// TestMarkdownRoundTripCombinations는 까다로운 줄(하위 목록, 빈 줄, 코드 블록, # 줄, 번호 줄,
+// 들여쓰기)을 조합한 항목이 Markdown → Parse → Markdown에서 개수와 내용이 그대로인지 확인한다.
+func TestMarkdownRoundTripCombinations(t *testing.T) {
+	frags := []string{
+		"설명", "- 하위", "1. 번호", "", "```sh\n# 주석\n- 목록\n\n```", "# 샵으로 시작", "    깊은 들여쓰기", "~~~\n코드\n~~~",
+	}
+	n := 0
+	for _, a := range frags {
+		for _, b := range frags {
+			for _, c := range frags {
+				item := strings.Trim(a+"\n"+b+"\n"+c, "\n")
+				if strings.TrimSpace(item) == "" || strings.HasPrefix(strings.TrimLeft(item, " "), "-") ||
+					strings.HasPrefix(item, "1.") || strings.HasPrefix(item, "#") || strings.HasPrefix(item, " ") ||
+					strings.Contains(item, "\n\n\n") {
+					continue // 첫 줄이 목록·표제어·들여쓰기면 항목 경계가 모호하므로 JSON 입력으로 쓰지 않는다
+				}
+				n++
+				f := Findings{MustFix: []string{item, "다음"}, Improve: []string{"개선 " + item}}
+				out := Markdown(f)
+				g, err := Parse([]byte(out))
+				if err != nil {
+					t.Fatalf("%q: %v", item, err)
+				}
+				if len(g.MustFix) != 2 || len(g.Improve) != 1 || Markdown(g) != out {
+					t.Fatalf("항목 %q가 다시 읽을 때 바뀜:\n%s\n→ %q / %q", item, out, g.MustFix, g.Improve)
+				}
+			}
+		}
+	}
+	if n < 100 {
+		t.Fatalf("조합이 너무 적음: %d", n)
 	}
 }
