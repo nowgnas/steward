@@ -497,3 +497,24 @@ func TestWriteTableAlignsWideChars(t *testing.T) {
 		t.Fatalf("열이 어긋남:\n%s", b.String())
 	}
 }
+
+// TestWorkerRunTouchesByWorktree는 --worktree로 slug가 다른 워커를 연결해도 worker run이
+// 그 워커의 갱신 시각을 바꾸는지 확인한다.
+func TestWorkerRunTouchesByWorktree(t *testing.T) {
+	wt, bin := workerEnv(t) // worktree slug "job"
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "alias", "--cli", "claude", "--worktree", wt); code != exitOK {
+		t.Fatalf("add alias: %s", stderr)
+	}
+	later := fixedNow.Add(3 * time.Hour)
+	if _, out, _ := runAt(later, "worker", "stale"); !strings.Contains(out, "alias") {
+		t.Fatalf("실행 전에는 오래됨: %q", out)
+	}
+	writeScript(t, bin, "claude", `exit 0`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	if code, _, stderr := runAt(later, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude"); code != exitOK {
+		t.Fatalf("worker run: %s", stderr)
+	}
+	if _, out, _ := runAt(later, "worker", "stale"); strings.Contains(out, "alias") {
+		t.Fatalf("worker run 뒤에는 갱신됨: %q", out)
+	}
+}

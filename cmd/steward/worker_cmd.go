@@ -355,17 +355,22 @@ func (a app) workerRemove(args []string) int {
 	return exitOK
 }
 
-// touchWorker는 worker run이 실행한 worktree의 워커 기록(완료 제외)이 있으면 갱신 시각을 바꾼다.
+// touchWorker는 worker run이 실행한 worktree에 연결된 워커 기록(완료 제외)의 갱신 시각을 바꾼다.
+// slug가 아니라 worktree 경로로 찾는다(`worker add --worktree`로 다른 slug를 붙일 수 있음).
 // 기록이 없거나 실패해도 실행에는 영향을 주지 않는다(실패만 경고).
 func (a app) touchWorker(cfg config.Config, wt state.Worktree) {
 	err := state.Open(cfg.StateDir).UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
+		next := cur
 		for _, w := range cur {
-			if w.Slug == wt.Slug && samePath(w.Worktree, wt.Path) && w.Status != worker.StatusDone {
-				next, _, err := worker.Update(cur, w.Slug, worker.Change{}, cfg.MaxWorkers, false, a.clock())
-				return next, err
+			if w.Status == worker.StatusDone || !samePath(w.Worktree, wt.Path) {
+				continue
+			}
+			var err error
+			if next, _, err = worker.Update(next, w.Slug, worker.Change{}, cfg.MaxWorkers, false, a.clock()); err != nil {
+				return nil, err
 			}
 		}
-		return cur, nil
+		return next, nil
 	})
 	if err != nil {
 		fmt.Fprintf(a.stderr, "steward: 경고: 워커 기록의 갱신 시각을 바꾸지 못했습니다: %v\n", err)
