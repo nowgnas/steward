@@ -126,6 +126,8 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 
 - **실행 제한:** 기록된 worktree(`steward wt create`로 만든 것) 안에서만 실행합니다. 메인 체크아웃, 기록 없는 worktree, git 밖에서는 실행 오류(1)입니다.
 - **명령 제한:** `--` 뒤 명령은 경로 없이 실행 파일 이름만 적고, 그 이름이 `--cli` 값이거나 설정 `cliCommands`에 등록된 이름일 때만 실행합니다. 실행 파일은 PATH에서 찾습니다. 찾은 파일이나 심볼릭 링크 대상이 상태 폴더, `allowedWritePaths`, 저장소, worktree 폴더처럼 관리 세션이나 워커가 쓸 수 있는 곳에 있으면 거부합니다. 절대 경로, `sh -c ...`처럼 감싼 명령, 거부된 실행 파일은 사용법 오류(2)입니다. hook이 `steward` 명령을 모두 허용하므로, 이 제한이 없으면 관리 세션이 임의의 명령을 실행할 수 있습니다.
+- **폴더 옵션 제한:** 워커가 확인한 worktree가 아닌 곳에서 일하지 않도록, 작업 폴더를 바꾸거나 다른 폴더를 여는 옵션은 사용법 오류(2)입니다. 대상은 codex의 `-C`·`--cd`·`--add-dir`, claude의 `--add-dir`입니다.
+- **한계:** worker run은 샌드박스가 아닙니다. 워커가 실제로 무엇을 건드릴지는 프롬프트와 워커 CLI의 권한·샌드박스 설정이 정합니다. 위 제한은 실수로 메인 체크아웃에서 일하는 것을 막는 안전장치입니다.
 - **한도 감지:** 출력은 그대로 보여 주고, 종료 코드가 0이 아닐 때만 stderr 끝부분(16KB)과 stdout 마지막 20줄을 정규식과 비교합니다. 기본 정규식은 `usage limit`, `rate limit`, `limit reached/exceeded`, `too many requests`, `429`, `quota exceeded/exhausted`입니다(대소문자 무시). 각 CLI의 실제 메시지를 확인하지 않고 넓게 잡은 값입니다.
 - **감지 후 기록:** 한도 오류를 찾으면 기본 쿨다운(`cooldownMinutes`)을 기록합니다. 리셋 시각을 알면 `steward route report --reset`으로 고칩니다.
 - **쿨다운 해제:** 헤드리스 실행이 성공하면 그 CLI의 쿨다운을 풉니다.

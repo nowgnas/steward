@@ -107,6 +107,8 @@ func TestCheckCommand(t *testing.T) {
 	aliases := map[string]string{"agy": "agy-run"}
 	ok := [][]string{
 		{"claude", "claude", "-p", "x"},
+		{"codex", "codex", "exec", "--full-auto", "x"},
+		{"claude", "claude", "-c"},
 		{"agy", "agy"},
 		{"agy", "agy-run", "--task"},
 	}
@@ -123,6 +125,13 @@ func TestCheckCommand(t *testing.T) {
 		{"claude", "rm", "-rf", "/"},
 		{"codex", "agy-run"},
 		{"claude"},
+		{"codex", "codex", "--cd", "/main", "exec", "x"},
+		{"codex", "codex", "--cd=/main", "exec"},
+		{"codex", "codex", "-C", "/main"},
+		{"codex", "codex", "-C/main"},
+		{"codex", "codex", "exec", "--add-dir", "/main"},
+		{"claude", "claude", "-p", "x", "--add-dir", "/main"},
+		{"claude", "claude", "--add-dir=/main"},
 	}
 	for _, c := range bad {
 		if err := CheckCommand(c[0], c[1:], aliases); err == nil {

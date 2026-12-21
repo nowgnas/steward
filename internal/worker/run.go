@@ -60,12 +60,41 @@ func CheckCommand(cli string, argv []string, commands map[string]string) error {
 	if alias, ok := commands[cli]; ok {
 		allowed = append(allowed, alias)
 	}
+	ok := false
 	for _, a := range allowed {
 		if argv[0] == a {
-			return nil
+			ok = true
 		}
 	}
-	return fmt.Errorf("%w: --cli %s에는 %s만 쓸 수 있습니다(받은 명령: %s)", ErrCommandNotAllowed, cli, strings.Join(allowed, ", "), argv[0])
+	if !ok {
+		return fmt.Errorf("%w: --cli %s에는 %s만 쓸 수 있습니다(받은 명령: %s)", ErrCommandNotAllowed, cli, strings.Join(allowed, ", "), argv[0])
+	}
+	for _, arg := range argv[1:] {
+		if f := dirFlag(cli, arg); f != "" {
+			return fmt.Errorf("%w: %s 옵션은 쓸 수 없습니다. 워커는 확인한 worktree에서만 일합니다(--dir로 지정)", ErrCommandNotAllowed, f)
+		}
+	}
+	return nil
+}
+
+// dirFlags는 CLI별로 작업 폴더를 바꾸거나 다른 폴더 접근을 여는 옵션이다(각 CLI --help 기준).
+// 이 옵션을 허용하면 확인한 worktree가 아닌 곳(예: 메인 체크아웃)에서 일하게 된다.
+var dirFlags = map[string][]string{
+	config.CLICodex:  {"-C", "--cd", "--add-dir"},
+	config.CLIClaude: {"--add-dir"},
+}
+
+// dirFlag는 arg가 cli의 폴더 옵션이면 그 옵션 이름을 돌려준다(`--cd=x`, `-Cx` 형태 포함).
+func dirFlag(cli, arg string) string {
+	for _, f := range dirFlags[cli] {
+		switch {
+		case arg == f, strings.HasPrefix(arg, f+"="):
+			return f
+		case len(f) == 2 && strings.HasPrefix(arg, f) && !strings.HasPrefix(arg, "--"):
+			return f
+		}
+	}
+	return ""
 }
 
 // ResolveCommand는 실행 파일 이름을 PATH에서 찾아 절대 경로를 돌려준다. 찾은 파일이나 그

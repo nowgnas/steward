@@ -347,6 +347,7 @@ func TestWorkerRunRejects(t *testing.T) {
 		{"명령 없음", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt}, exitUsage},
 		{"절대 경로 명령", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", claude}, exitUsage},
 		{"다른 실행 파일", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", "sh-like"}, exitUsage},
+		{"claude --add-dir", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", "claude", "--add-dir", repo}, exitUsage},
 		{"셸로 감싸기", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", "sh", "-c", "claude"}, exitUsage},
 		{"상태 폴더(notes)의 실행 파일", notes, []string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex"}, exitUsage},
 		{"worktree 안의 실행 파일", wt, []string{"worker", "run", "--cli", "agy", "--dir", wt, "--", "agy"}, exitUsage},
