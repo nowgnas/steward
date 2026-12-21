@@ -173,6 +173,15 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 		return CreateResult{}, fmt.Errorf("worktree 위치가 이미 있습니다: %s", path)
 	}
 
+	// 상태 파일을 쓸 수 없으면 git worktree를 만들기 전에 멈춘다. 그렇지 않으면 기록 없는
+	// worktree·브랜치가 남고 같은 slug로 다시 만들 수도 없다. 손상된 파일은 여기서 옮겨지므로
+	// 같은 명령을 다시 실행하면 빈 기록에서 시작한다.
+	if m.store != nil {
+		if err := m.store.CheckWorktrees(); err != nil {
+			return CreateResult{}, fmt.Errorf("상태 파일을 확인할 수 없어 worktree를 만들지 않았습니다: %w", err)
+		}
+	}
+
 	baseRef := m.baseRefs[0]
 	baseCommit, err := m.resolveCommit(ctx, baseRef)
 	if err != nil {
