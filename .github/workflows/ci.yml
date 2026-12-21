@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, go ${{ matrix.go }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        # go.mod의 최소 버전과 최신 안정 버전을 함께 확인한다.
+        go: ["1.23.x", "stable"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+      - name: gofmt
+        run: make fmt-check
+      - name: 외부 모듈 없음
+        run: |
+          if grep -q '^require' go.mod; then echo "go.mod에 require가 있습니다"; exit 1; fi
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test -count=1 -race ./...
+      - name: dist (4개 대상 크로스컴파일)
+        if: matrix.os == 'ubuntu-latest'
+        run: make dist

@@ -13,6 +13,18 @@ import (
 	"strings"
 )
 
+// NotesDirName은 관리 세션이 메모를 쓸 수 있는 상태 폴더 하위 폴더 이름이다.
+// 상태 폴더의 나머지 파일(worktrees.json 등)은 steward 명령으로만 쓴다.
+const NotesDirName = "notes"
+
+// NotesDir은 상태 폴더 stateDir의 메모 폴더 경로다.
+func NotesDir(stateDir string) string {
+	if stateDir == "" {
+		return ""
+	}
+	return filepath.Join(stateDir, NotesDirName)
+}
+
 // DefaultMaxWorkers는 동시에 돌릴 워커 수의 기본값이다.
 const DefaultMaxWorkers = 3
 
@@ -89,7 +101,7 @@ func LoadFile(path string) (Config, error) {
 			return Config{}, fmt.Errorf("설정 파일 형식이 잘못되었습니다(%s): JSON 뒤에 불필요한 내용이 있습니다", path)
 		}
 	}
-	if err := cfg.normalize(); err != nil {
+	if err := cfg.normalize(path); err != nil {
 		return Config{}, fmt.Errorf("설정 값이 잘못되었습니다(%s): %w", path, err)
 	}
 	return cfg, nil
@@ -97,7 +109,8 @@ func LoadFile(path string) (Config, error) {
 
 // normalize는 기본값을 채우고 경로를 절대 경로로 정리한다.
 // 상태 폴더는 STEWARD_STATE_DIR 환경 변수가 설정 파일 값보다 우선한다.
-func (c *Config) normalize() error {
+// configPath는 이 설정 파일의 경로로, 쓰기 허용 루트와 겹치는지 검사하는 데 쓴다.
+func (c *Config) normalize(configPath string) error {
 	if c.MaxWorkers == 0 {
 		c.MaxWorkers = DefaultMaxWorkers
 	}
@@ -146,12 +159,85 @@ func (c *Config) normalize() error {
 		}
 	}
 
+	if err := c.checkWriteBoundaries(configPath); err != nil {
+		return err
+	}
+
 	for _, t := range c.AllowedTools {
 		if judgedTools[t] {
 			return fmt.Errorf("allowedTools에 %s를 넣을 수 없습니다(hook 판정을 건너뛰게 됩니다)", t)
 		}
 	}
 	return nil
+}
+
+// checkWriteBoundaries는 관리 세션이 쓸 수 있는 루트(메모 폴더 + allowedWritePaths)가
+// 설정 폴더(config.json, Claude Code hook 설정)나 steward가 관리하는 상태 파일을 덮지 않는지 본다.
+// 덮으면 관리 세션이 허용 목록을 넓히거나 상태 기록을 조작해 hook을 무력화할 수 있다.
+func (c *Config) checkWriteBoundaries(configPath string) error {
+	notes := NotesDir(c.StateDir)
+	configDir := ""
+	if configPath != "" {
+		configDir = filepath.Dir(resolveExisting(filepath.Clean(configPath)))
+	}
+	state := resolveExisting(c.StateDir)
+	roots := append([]string{notes}, c.AllowedWritePaths...)
+	for i, r := range roots {
+		key := "allowedWritePaths"
+		if i == 0 {
+			key = "stateDir"
+		}
+		root := resolveExisting(r)
+		if configDir != "" && within(root, configDir) {
+			return fmt.Errorf("%s(%s)가 설정 파일 폴더(%s)를 덮습니다. 관리 세션이 설정을 고칠 수 있게 됩니다", key, r, configDir)
+		}
+		if i == 0 {
+			// notes가 심볼릭 링크로 상태 폴더 밖(예: 저장소)이나 상태 폴더 자체를 가리키면
+			// 링크 대상 전체가 쓰기 허용 루트가 되므로, 실제 경로가 상태 폴더의 엄격한 하위여야 한다.
+			if root == state || !within(state, root) {
+				return fmt.Errorf("메모 폴더(%s)의 실제 경로(%s)가 상태 폴더(%s) 안에 있지 않습니다", r, root, state)
+			}
+			continue
+		}
+		if within(root, state) {
+			return fmt.Errorf("allowedWritePaths(%s)가 상태 폴더(%s)를 덮습니다. 메모는 %s 아래에 쓰세요", r, c.StateDir, notes)
+		}
+		if within(state, root) && !within(resolveExisting(notes), root) {
+			return fmt.Errorf("allowedWritePaths(%s)는 상태 폴더 안에서는 %s 아래만 쓸 수 있습니다", r, notes)
+		}
+	}
+	return nil
+}
+
+// within은 p가 root와 같거나 그 아래인지 경로 단위로 본다.
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// resolveExisting은 존재하는 가장 깊은 상위 폴더의 심볼릭 링크를 풀어 비교가
+// 링크 여부와 상관없이 같게 한다(macOS의 /var → /private/var 등).
+func resolveExisting(p string) string {
+	p = filepath.Clean(p)
+	cur := p
+	var rest []string
+	for {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(rest) - 1; i >= 0; i-- {
+				real = filepath.Join(real, rest[i])
+			}
+			return real
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		rest = append(rest, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // judgedTools는 hook이 입력을 직접 판정하는 도구다. allowedTools로 통째로 허용하면 판정이 우회된다.

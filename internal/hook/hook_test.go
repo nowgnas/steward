@@ -18,6 +18,7 @@ import (
 
 type fixtureEnv struct {
 	stateDir string
+	notes    string // 상태 폴더의 메모 폴더(관리 세션이 쓸 수 있는 곳)
 	repo     string
 	cfg      config.Config
 }
@@ -27,12 +28,13 @@ func newEnv(t testing.TB) fixtureEnv {
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state", "steward")
 	repo := filepath.Join(base, "repo")
-	for _, d := range []string{stateDir, repo, stateDir + "-evil"} {
+	notes := config.NotesDir(stateDir)
+	for _, d := range []string{stateDir, notes, repo, stateDir + "-evil"} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return fixtureEnv{stateDir: stateDir, repo: repo, cfg: config.Config{StateDir: stateDir, MaxWorkers: 3}}
+	return fixtureEnv{stateDir: stateDir, notes: notes, repo: repo, cfg: config.Config{StateDir: stateDir, MaxWorkers: 3}}
 }
 
 func jsonEscape(s string) string {
@@ -119,7 +121,7 @@ func TestFailClosed(t *testing.T) {
 		"상대 경로+cwd 없음":       {input: []byte(`{"tool_name":"Write","tool_input":{"file_path":"a.md"}}`)},
 		"상대 경로+상대 cwd":       {input: []byte(`{"tool_name":"Write","cwd":"rel","tool_input":{"file_path":"a.md"}}`)},
 		"NotebookEdit 키 다름":  {input: []byte(`{"tool_name":"NotebookEdit","tool_input":{"file_path":"` + jsonEscape(env.stateDir) + `/a.ipynb"}}`)},
-		"모르는 도구":             {input: []byte(`{"tool_name":"KillShell","tool_input":{}}`)},
+		"모르는 도구":             {input: []byte(`{"tool_name":"Monitor","tool_input":{}}`)},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -140,7 +142,9 @@ func TestFailClosed(t *testing.T) {
 
 func TestToolAllowList(t *testing.T) {
 	env := newEnv(t)
-	for _, tool := range []string{"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite", "TodoRead", "Task", "Agent", "AskUserQuestion", "Skill"} {
+	for _, tool := range []string{"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite", "TodoRead", "Task", "Agent", "AskUserQuestion", "Skill",
+		"NotebookRead", "ExitPlanMode", "EnterPlanMode", "BashOutput", "TaskOutput", "KillShell", "KillBash",
+		"ListMcpResourcesTool", "ReadMcpResourceTool"} {
 		in := Input{ToolName: tool, ToolInput: json.RawMessage(`{}`)}
 		if !Evaluate(in, env.cfg) {
 			t.Errorf("%s는 허용이어야 함", tool)
@@ -176,11 +180,18 @@ func TestWritePaths(t *testing.T) {
 		in    Input
 		allow bool
 	}{
-		{"상태 폴더 아래 새 파일", writeInput("Write", "file_path", filepath.Join(env.stateDir, "a", "b.md"), ""), true},
-		{"MultiEdit 상태 폴더", writeInput("MultiEdit", "file_path", filepath.Join(env.stateDir, "x.md"), ""), true},
-		{"NotebookEdit 상태 폴더", writeInput("NotebookEdit", "notebook_path", filepath.Join(env.stateDir, "n.ipynb"), ""), true},
+		{"메모 폴더 아래 새 파일", writeInput("Write", "file_path", filepath.Join(env.notes, "a", "b.md"), ""), true},
+		{"MultiEdit 메모 폴더", writeInput("MultiEdit", "file_path", filepath.Join(env.notes, "x.md"), ""), true},
+		{"NotebookEdit 메모 폴더", writeInput("NotebookEdit", "notebook_path", filepath.Join(env.notes, "n.ipynb"), ""), true},
 		{"설정 추가 경로", writeInput("Edit", "file_path", filepath.Join(extra, "todo.md"), ""), true},
-		{"cwd 기준 상대 경로", writeInput("Write", "file_path", "plan.md", env.stateDir), true},
+		{"cwd 기준 상대 경로", writeInput("Write", "file_path", "plan.md", env.notes), true},
+		{"메모 폴더 자체", writeInput("Write", "file_path", env.notes, ""), false},
+		{"상태 기록 파일", writeInput("Write", "file_path", filepath.Join(env.stateDir, "worktrees.json"), ""), false},
+		{"상태 폴더 아래 메모 밖", writeInput("Write", "file_path", filepath.Join(env.stateDir, "a", "b.md"), ""), false},
+		{"메모 폴더 안 .git/config", writeInput("Write", "file_path", filepath.Join(env.notes, "x", ".git", "config"), ""), false},
+		{"메모 폴더 안 .git 파일", writeInput("Write", "file_path", filepath.Join(env.notes, "x", ".git"), ""), false},
+		{"추가 경로 안 .git", writeInput("Write", "file_path", filepath.Join(extra, ".git", "config"), ""), false},
+		{"허용 루트 안에서 .. 사용", writeInput("Write", "file_path", env.notes+"/a/../b.md", ""), false},
 		{"저장소 파일", writeInput("Edit", "file_path", filepath.Join(env.repo, "main.go"), ""), false},
 		{"상태 폴더 자체", writeInput("Write", "file_path", env.stateDir, ""), false},
 		{"접두사 함정", writeInput("Write", "file_path", env.stateDir+"-evil/x", ""), false},
@@ -201,13 +212,13 @@ func TestWriteSymlinkBypass(t *testing.T) {
 	env := newEnv(t)
 
 	// 상태 폴더 안에 저장소를 가리키는 디렉토리 링크
-	if err := os.Symlink(env.repo, filepath.Join(env.stateDir, "repo-link")); err != nil {
+	if err := os.Symlink(env.repo, filepath.Join(env.notes, "repo-link")); err != nil {
 		t.Fatal(err)
 	}
-	if Evaluate(writeInput("Write", "file_path", filepath.Join(env.stateDir, "repo-link", "main.go"), ""), env.cfg) {
+	if Evaluate(writeInput("Write", "file_path", filepath.Join(env.notes, "repo-link", "main.go"), ""), env.cfg) {
 		t.Error("디렉토리 링크로 저장소 쓰기를 허용하면 안 됨")
 	}
-	if Evaluate(writeInput("Write", "file_path", filepath.Join(env.stateDir, "repo-link", "new", "deep.go"), ""), env.cfg) {
+	if Evaluate(writeInput("Write", "file_path", filepath.Join(env.notes, "repo-link", "new", "deep.go"), ""), env.cfg) {
 		t.Error("링크 아래 없는 경로도 차단해야 함")
 	}
 
@@ -216,18 +227,18 @@ func TestWriteSymlinkBypass(t *testing.T) {
 	if err := os.WriteFile(target, []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(env.stateDir, "main.go")); err != nil {
+	if err := os.Symlink(target, filepath.Join(env.notes, "main.go")); err != nil {
 		t.Fatal(err)
 	}
-	if Evaluate(writeInput("Edit", "file_path", filepath.Join(env.stateDir, "main.go"), ""), env.cfg) {
+	if Evaluate(writeInput("Edit", "file_path", filepath.Join(env.notes, "main.go"), ""), env.cfg) {
 		t.Error("파일 링크로 저장소 쓰기를 허용하면 안 됨")
 	}
 
 	// 대상이 없는 깨진 링크는 판단 불가로 차단
-	if err := os.Symlink(filepath.Join(env.repo, "missing.go"), filepath.Join(env.stateDir, "dangling")); err != nil {
+	if err := os.Symlink(filepath.Join(env.repo, "missing.go"), filepath.Join(env.notes, "dangling")); err != nil {
 		t.Fatal(err)
 	}
-	if Evaluate(writeInput("Write", "file_path", filepath.Join(env.stateDir, "dangling"), ""), env.cfg) {
+	if Evaluate(writeInput("Write", "file_path", filepath.Join(env.notes, "dangling"), ""), env.cfg) {
 		t.Error("깨진 링크는 차단해야 함")
 	}
 
@@ -238,10 +249,10 @@ func TestWriteSymlinkBypass(t *testing.T) {
 	}
 	cfg := env.cfg
 	cfg.StateDir = linkedState
-	if !Evaluate(writeInput("Write", "file_path", filepath.Join(env.stateDir, "ok.md"), ""), cfg) {
+	if !Evaluate(writeInput("Write", "file_path", filepath.Join(env.notes, "ok.md"), ""), cfg) {
 		t.Error("링크된 상태 폴더의 실제 경로 쓰기는 허용해야 함")
 	}
-	if !Evaluate(writeInput("Write", "file_path", filepath.Join(linkedState, "ok.md"), ""), cfg) {
+	if !Evaluate(writeInput("Write", "file_path", filepath.Join(linkedState, config.NotesDirName, "ok.md"), ""), cfg) {
 		t.Error("링크된 상태 폴더 경로로 쓰기도 허용해야 함")
 	}
 }
@@ -250,12 +261,12 @@ func TestBashCommands(t *testing.T) {
 	allow := []string{
 		"ls", "ls -la", "pwd", "cat README.md", "head -n 5 a.txt", "tail -n 20 log.txt", "wc -l *.go",
 		"which go", "echo hello", "printf '%s\\n' x", "grep -rn TODO .", "rg -n 'foo|bar' internal",
-		"fd -e go", "stat go.mod", "file go.mod", "tree -L 2", "env", "date", "date +%Y-%m-%d", "uname -a", "ps aux",
+		"fd -e go", "stat go.mod", "file go.mod", "tree -L 2", "date", "date +%Y-%m-%d", "uname -a", "ps aux",
 		"true", "false",
 		"find . -name '*.go' -type f", `find . \( -name a -o -name b \)`,
 		"git status", "git status --short", "git log --oneline -10", "git diff HEAD~1", "git show HEAD",
 		"git rev-parse --show-toplevel", "git ls-files", "git -C ../other status", "git --no-pager log",
-		"git remote", "git remote -v", "git remote show origin", "git remote get-url origin",
+		"git remote",
 		"git tag", "git tag -l 'v*'", "git tag --list",
 		"git branch", "git branch -a", "git branch -vv", "git branch --show-current",
 		"git branch --merged main", "git branch --list 'steward/*'", "git branch --format='%(refname:short)'",
@@ -270,9 +281,9 @@ func TestBashCommands(t *testing.T) {
 		"ls >&1", "ls >&2", "ls 2> /dev/null", "ls 2>&1 | grep x",
 		"echo 'a && rm x'", `echo "a; rm x"`, "grep 'foo$' a.txt", `echo "price \$5"`, "echo $", "echo a$",
 		"git log --grep 'fix #12'", "echo a#b",
-		"echo '{a,b}'", `echo "{x}"`, "git remote --verbose", "git remote show -n origin",
-		"git remote get-url --push origin", "git diff --no-ext-diff", "git log --no-textconv -p",
+		"echo '{a,b}'", `echo "{x}"`, "git diff --no-ext-diff", "git log --no-textconv -p",
 		"tree -a -L 2", "file -b go.mod", "date -u", "date --utc", "fd --type f", "rg --pcre2 x", "rg -p x",
+		"fd --extension go", "fd --exclude vendor x", "fd --ext go",
 	}
 	deny := []string{
 		"", "   ",
@@ -294,7 +305,10 @@ func TestBashCommands(t *testing.T) {
 		"find . -okdir rm {} ;", "find . -fprint x", "find . -fprint0 x", "find . -fprintf x %p", "find . -fls x",
 		"rg --pre sh x", "rg --pre=./x foo", "fd -x rm", "fd --exec rm", "fd -X rm", "fd -Hx rm", "fd --exec-batch rm",
 		"tree -o out.txt", "file -C -m x", "file --compile", "date -s 2020-01-01", "date --set=x",
-		"env rm -rf x", "env -S 'rm x'", "env FOO=1 ls",
+		"env", "env -0", "env rm -rf x", "env -S 'rm x'", "env FOO=1 ls",
+		// 토큰이 들어 있는 URL 출력
+		"git remote -v", "git remote --verbose", "git remote show origin", "git remote show -n origin",
+		"git remote get-url origin", "git remote get-url --push origin",
 		"git status && rm -rf x", "git status || rm x", "ls; mv a b", "cat x | tee y", "ls | xargs rm",
 		"cat $(echo x)", "cat `echo x`", "diff <(ls) <(ls a)", "ls >(cat)", "echo \"$(rm x)\"",
 		"bash -c 'rm x'", "sh -c ls", "zsh -c ls", "eval ls", "exec ls", "source x.sh", ". x.sh",
@@ -411,8 +425,15 @@ func BenchmarkHookProcess(b *testing.B) {
 		b.Fatalf("빌드 실패: %v\n%s", err, out)
 	}
 	env := newEnv(b)
-	input := []byte(`{"tool_name":"Bash","cwd":"/tmp","tool_input":{"command":"git status --short && git log --oneline -5 2>/dev/null"}}`)
-	environ := append(os.Environ(), "STEWARD_STATE_DIR="+env.stateDir, "STEWARD_CONFIG="+filepath.Join(env.stateDir, "none.json"))
+	input := []byte(`{"tool_name":"Bash","cwd":"` + jsonEscape(env.repo) + `","tool_input":{"command":"git status --short && git -C ../other log --oneline -5 2>/dev/null"}}`)
+	// 실제 운영처럼 설정 파일을 매번 읽고 해석하는 비용까지 잰다.
+	cfgPath := filepath.Join(b.TempDir(), "config.json")
+	cfgBody := `{"maxWorkers":3,"allowedTools":["mcp__notes__search"],"allowedWritePaths":["` +
+		jsonEscape(filepath.Join(filepath.Dir(env.repo), "memo")) + `"],"allowedBashPrefixes":["make test","go test"]}`
+	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	environ := append(os.Environ(), "STEWARD_STATE_DIR="+env.stateDir, "STEWARD_CONFIG="+cfgPath)
 
 	durations := make([]time.Duration, 0, b.N)
 	b.ResetTimer()
@@ -430,4 +451,47 @@ func BenchmarkHookProcess(b *testing.B) {
 	b.StopTimer()
 	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
 	b.ReportMetric(float64(durations[len(durations)/2].Microseconds())/1000, "median-ms")
+}
+
+// TestBashWriteRootLocations는 관리 세션이 쓸 수 있는 폴더에 만든 저장소·설정을
+// git·forge가 읽어 명령을 실행하게 하는 우회(core.fsmonitor 등)를 막는지 본다.
+func TestBashWriteRootLocations(t *testing.T) {
+	env := newEnv(t)
+	evil := filepath.Join(env.notes, "evil")
+	bash := func(cmd, cwd string) Input {
+		ti, _ := json.Marshal(map[string]string{"command": cmd})
+		return Input{ToolName: "Bash", ToolInput: ti, Cwd: cwd}
+	}
+	cases := []struct {
+		name  string
+		in    Input
+		allow bool
+	}{
+		{"저장소 git status", bash("git status", env.repo), true},
+		{"다른 저장소 -C", bash("git -C ../other status", env.repo), true},
+		{"메모 폴더 -C 절대 경로", bash("git -C "+evil+" status", env.repo), false},
+		{"메모 폴더 -C 상대 경로", bash("git -C ../state/steward/notes/evil status", env.repo), false},
+		{"메모 폴더 자체 -C", bash("git -C "+env.notes+" log", env.repo), false},
+		{"-C 연쇄로 메모 폴더", bash("git -C "+env.stateDir+" -C notes/evil status", env.repo), false},
+		{"cwd가 메모 폴더", bash("git status", evil), false},
+		{"cwd가 상대 경로인데 -C 상대", bash("git -C x status", "rel"), false},
+		{"forge 메모 폴더 경로 인자", bash("forge verify --repo "+evil, env.repo), false},
+		{"forge 메모 폴더 = 인자", bash("forge verify --repo="+evil, env.repo), false},
+		{"forge cwd 메모 폴더", bash("forge status", evil), false},
+		{"forge 일반", bash("forge status", env.repo), true},
+		{"파이프 뒤 git -C", bash("ls | git -C "+evil+" status", env.repo), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Evaluate(tc.in, env.cfg); got != tc.allow {
+				t.Fatalf("Evaluate = %v, want %v", got, tc.allow)
+			}
+		})
+	}
+}
+
+func TestDenyReasonSuggestsDelegation(t *testing.T) {
+	if !strings.Contains(DenyOutput, "steward wt create") || !strings.Contains(DenyOutput, "notes/") {
+		t.Fatalf("차단 사유에 위임 방법과 메모 위치가 있어야 함: %s", DenyOutput)
+	}
 }

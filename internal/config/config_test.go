@@ -212,3 +212,99 @@ func TestLoadTrailingJSONTokenError(t *testing.T) {
 		t.Fatal("최상위 JSON 뒤의 여분 토큰(})은 오류여야 함")
 	}
 }
+
+// TestWriteRootsMustNotCoverConfigOrState는 관리 세션이 쓸 수 있는 루트가 설정 폴더나
+// steward 상태 기록을 덮으면 설정 오류(hook은 차단)로 보는지 확인한다.
+func TestWriteRootsMustNotCoverConfigOrState(t *testing.T) {
+	cases := []struct {
+		name    string
+		paths   string
+		cfgPath string // 홈 기준 설정 파일 위치. 비면 .config/steward/config.json
+		ok      bool
+	}{
+		{name: "별도 메모 폴더", paths: `["~/notes"]`, ok: true},
+		{name: "메모 폴더 하위", paths: `["~/.local/state/steward/notes/team"]`, ok: true},
+		{name: "설정 폴더 하위의 별도 폴더", paths: `["~/.config/steward/memo"]`, ok: true},
+		{name: "설정 폴더 자체", paths: `["~/.config/steward"]`},
+		{name: "설정 폴더의 상위", paths: `["~/.config"]`},
+		{name: "상태 폴더 자체", paths: `["~/.local/state/steward"]`},
+		{name: "상태 폴더의 상위", paths: `["~/.local"]`},
+		{name: "상태 폴더 안 메모 밖", paths: `["~/.local/state/steward/other"]`},
+		{name: "설정 파일이 메모 폴더 안", paths: `[]`, cfgPath: ".local/state/steward/notes/config.json"},
+		{name: "설정 파일이 상태 폴더 안(메모 밖)", paths: `[]`, cfgPath: ".local/state/steward/config.json", ok: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			setEnv(t, home)
+			body := `{"allowedWritePaths": ` + tc.paths + `}`
+			if tc.cfgPath == "" {
+				tc.cfgPath = filepath.Join(".config", "steward", "config.json")
+			}
+			p := filepath.Join(home, tc.cfgPath)
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("STEWARD_CONFIG", p)
+			_, err := Load()
+			if tc.ok && err != nil {
+				t.Fatalf("허용해야 함: %v", err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatal("설정 오류여야 함")
+			}
+		})
+	}
+}
+
+func TestNotesDir(t *testing.T) {
+	if got := NotesDir("/s"); got != filepath.Join("/s", "notes") {
+		t.Fatalf("NotesDir = %q", got)
+	}
+	if NotesDir("") != "" {
+		t.Fatal("빈 상태 폴더는 빈 경로")
+	}
+}
+
+// TestNotesSymlinkMustStayInsideState는 상태 폴더의 notes가 심볼릭 링크로 상태 폴더 밖
+// (예: 저장소)이나 상태 폴더 자체를 가리키면 설정 오류로 보는지 확인한다.
+// 그대로 두면 링크 대상 전체가 관리 세션의 쓰기 허용 루트가 된다.
+func TestNotesSymlinkMustStayInsideState(t *testing.T) {
+	cases := []struct {
+		name   string
+		target func(home, state string) string
+		ok     bool
+	}{
+		{name: "상태 폴더 밖(저장소)", target: func(home, _ string) string { return filepath.Join(home, "repo") }},
+		{name: "상태 폴더 자체", target: func(_, state string) string { return state }},
+		{name: "상태 폴더의 상위", target: func(home, _ string) string { return filepath.Join(home, ".local") }},
+		{name: "상태 폴더 안의 다른 폴더", target: func(_, state string) string { return filepath.Join(state, "memo") }, ok: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			setEnv(t, home)
+			state := filepath.Join(home, ".local", "state", "steward")
+			target := tc.target(home, state)
+			for _, d := range []string{state, target} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, filepath.Join(state, NotesDirName)); err != nil {
+				t.Fatal(err)
+			}
+			writeConfig(t, `{}`)
+			_, err := Load()
+			if tc.ok && err != nil {
+				t.Fatalf("허용해야 함: %v", err)
+			}
+			if !tc.ok && err == nil {
+				t.Fatal("설정 오류여야 함")
+			}
+		})
+	}
+}

@@ -453,9 +453,9 @@ func TestCleanApply(t *testing.T) {
 	}
 }
 
-func TestCleanReportsBranchDeleteFailure(t *testing.T) {
-	// origin/main에만 머지되고 로컬 main은 뒤처진 경우: 머지된 것으로 판단하지만
-	// git branch -d가 거부하면 강제로 지우지 않고 실패로 보고한다.
+func TestCleanSkipsWhenOnlyOriginMerged(t *testing.T) {
+	// origin/main에만 머지되고 로컬 main은 뒤처진 경우: git branch -d가 거부하므로
+	// dry-run과 apply 모두 같은 사유로 건너뛰고 아무것도 지우지 않는다.
 	repo := newRepo(t, "main")
 	stateDir := filepath.Join(t.TempDir(), "state")
 	m := newManager(t, repo, stateDir)
@@ -468,18 +468,128 @@ func TestCleanReportsBranchDeleteFailure(t *testing.T) {
 	run(t, repo, "update-ref", "refs/remotes/origin/main", run(t, res.Path, "rev-parse", "HEAD"))
 
 	m = newManager(t, repo, stateDir)
+	var reasons []string
+	for _, apply := range []bool{false, true} {
+		rep, err := m.Clean(ctx, apply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Failed != 0 || len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip || rep.Items[0].Done {
+			t.Fatalf("apply=%v: 건너뛰어야 함: %+v", apply, rep)
+		}
+		reasons = append(reasons, rep.Items[0].Reason)
+	}
+	if reasons[0] != reasons[1] || !strings.Contains(reasons[0], "HEAD") {
+		t.Fatalf("dry-run과 apply의 사유가 같아야 함: %q / %q", reasons[0], reasons[1])
+	}
+	if !strings.Contains(run(t, repo, "branch", "--list"), "steward/remote-only") {
+		t.Fatal("브랜치가 지워짐")
+	}
+	if _, err := os.Stat(res.Path); err != nil {
+		t.Fatal("worktree가 지워짐")
+	}
+}
+
+func TestCleanKeepsForeignOrphan(t *testing.T) {
+	// steward/가 아닌 고아 worktree는 prune하지 않고, git worktree prune이 함께 지우지
+	// 않도록 steward 고아의 prune도 미룬다.
+	repo := newRepo(t, "main")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	m := newManager(t, repo, stateDir)
+	ctx := context.Background()
+	res, err := m.Create(ctx, "gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(filepath.Dir(repo), "usb-wt")
+	run(t, repo, "worktree", "add", "-q", foreign, "-b", "feature/usb")
+	for _, p := range []string{res.Path, foreign} {
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, apply := range []bool{false, true} {
+		rep, err := m.Clean(ctx, apply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range rep.Items {
+			if it.Action != ActionSkip || it.Done {
+				t.Fatalf("apply=%v: 모두 건너뛰어야 함: %+v", apply, it)
+			}
+		}
+	}
+	wt := run(t, repo, "worktree", "list", "--porcelain")
+	if !strings.Contains(wt, "usb-wt") || !strings.Contains(wt, "gone") {
+		t.Fatalf("고아 등록이 prune됨:\n%s", wt)
+	}
+
+	// steward 고아만 남으면 prune한다.
+	run(t, repo, "worktree", "lock", "--reason", "usb", foreign)
 	rep, err := m.Clean(ctx, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Failed != 1 || len(rep.Items) != 1 || rep.Items[0].Error == "" {
-		t.Fatalf("실패가 보고돼야 함: %+v", rep)
+	pruned := false
+	for _, it := range rep.Items {
+		if it.Branch == "steward/gone" && it.Action == ActionPrune && it.Done {
+			pruned = true
+		}
 	}
-	if !strings.Contains(run(t, repo, "branch", "--list"), "steward/remote-only") {
-		t.Fatal("-D로 강제 삭제하면 안 됨")
+	if !pruned || rep.Failed != 0 {
+		t.Fatalf("steward 고아는 prune돼야 함: %+v", rep)
 	}
-	if _, err := os.Stat(res.Path); err != nil {
-		t.Fatal("브랜치를 지울 수 없으면 worktree도 남겨야 함")
+	if wt := run(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(wt, "usb-wt") {
+		t.Fatal("잠긴 다른 고아가 prune됨")
+	}
+}
+
+func TestCleanReportsIgnoredFiles(t *testing.T) {
+	repo := newRepo(t, "main")
+	writeFile(t, filepath.Join(repo, ".gitignore"), "*.local\n")
+	run(t, repo, "add", ".")
+	run(t, repo, "commit", "-q", "-m", "ignore")
+	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	ctx := context.Background()
+	res, err := m.Create(ctx, "with-ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, res.Path, "w.txt", "w\n")
+	writeFile(t, filepath.Join(res.Path, "secret.local"), "x\n")
+	run(t, repo, "merge", "-q", "--no-ff", "-m", "merge", "steward/with-ignored")
+
+	rep, err := m.Clean(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove || !strings.Contains(rep.Items[0].Reason, "ignored 파일 1개") {
+		t.Fatalf("ignored 파일 수가 사유에 있어야 함: %+v", rep.Items)
+	}
+}
+
+func TestCreateWarnsWhenBaseBehindOrigin(t *testing.T) {
+	repo := newRepo(t, "main")
+	old := run(t, repo, "rev-parse", "HEAD")
+	commitIn(t, repo, "new.txt", "n\n")
+	run(t, repo, "update-ref", "refs/remotes/origin/main", run(t, repo, "rev-parse", "HEAD"))
+	run(t, repo, "reset", "-q", "--hard", old)
+
+	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	res, err := m.Create(context.Background(), "stale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.BaseCommit != old || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "1커밋") {
+		t.Fatalf("뒤처진 base 경고가 있어야 함: %+v", res)
+	}
+
+	up := newRepo(t, "main")
+	run(t, up, "update-ref", "refs/remotes/origin/main", run(t, up, "rev-parse", "HEAD"))
+	res, err = newManager(t, up, "").Create(context.Background(), "fresh")
+	if err != nil || len(res.Warnings) != 0 {
+		t.Fatalf("최신 base는 경고 없음: %+v %v", res, err)
 	}
 }
 

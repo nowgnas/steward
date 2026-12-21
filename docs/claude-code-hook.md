@@ -7,9 +7,9 @@
 
 | 입력 | 판정 |
 | --- | --- |
-| `Read`, `Grep`, `Glob`, `LS`, `WebFetch`, `WebSearch`, `TodoWrite`, `TodoRead`, `Task`, `Agent`, `AskUserQuestion`, `Skill` | 허용 |
+| `Read`, `Grep`, `Glob`, `LS`, `NotebookRead`, `WebFetch`, `WebSearch`, `TodoWrite`, `TodoRead`, `Task`, `Agent`, `AskUserQuestion`, `Skill`, `ExitPlanMode`, `EnterPlanMode`, `BashOutput`, `TaskOutput`, `KillShell`, `KillBash`, `ListMcpResourcesTool`, `ReadMcpResourceTool` | 허용 |
 | 설정 `allowedTools`에 있는 도구(`Bash`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`는 넣을 수 없음) | 허용 |
-| `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | 상태 폴더·`allowedWritePaths` **아래**일 때만 허용 |
+| `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | 상태 폴더의 `notes/`·`allowedWritePaths` **아래**일 때만 허용(`.git` 경로·`..` 포함 경로는 차단) |
 | `Bash` | 허용 목록에 있는 읽기·조회 명령만 허용(아래) |
 | 그 밖의 모든 도구(`mcp__...` 포함) | 차단 |
 | JSON 파싱 실패, `tool_name` 누락, 설정 파일 오류, 판단할 수 없는 입력 | 차단(fail-closed) |
@@ -17,11 +17,14 @@
 허용이면 아무것도 출력하지 않고, 차단이면 아래 JSON을 출력합니다. 두 경우 모두 종료 코드는 0입니다.
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 워커에 맡겨 주세요"}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 코드·문서 수정은 steward wt create <slug>로 worktree를 만든 뒤 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다."}}
 ```
 
 ### 쓰기 경로
 
+- 쓸 수 있는 곳은 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`)와 `allowedWritePaths`뿐입니다. `worktrees.json` 같은 상태 기록은 `steward` 명령만 씁니다(관리 세션이 기록을 조작해 정리·게이트 판단을 바꾸지 못하게).
+- 경로에 `.git` 구성 요소가 있으면 차단합니다. 허용 폴더에 가짜 저장소(`.git/config`의 `core.fsmonitor` 등)를 만들어 `git -C`로 명령을 실행시키는 우회를 막기 위해서입니다.
+- 경로에 `..`가 있으면 차단합니다(`링크/..`를 글자로 정리하면 OS 해석과 달라질 수 있음).
 - 상대 경로는 입력의 `cwd` 기준으로 바꿉니다(`cwd`가 없으면 차단).
 - 경로를 정리한 뒤 존재하는 가장 깊은 상위 폴더의 심볼릭 링크를 풀어서 비교합니다. 상태 폴더 안의 링크로 저장소를 가리키는 우회는 막힙니다.
 - 허용 루트와 `filepath.Rel`로 비교하므로 `~/.local/state/steward-evil/` 같은 접두사 함정도 막힙니다.
@@ -30,9 +33,11 @@
 
 명령을 따옴표 밖의 `&&`, `||`, `;`, `|`로 나누고 **모든 조각이 허용 목록을 통과해야** 허용합니다.
 
-- 허용 명령: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `which`, `echo`, `printf`, `grep`, `rg`, `fd`, `stat`, `file`, `tree`, `env`, `date`, `uname`, `ps`, `true`, `false`, `find`(`-delete`·`-exec` 등 제외)
+- 허용 명령: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `which`, `echo`, `printf`, `grep`, `rg`, `fd`, `stat`, `file`, `tree`, `date`, `uname`, `ps`, `true`, `false`, `find`(`-delete`·`-exec` 등 제외)
   - 쓰기·실행 옵션은 차단: `rg --pre`, `fd -x/-X/--exec*`, `tree -o/--output/-R`, `file -C/--compile`, `date -s/--set`. GNU 긴 옵션 약어(`--compi`, `--se` 등)도 접두어로 막습니다.
-- `git`: `status`, `log`, `diff`, `show`, `rev-parse`, `ls-files`(`--output`, `--ext-diff`, `--textconv` 제외), `remote`(인자 없음, `-v` 단독, `show`, `get-url`), `tag`(목록), `branch`(목록), `worktree list`. 전역 옵션은 `-C <dir>`, `--no-pager` 등 읽기용만 허용하고 `-c`는 차단합니다.
+  - `env`는 토큰이 든 환경 변수를 그대로 출력하므로 허용하지 않습니다.
+- `git`: `status`, `log`, `diff`, `show`, `rev-parse`, `ls-files`(`--output`, `--ext-diff`, `--textconv` 제외), `remote`(인자 없이 이름 목록만. `-v`·`show`·`get-url`은 토큰이 든 URL을 출력해 차단), `tag`(목록), `branch`(목록), `worktree list`. 전역 옵션은 `-C <dir>`, `--no-pager` 등 읽기용만 허용하고 `-c`는 차단합니다.
+  - `git`의 `cwd`·`-C` 대상과 `forge`의 경로 인자·`cwd`가 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다.
 - `gh`: `issue view|list`, `pr view|list|diff|checks|status`, `repo view`, `run view|list`
 - `steward`, `herdr`, `forge status|list|card|verify|task|confirm-plan`
 - 리다이렉션은 `>/dev/null`, `1>/dev/null`, `2>/dev/null`, `&>/dev/null`, `2>&1`, `1>&2`, `>&1`, `>&2`만 허용합니다.
@@ -60,7 +65,7 @@ hook을 저장소의 `.claude/settings.json`에 넣지 마세요. worktree는 �
          {
            "matcher": "*",
            "hooks": [
-             { "type": "command", "command": "steward hook pre-tool-use", "timeout": 10 }
+             { "type": "command", "command": "steward hook pre-tool-use || exit 2", "timeout": 10 }
            ]
          }
        ]
@@ -68,7 +73,9 @@ hook을 저장소의 `.claude/settings.json`에 넣지 마세요. worktree는 �
    }
    ```
 
-   `steward`가 PATH에 없다면 `command`에 설치 경로를 적습니다(예: `$HOME/.local/bin/steward hook pre-tool-use`).
+   `steward`가 PATH에 없다면 `command`에 설치 경로를 적습니다(예: `$HOME/.local/bin/steward hook pre-tool-use || exit 2`).
+
+   > **`|| exit 2`를 빼지 마세요.** Claude Code는 hook 종료 코드가 0·2가 아니면(명령을 못 찾음 127, 실행 권한 없음 126 등) 막지 않는 오류로 보고 도구를 **그대로 실행**합니다. `steward`가 PATH에 없거나 실행되지 않을 때도 차단되도록 실패를 종료 코드 2로 바꿉니다. 시간 초과도 같은 이유로 통과되므로 `timeout`을 너무 짧게 두지 마세요.
 
 2. 관리 세션만 이 파일로 시작합니다.
 
@@ -87,10 +94,18 @@ hook을 저장소의 `.claude/settings.json`에 넣지 마세요. worktree는 �
 ### 주의
 
 - 관리 세션 안에서 `Task`/`Agent`로 띄운 서브에이전트는 **같은 세션의 hook을 받습니다**. 코드 수정은 서브에이전트가 아니라 worktree의 별도 워커 세션에 맡겨야 합니다.
+- `allowedWritePaths`나 `STEWARD_CONFIG`가 설정 폴더(`config.json`, `claude-settings.json`)나 상태 폴더의 기록 파일을 덮으면 설정 오류로 보고 모든 도구를 차단합니다. 관리 세션이 허용 목록을 스스로 넓히지 못하게 하기 위해서입니다.
 - 설정 파일(`~/.config/steward/config.json`)이 깨지면 hook은 `Read`까지 포함해 모든 도구를 차단합니다. 관리 세션 밖에서 설정을 고친 뒤 다시 시작하세요.
 - hook은 Claude Code에만 걸립니다. 관리 세션을 다른 CLI로 띄우는 경우는 Phase 1 범위 밖입니다.
 
 ## 동작 확인
+
+hook 연결은 `steward`가 없을 때도 차단되는지까지 확인합니다.
+
+```sh
+echo '{}' | sh -c 'steward-없음 hook pre-tool-use || exit 2'; echo "종료 코드: $?"
+# → 종료 코드: 2 (Claude Code가 차단)
+```
 
 ```sh
 echo '{"tool_name":"Edit","tool_input":{"file_path":"/tmp/x.go"}}' | steward hook pre-tool-use
