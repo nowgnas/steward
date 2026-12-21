@@ -554,14 +554,25 @@ func (a app) runWorker(args []string) int {
 		return a.usage("--dir은 절대 경로여야 합니다: %q", wd)
 	}
 	ctx := context.Background()
-	if _, err := worktree.LookupWorker(ctx, wd, cfg.StateDir); err != nil {
+	rec, err := worktree.LookupWorker(ctx, wd, cfg.StateDir)
+	if err != nil {
 		return a.fail(err)
 	}
+	// 관리 세션(상태 폴더·allowedWritePaths)이나 워커(저장소·worktree)가 쓸 수 있는 곳의 실행 파일은 쓰지 않는다.
+	untrusted := append([]string{cfg.StateDir, rec.RepoRoot, filepath.Dir(rec.Path), cfg.WorktreeDir}, cfg.AllowedWritePaths...)
+	exe, err := worker.ResolveCommand(argv[0], untrusted, nil)
+	if err != nil {
+		if errors.Is(err, worker.ErrCommandNotAllowed) {
+			return a.usage("%v", err)
+		}
+		return a.fail(err)
+	}
+	argv = append([]string{exe}, argv[1:]...)
 
-	interactive := isTerminal(a.stdout)
+	interactive := worker.IsTerminal(a.stdout)
 	res, err := worker.Run(ctx, worker.Options{
 		Argv: argv, Dir: wd, Stdin: a.stdin, Stdout: a.stdout, Stderr: a.stderr,
-		Interactive: interactive, StdinIsTerminal: isTerminal(a.stdin), Patterns: pats,
+		Interactive: interactive, StdinIsTerminal: worker.IsTerminal(a.stdin), Patterns: pats,
 	})
 	if err != nil {
 		return a.fail(err)
@@ -614,14 +625,4 @@ func (a app) recordWorkerResult(cfg config.Config, cli string, res worker.Result
 		}
 		fmt.Fprintf(a.stderr, "steward: %s 실행이 성공해 쿨다운을 풀었습니다\n", cli)
 	}
-}
-
-// isTerminal은 v(stdin·stdout)가 터미널(문자 장치)인지 본다. 대화형 워커는 출력을 가로채지 않는다.
-func isTerminal(v any) bool {
-	f, ok := v.(*os.File)
-	if !ok {
-		return false
-	}
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }

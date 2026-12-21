@@ -107,7 +107,6 @@ func TestCheckCommand(t *testing.T) {
 	aliases := map[string]string{"agy": "agy-run"}
 	ok := [][]string{
 		{"claude", "claude", "-p", "x"},
-		{"claude", "/opt/bin/claude"},
 		{"agy", "agy"},
 		{"agy", "agy-run", "--task"},
 	}
@@ -117,6 +116,8 @@ func TestCheckCommand(t *testing.T) {
 		}
 	}
 	bad := [][]string{
+		{"claude", "/opt/bin/claude"},
+		{"claude", "./claude"},
 		{"claude", "sh", "-c", "claude"},
 		{"claude", "codex"},
 		{"claude", "rm", "-rf", "/"},
@@ -133,6 +134,47 @@ func TestCheckCommand(t *testing.T) {
 	}
 	if err := CheckCommand("gemini", []string{"gemini"}, nil); err == nil {
 		t.Error("모르는 CLI는 거부")
+	}
+}
+
+func TestResolveCommand(t *testing.T) {
+	trusted := t.TempDir()
+	notes := t.TempDir()
+	good := fakeCLI(t, "claude", "exit 0")
+	if err := os.Rename(good, filepath.Join(trusted, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(notes, "claude")
+	if err := os.WriteFile(planted, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 신뢰하는 폴더에 있지만 관리 세션 쓰기 폴더의 파일을 가리키는 링크
+	linkDir := t.TempDir()
+	if err := os.Symlink(planted, filepath.Join(linkDir, "codex")); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", trusted)
+	got, err := ResolveCommand("claude", []string{notes}, nil)
+	if err != nil || got != filepath.Join(trusted, "claude") {
+		t.Fatalf("got %q, %v", got, err)
+	}
+
+	t.Setenv("PATH", notes+string(os.PathListSeparator)+trusted)
+	if _, err := ResolveCommand("claude", []string{notes}, nil); !errors.Is(err, ErrCommandNotAllowed) {
+		t.Fatalf("쓰기 폴더의 실행 파일은 거부: %v", err)
+	}
+	t.Setenv("PATH", linkDir)
+	if _, err := ResolveCommand("codex", []string{notes}, nil); !errors.Is(err, ErrCommandNotAllowed) {
+		t.Fatalf("쓰기 폴더를 가리키는 링크는 거부: %v", err)
+	}
+	t.Setenv("PATH", trusted)
+	if _, err := ResolveCommand("agy", nil, nil); err == nil {
+		t.Fatal("PATH에 없으면 오류")
+	}
+	rel := func(string) (string, error) { return "bin/claude", nil }
+	if _, err := ResolveCommand("claude", nil, rel); !errors.Is(err, ErrCommandNotAllowed) {
+		t.Fatalf("상대 경로는 거부: %v", err)
 	}
 }
 

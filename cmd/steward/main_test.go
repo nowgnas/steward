@@ -257,6 +257,16 @@ func workerEnv(t *testing.T) (wtPath, binDir string) {
 	return res.Path, t.TempDir()
 }
 
+// basePath는 git·sh만 있는 PATH다. 이 PC에 설치된 실제 claude·codex가 테스트에서 실행되지 않게 한다.
+func basePath(t *testing.T) string {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Dir(git) + string(os.PathListSeparator) + "/bin"
+}
+
 func writeScript(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -270,9 +280,10 @@ func writeScript(t *testing.T, dir, name, body string) string {
 // 그 CLI를 건너뛰며, 다음 성공 실행이 쿨다운을 푸는지 확인한다.
 func TestWorkerRunRecordsLimit(t *testing.T) {
 	wt, bin := workerEnv(t)
-	limited := writeScript(t, bin, "claude", `echo "Claude usage limit reached" >&2; exit 1`)
+	writeScript(t, bin, "claude", `echo "Claude usage limit reached" >&2; exit 1`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
 
-	code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", limited, "-p", "x")
+	code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude", "-p", "x")
 	if code != 1 || !strings.Contains(stderr, "2026-12-21 14:30 KST까지 쿨다운") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
@@ -282,8 +293,9 @@ func TestWorkerRunRecordsLimit(t *testing.T) {
 	}
 
 	okDir := t.TempDir()
-	ok := writeScript(t, okDir, "claude", `pwd; exit 0`)
-	code, out, stderr = runAt(fixedNow.Add(time.Minute), "worker", "run", "--cli", "claude", "--dir", wt, "--", ok)
+	writeScript(t, okDir, "claude", `pwd; exit 0`)
+	t.Setenv("PATH", okDir+string(os.PathListSeparator)+basePath(t))
+	code, out, stderr = runAt(fixedNow.Add(time.Minute), "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude")
 	if code != exitOK || !strings.Contains(stderr, "쿨다운을 풀었습니다") {
 		t.Fatalf("성공 실행: code=%d stderr=%q", code, stderr)
 	}
@@ -297,8 +309,9 @@ func TestWorkerRunRecordsLimit(t *testing.T) {
 
 func TestWorkerRunPassesExitCodeWithoutLimit(t *testing.T) {
 	wt, bin := workerEnv(t)
-	failing := writeScript(t, bin, "codex", `echo "tests failed" >&2; exit 7`)
-	code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "codex", "--dir", wt, "--", failing)
+	writeScript(t, bin, "codex", `echo "tests failed" >&2; exit 7`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "codex", "--dir", wt, "--", "codex")
 	if code != 7 || strings.Contains(stderr, "쿨다운") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
@@ -308,30 +321,43 @@ func TestWorkerRunPassesExitCodeWithoutLimit(t *testing.T) {
 	}
 }
 
-// TestWorkerRunRejects는 hook 우회(임의 명령)와 worktree 밖 실행을 막는지 확인한다.
+// TestWorkerRunRejects는 hook 우회(임의 명령, 쓰기 가능한 폴더의 실행 파일)와 worktree 밖 실행을 막는지 확인한다.
 func TestWorkerRunRejects(t *testing.T) {
 	wt, bin := workerEnv(t)
-	sh := writeScript(t, bin, "sh-like", `exit 0`)
 	claude := writeScript(t, bin, "claude", `exit 0`)
+	writeScript(t, bin, "sh-like", `exit 0`)
+	notes := filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "notes")
+	if err := os.MkdirAll(notes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, notes, "codex", `exit 0`)
+	writeScript(t, wt, "agy", `exit 0`)
+	path := basePath(t)
 	repo := filepath.Join(filepath.Dir(filepath.Dir(wt)), "repo")
 	cases := []struct {
 		name string
+		path string
 		args []string
 		want int
 	}{
-		{"하위 명령 없음", []string{"worker"}, exitUsage},
-		{"모르는 하위 명령", []string{"worker", "list"}, exitUsage},
-		{"--cli 없음", []string{"worker", "run", "--", claude}, exitUsage},
-		{"모르는 cli", []string{"worker", "run", "--cli", "gemini", "--", claude}, exitUsage},
-		{"명령 없음", []string{"worker", "run", "--cli", "claude", "--dir", wt}, exitUsage},
-		{"다른 실행 파일", []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", sh}, exitUsage},
-		{"셸로 감싸기", []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", "sh", "-c", claude}, exitUsage},
-		{"상대 --dir", []string{"worker", "run", "--cli", "claude", "--dir", "rel", "--", claude}, exitUsage},
-		{"메인 체크아웃", []string{"worker", "run", "--cli", "claude", "--dir", repo, "--", claude}, exitError},
-		{"git 밖", []string{"worker", "run", "--cli", "claude", "--dir", t.TempDir(), "--", claude}, exitError},
+		{"하위 명령 없음", bin, []string{"worker"}, exitUsage},
+		{"모르는 하위 명령", bin, []string{"worker", "list"}, exitUsage},
+		{"--cli 없음", bin, []string{"worker", "run", "--", "claude"}, exitUsage},
+		{"모르는 cli", bin, []string{"worker", "run", "--cli", "gemini", "--", "claude"}, exitUsage},
+		{"명령 없음", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt}, exitUsage},
+		{"절대 경로 명령", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", claude}, exitUsage},
+		{"다른 실행 파일", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", "sh-like"}, exitUsage},
+		{"셸로 감싸기", bin, []string{"worker", "run", "--cli", "claude", "--dir", wt, "--", "sh", "-c", "claude"}, exitUsage},
+		{"상태 폴더(notes)의 실행 파일", notes, []string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex"}, exitUsage},
+		{"worktree 안의 실행 파일", wt, []string{"worker", "run", "--cli", "agy", "--dir", wt, "--", "agy"}, exitUsage},
+		{"PATH에 없음", bin, []string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex"}, exitError},
+		{"상대 --dir", bin, []string{"worker", "run", "--cli", "claude", "--dir", "rel", "--", "claude"}, exitUsage},
+		{"메인 체크아웃", bin, []string{"worker", "run", "--cli", "claude", "--dir", repo, "--", "claude"}, exitError},
+		{"git 밖", bin, []string{"worker", "run", "--cli", "claude", "--dir", t.TempDir(), "--", "claude"}, exitError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.path+string(os.PathListSeparator)+path)
 			if code, _, stderr := runAt(fixedNow, tc.args...); code != tc.want {
 				t.Fatalf("code=%d, want %d (stderr=%q)", code, tc.want, stderr)
 			}

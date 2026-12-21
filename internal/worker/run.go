@@ -43,8 +43,9 @@ const (
 // ErrCommandNotAllowed는 명령이 --cli로 지정한 CLI의 실행 파일이 아닌 경우다.
 var ErrCommandNotAllowed = errors.New("worker run은 지정한 CLI의 실행 파일만 실행합니다")
 
-// CheckCommand는 argv[0]의 파일 이름이 cli 이름이거나 설정 cliCommands에 등록된 이름인지 본다.
-// steward 명령은 hook이 모두 허용하므로, 이 검사가 없으면 worker run으로 아무 명령이나 실행할 수 있다.
+// CheckCommand는 argv[0]이 경로 없는 실행 파일 이름이고, 그 이름이 cli이거나 설정 cliCommands에
+// 등록된 이름인지 본다. steward 명령은 hook이 모두 허용하므로, 이 검사와 ResolveCommand가 없으면
+// worker run으로 아무 명령이나 실행할 수 있다.
 func CheckCommand(cli string, argv []string, commands map[string]string) error {
 	if !config.IsKnownCLI(cli) {
 		return fmt.Errorf("알 수 없는 CLI: %q (가능한 값: %s)", cli, strings.Join(config.KnownCLIs(), ", "))
@@ -52,17 +53,64 @@ func CheckCommand(cli string, argv []string, commands map[string]string) error {
 	if len(argv) == 0 || argv[0] == "" {
 		return errors.New("실행할 명령이 없습니다(-- 뒤에 워커 CLI 명령을 적으세요)")
 	}
-	base := filepath.Base(argv[0])
+	if strings.ContainsRune(argv[0], '/') {
+		return fmt.Errorf("%w: 경로 없이 실행 파일 이름만 적으세요(PATH에서 찾습니다): %s", ErrCommandNotAllowed, argv[0])
+	}
 	allowed := []string{cli}
 	if alias, ok := commands[cli]; ok {
 		allowed = append(allowed, alias)
 	}
 	for _, a := range allowed {
-		if base == a {
+		if argv[0] == a {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: --cli %s에는 %s만 쓸 수 있습니다(받은 명령: %s)", ErrCommandNotAllowed, cli, strings.Join(allowed, ", "), base)
+	return fmt.Errorf("%w: --cli %s에는 %s만 쓸 수 있습니다(받은 명령: %s)", ErrCommandNotAllowed, cli, strings.Join(allowed, ", "), argv[0])
+}
+
+// ResolveCommand는 실행 파일 이름을 PATH에서 찾아 절대 경로를 돌려준다. 찾은 파일이나 그
+// 심볼릭 링크 대상이 untrusted(관리 세션·워커가 쓸 수 있는 폴더) 아래면 거부한다. 그곳에 같은
+// 이름의 스크립트를 두고 PATH를 바꿔 다른 프로그램을 실행하는 우회를 막는다.
+func ResolveCommand(name string, untrusted []string, lookPath func(string) (string, error)) (string, error) {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	found, err := lookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("PATH에서 %s를 찾을 수 없습니다: %w", name, err)
+	}
+	if !filepath.IsAbs(found) {
+		return "", fmt.Errorf("%w: PATH의 상대 경로에서 찾은 실행 파일은 쓰지 않습니다: %s", ErrCommandNotAllowed, found)
+	}
+	candidates := []string{realOr(filepath.Dir(found))}
+	if real, err := filepath.EvalSymlinks(found); err == nil {
+		candidates = append(candidates, real)
+	}
+	for _, root := range untrusted {
+		if root == "" {
+			continue
+		}
+		r := realOr(root)
+		for _, c := range candidates {
+			if under(r, c) {
+				return "", fmt.Errorf("%w: %s(%s)가 관리 세션이나 워커가 쓸 수 있는 폴더(%s) 안에 있습니다", ErrCommandNotAllowed, name, c, root)
+			}
+		}
+	}
+	return found, nil
+}
+
+func realOr(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	return filepath.Clean(p)
+}
+
+// under는 p가 root와 같거나 그 아래인지 경로 단위로 본다.
+func under(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // Patterns는 CLI의 한도 정규식이다. 설정에 있으면 그것을, 없으면 기본값을 쓴다.

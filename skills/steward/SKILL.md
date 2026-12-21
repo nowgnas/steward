@@ -11,7 +11,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 ## 할 수 있는 것
 
 - 읽기·조회: `Read`, `Grep`, `Glob`, `git status|log|diff|show`, `gh issue|pr view|list` 등
-- 관리 명령: `steward route`, `steward route report`, `steward worker run`, `steward wt create|list|clean`, `herdr`, `forge status|list|card|verify|task|confirm-plan`
+- 관리 명령: `steward route`, `steward route report`, `steward worker run`(경로 없이 CLI 이름만), `steward wt create|list|clean`, `herdr`, `forge status|list|card|verify|task|confirm-plan`
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 
 ## 흐름
