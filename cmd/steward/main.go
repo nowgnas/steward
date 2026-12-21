@@ -10,10 +10,12 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/hook"
 	"github.com/nowgnas/steward/internal/route"
+	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
@@ -23,27 +25,39 @@ const (
 	exitOK    = 0
 	exitError = 1
 	exitUsage = 2
+	exitNoCLI = 3 // route --live: 후보 CLI가 모두 쿨다운
 )
 
 const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
 
 사용법:
   steward hook pre-tool-use                 Claude Code PreToolUse 판정(stdin JSON)
-  steward route --task <fix|impl|review|read> [--impl <cli>] [--json]   (--impl은 review 전용)
+  steward route --task <fix|impl|review|read> [--impl <cli>] [--live] [--json]   (--impl은 review 전용)
+                                            --live: 쿨다운 중인 CLI를 건너뛰고 고름
   steward route --table [--markdown]        작업 유형 × CLI 배정표
+  steward route report --cli <claude|codex|agy> --status <ok|limited> [--reset <RFC3339>] [--json]
+                                            실행 결과(한도·리셋 시각)를 쿨다운 기록에 반영
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--repo <경로>] [--base <브랜치>] [--json]
   steward version
   steward help
 
-종료 코드: 0 성공, 1 실행 오류, 2 사용법 오류
+종료 코드: 0 성공, 1 실행 오류, 2 사용법 오류, 3 사용 가능한 CLI 없음(route --live)
 `
 
 type app struct {
 	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
+	now    func() time.Time // 테스트에서 시계를 고정한다. nil이면 time.Now
+}
+
+func (a app) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
 }
 
 func main() {
@@ -140,12 +154,20 @@ func (a app) writeJSON(v any) int {
 }
 
 func (a app) runRoute(args []string) int {
+	// 첫 인자가 -로 시작하지 않으면 하위 명령이다(#1 CLI 확장 규칙).
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		if args[0] == "report" {
+			return a.runRouteReport(args[1:])
+		}
+		return a.usage("알 수 없는 route 하위 명령입니다: %s", args[0])
+	}
 	fs := newFlagSet("route")
 	task := fs.String("task", "", "")
 	impl := fs.String("impl", "", "")
 	table := fs.Bool("table", false, "")
 	markdown := fs.Bool("markdown", false, "")
 	asJSON := fs.Bool("json", false, "")
+	live := fs.Bool("live", false, "")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
 		return a.usage("%s", flagError(err))
@@ -155,8 +177,8 @@ func (a app) runRoute(args []string) int {
 	}
 
 	if *table {
-		if *task != "" || *impl != "" || *asJSON {
-			return a.usage("--table은 --task, --impl, --json과 함께 쓸 수 없습니다")
+		if *task != "" || *impl != "" || *asJSON || *live {
+			return a.usage("--table은 --task, --impl, --json, --live와 함께 쓸 수 없습니다")
 		}
 		if *markdown {
 			fmt.Fprint(a.stdout, route.MarkdownTable())
@@ -175,10 +197,122 @@ func (a app) runRoute(args []string) int {
 	if err != nil {
 		return a.usage("%v", err)
 	}
+	if *live {
+		return a.routeLive(*task, *impl, *asJSON)
+	}
 	if *asJSON {
 		return a.writeJSON(rec)
 	}
 	fmt.Fprint(a.stdout, route.FormatText(rec))
+	return exitOK
+}
+
+// routeLive는 쿨다운 기록을 읽어 쿨다운 중인 CLI를 건너뛴 추천을 출력한다.
+// 모든 후보가 쿨다운이면 결과를 출력하고 종료 코드 3을 돌려준다.
+func (a app) routeLive(task, impl string, asJSON bool) int {
+	cfg, err := config.Load()
+	if err != nil {
+		return a.fail(err)
+	}
+	limits, err := state.Open(cfg.StateDir).ListLimits()
+	if err != nil {
+		return a.fail(err)
+	}
+	rec, err := route.Live(task, impl, limits, cfg.Models, a.clock())
+	code := exitOK
+	switch {
+	case errors.Is(err, route.ErrAllCooldown):
+		code = exitNoCLI
+	case err != nil:
+		return a.fail(err)
+	}
+	if asJSON {
+		if c := a.writeJSON(rec); c != exitOK {
+			return c
+		}
+	} else {
+		fmt.Fprint(a.stdout, route.FormatLiveText(rec))
+	}
+	if code == exitNoCLI {
+		fmt.Fprintf(a.stderr, "steward: %v\n", err)
+	}
+	return code
+}
+
+// reportOutput은 `steward route report --json` 출력 형식이다.
+type reportOutput struct {
+	Version int        `json:"version"`
+	CLI     string     `json:"cli"`
+	Status  string     `json:"status"`
+	Until   *time.Time `json:"until,omitempty"`
+}
+
+func (a app) runRouteReport(args []string) int {
+	fs := newFlagSet("route report")
+	cli := fs.String("cli", "", "")
+	status := fs.String("status", "", "")
+	resetArg := fs.String("reset", "", "")
+	asJSON := fs.Bool("json", false, "")
+	rest, err := parseInterspersed(fs, args)
+	if err != nil {
+		return a.usage("%s", flagError(err))
+	}
+	if len(rest) > 0 {
+		return a.usage("route report는 위치 인자를 받지 않습니다: %s", strings.Join(rest, " "))
+	}
+	if *cli == "" || *status == "" {
+		return a.usage("사용법: steward route report --cli <%s> --status <%s|%s> [--reset <RFC3339>]",
+			strings.Join(route.KnownCLIs(), "|"), route.StatusOK, route.StatusLimited)
+	}
+	if *resetArg != "" && *status != route.StatusLimited {
+		return a.usage("--reset은 --status %s와 함께 씁니다", route.StatusLimited)
+	}
+	// CLI·상태 값은 설정을 읽기 전에 확인해 사용법 오류(2)로 돌려준다.
+	if _, _, err := route.ApplyReport(nil, *cli, *status, time.Time{}, a.clock(), 0); err != nil {
+		return a.usage("%v", err)
+	}
+
+	now := a.clock()
+	var reset time.Time
+	if *resetArg != "" {
+		t, err := time.Parse(time.RFC3339, *resetArg)
+		switch {
+		case err != nil:
+			fmt.Fprintf(a.stderr, "steward: 경고: 리셋 시각을 해석할 수 없어 기본 쿨다운을 적용합니다: %q\n", *resetArg)
+		case !t.After(now):
+			fmt.Fprintf(a.stderr, "steward: 경고: 리셋 시각이 이미 지나 기본 쿨다운을 적용합니다: %s\n", route.FormatKST(t))
+		default:
+			reset = t
+		}
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return a.fail(err)
+	}
+	def := time.Duration(cfg.CooldownMinutes) * time.Minute
+	var until time.Time
+	err = state.Open(cfg.StateDir).UpdateLimits(func(cur []state.Limit) ([]state.Limit, error) {
+		next, u, err := route.ApplyReport(cur, *cli, *status, reset, now, def)
+		until = u
+		return next, err
+	})
+	if err != nil {
+		return a.fail(err)
+	}
+
+	if *asJSON {
+		out := reportOutput{Version: route.OutputVersion, CLI: *cli, Status: *status}
+		if !until.IsZero() {
+			out.Until = &until
+		}
+		return a.writeJSON(out)
+	}
+	if until.IsZero() {
+		fmt.Fprintf(a.stdout, "%s 쿨다운 해제\n", *cli)
+	} else {
+		fmt.Fprintf(a.stdout, "%s 쿨다운 기록: %s까지\n", *cli, route.FormatKST(until))
+	}
 	return exitOK
 }
 

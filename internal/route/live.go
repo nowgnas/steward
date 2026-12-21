@@ -9,6 +9,9 @@ import (
 	"github.com/nowgnas/steward/internal/state"
 )
 
+// OutputVersion은 --live·route report의 --json 출력 스키마 버전이다.
+const OutputVersion = 1
+
 // DefaultCooldown은 리셋 시각을 모르는 한도 기록에 적용하는 기본 쿨다운이다.
 const DefaultCooldown = 30 * time.Minute
 
@@ -59,6 +62,7 @@ type Skipped struct {
 // LiveRecommendation은 `steward route --live --json` 출력 형식이다.
 // task·cli·model·fallback은 정적 추천(Recommendation)과 같은 뜻이다.
 type LiveRecommendation struct {
+	Version     int          `json:"version"`
 	Task        string       `json:"task"`
 	CLI         string       `json:"cli"`
 	Model       string       `json:"model"`
@@ -159,7 +163,7 @@ func Live(task, impl string, limits []state.Limit, models map[string]string, now
 	active := Active(limits, now)
 	candidates := append([]Choice{{rec.CLI, rec.Model}}, rec.Fallback...)
 
-	out := LiveRecommendation{Task: rec.Task, Fallback: []LiveChoice{}, Skipped: []Skipped{}}
+	out := LiveRecommendation{Version: OutputVersion, Task: rec.Task, Fallback: []LiveChoice{}, Skipped: []Skipped{}}
 	var picked *LiveChoice
 	for _, c := range candidates {
 		if until, ok := active[c.CLI]; ok {
@@ -182,9 +186,9 @@ func Live(task, impl string, limits []state.Limit, models map[string]string, now
 			}
 		}
 		out.ReasonCode = ReasonAllCooldown
-		out.Reason = fmt.Sprintf("모든 후보 쿨다운(%s), 가장 빠른 해제 %s", skippedText(out.Skipped), FormatKST(earliest))
+		out.Reason = fmt.Sprintf("모든 후보 쿨다운: %s. 가장 빠른 해제 %s", skippedText(out.Skipped), FormatKST(earliest))
 		out.AvailableAt = &earliest
-		return out, fmt.Errorf("%w: %s", ErrAllCooldown, out.Reason)
+		return out, fmt.Errorf("%w(가장 빠른 해제 %s)", ErrAllCooldown, FormatKST(earliest))
 	}
 
 	out.CLI, out.Model, out.ModelSource = picked.CLI, picked.Model, picked.ModelSource

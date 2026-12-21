@@ -273,7 +273,7 @@ func TestBashCommands(t *testing.T) {
 		"git worktree list", "git worktree list --porcelain",
 		"gh issue view 2", "gh issue list --state open", "gh pr view 3 --comments", "gh pr list",
 		"gh pr diff 3", "gh pr checks 3", "gh pr status", "gh repo view", "gh run view 1", "gh run list",
-		"steward route --task impl", "steward wt list --json", "steward wt clean --apply", "steward version",
+		"steward route --task impl", "steward route --task impl --live --json", "steward route report --cli claude --status limited", "steward wt list --json", "steward wt clean --apply", "steward version",
 		"herdr", "herdr status",
 		"forge status", "forge list", "forge card x", "forge verify", "forge task add x", "forge confirm-plan",
 		"git log --oneline | head -5", "git status && git diff", "ls || pwd", "ls; pwd",
