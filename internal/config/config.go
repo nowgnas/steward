@@ -204,6 +204,9 @@ type Config struct {
 	// WorkerWritableDirs는 `worker start`가 codex·claude 워커에 `--add-dir`로 덧붙일 쓰기 허용 폴더다.
 	// 고정 경로(path)나, worktree에서 실행해 stdout 마지막 줄로 경로를 돌려받는 명령(command)을 받는다.
 	WorkerWritableDirs []WorkerWritableDir `json:"workerWritableDirs,omitempty"`
+	// Terminal은 worker start --mode terminal과 steward-open이 새 탭을 여는 방법이다(프리셋 이름이나 명령 템플릿).
+	// 비우면 macOS Terminal.app(DefaultTerminalPreset)이다. 환경 변수 STEWARD_TERMINAL(프리셋 이름)이 이 값보다 우선한다.
+	Terminal Terminal `json:"terminal,omitempty"`
 
 	// configPath는 이 설정을 읽은 파일 경로다(LoadFile이 채움). 실행 중에 찾은 쓰기 허용 폴더가
 	// 설정 폴더와 겹치는지 볼 때 쓴다.
@@ -577,6 +580,10 @@ func (c *Config) normalize(configPath string) error {
 	}
 
 	if err := c.validateContext(); err != nil {
+		return err
+	}
+
+	if err := c.Terminal.validate(); err != nil {
 		return err
 	}
 

@@ -176,7 +176,7 @@ func TestTabCommand(t *testing.T) {
 
 func TestTerminalLauncher(t *testing.T) {
 	cmd := `/s worker run --cli codex --dir /wt -- codex -m m "$(cat '/p/a\b.md')"`
-	rex := TerminalLauncher(TerminalRex, "worker:job", "/wt", cmd)
+	rex := TerminalLauncher(TerminalChoice{Name: "rex", Preset: config.TerminalPresetRex}, "worker:job", "/wt", cmd)
 	if rex[0] != "osascript" || rex[1] != "-e" {
 		t.Fatalf("rex: %q", rex)
 	}
@@ -184,10 +184,34 @@ func TestTerminalLauncher(t *testing.T) {
 	if !strings.Contains(rex[2], wantLine) || !strings.HasPrefix(rex[2], `tell application "Rex Beta"`) {
 		t.Fatalf("AppleScript:\n%s", rex[2])
 	}
-	gh := TerminalLauncher(TerminalGhostty, "worker:job", "/wt", cmd)
+	gh := TerminalLauncher(TerminalChoice{Name: "ghostty", Preset: config.TerminalPresetGhostty}, "worker:job", "/wt", cmd)
 	want := []string{"open", "-na", GhosttyApp, "--args", "--title=worker:job", "--working-directory=/wt", "-e", "/bin/zsh", "-lic", cmd}
 	if !reflect.DeepEqual(gh, want) {
 		t.Fatalf("ghostty: %q", gh)
+	}
+
+	// 기본 프리셋 Terminal.app: 셸 인용(cd·zsh -lic) 뒤에 AppleScript 인용을 한 번 더 한다.
+	app := TerminalLauncher(TerminalChoice{Name: "terminal", Preset: config.TerminalPresetApp}, `worker:"j"`, "/w t", cmd)
+	if app[0] != "osascript" || app[1] != "-e" || !strings.HasPrefix(app[2], `tell application "Terminal"`) {
+		t.Fatalf("terminal: %q", app)
+	}
+	shell := "cd '/w t' && /bin/zsh -lic " + ShellQuote(cmd)
+	if !strings.Contains(app[2], "set t to do script "+appleQuote(shell)+"\n") ||
+		!strings.Contains(app[2], `set custom title of t to "worker:\"j\""`) {
+		t.Fatalf("Terminal.app AppleScript:\n%s", app[2])
+	}
+
+	// 사용자 템플릿: 인자 안의 자리표시자만 바꾸고, 값 안의 자리표시자는 다시 바꾸지 않는다.
+	custom := TerminalChoice{Name: TerminalCustomName, Command: []string{
+		"wezterm", "start", "--cwd", "{dir}", "--class={title}", "--", "/bin/zsh", "-lic", "{command}",
+	}}
+	got := TerminalLauncher(custom, "worker:{dir}", "/wt/{command}", "echo {title}")
+	want = []string{"wezterm", "start", "--cwd", "/wt/{command}", "--class=worker:{dir}", "--", "/bin/zsh", "-lic", "echo {title}"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("custom:\ngot  %q\nwant %q", got, want)
+	}
+	if custom.Command[3] != "{dir}" {
+		t.Fatal("템플릿 원본이 바뀌었습니다")
 	}
 }
 
@@ -195,24 +219,70 @@ func TestChooseTerminal(t *testing.T) {
 	both := func(string) bool { return true }
 	onlyGhostty := func(p string) bool { return p == GhosttyApp }
 	none := func(string) bool { return false }
+	tmpl := config.Terminal{Command: []string{"kitty", "-d", "{dir}", "/bin/zsh", "-lic", "{command}"}}
 	for _, tc := range []struct {
+		name   string
 		env    string
+		cfg    config.Terminal
 		exists func(string) bool
 		want   string
 	}{
-		{"", both, TerminalRex},
-		{"rex", onlyGhostty, TerminalGhostty},
-		{"ghostty", both, TerminalGhostty},
+		{"기본값은 Terminal.app(앱 확인 없음)", "", config.Terminal{}, none, config.TerminalPresetApp},
+		{"설정 프리셋", "", config.Terminal{Preset: "ghostty"}, onlyGhostty, config.TerminalPresetGhostty},
+		{"설정 rex", "", config.Terminal{Preset: "rex"}, both, config.TerminalPresetRex},
+		{"env가 설정보다 우선", "terminal", config.Terminal{Preset: "rex"}, none, config.TerminalPresetApp},
+		{"env가 템플릿보다 우선", "ghostty", tmpl, both, config.TerminalPresetGhostty},
+		{"템플릿", "", tmpl, none, TerminalCustomName},
 	} {
-		if got, err := ChooseTerminal(tc.env, tc.exists); err != nil || got != tc.want {
-			t.Errorf("env=%q: got %q err %v", tc.env, got, err)
+		got, err := ChooseTerminal(tc.env, tc.cfg, tc.exists)
+		if err != nil || got.Name != tc.want {
+			t.Errorf("%s: got %+v err %v", tc.name, got, err)
 		}
 	}
-	if _, err := ChooseTerminal("", none); err == nil {
-		t.Error("앱이 없으면 오류여야 함")
+	got, _ := ChooseTerminal("", tmpl, none)
+	if !reflect.DeepEqual(got.Command, tmpl.Command) || got.MacOnly() {
+		t.Errorf("템플릿 선택: %+v", got)
 	}
-	if _, err := ChooseTerminal("iterm", both); !errors.Is(err, ErrStartUnsupported) {
+	if got, _ := ChooseTerminal("", config.Terminal{}, none); !got.MacOnly() {
+		t.Error("프리셋은 macOS 전용이어야 함")
+	}
+	// 고른 앱이 없으면 다른 앱으로 몰래 바꾸지 않고 오류다(예전 rex → ghostty 자동 폴백은 없음).
+	if _, err := ChooseTerminal("", config.Terminal{Preset: "rex"}, onlyGhostty); err == nil || !strings.Contains(err.Error(), RexApp) {
+		t.Errorf("rex 앱이 없으면 오류여야 함: %v", err)
+	}
+	if _, err := ChooseTerminal("ghostty", config.Terminal{}, none); err == nil {
+		t.Error("ghostty 앱이 없으면 오류여야 함")
+	}
+	if _, err := ChooseTerminal("iterm", config.Terminal{}, both); !errors.Is(err, ErrStartUnsupported) {
 		t.Errorf("모르는 터미널: %v", err)
+	}
+}
+
+func TestResolveLauncher(t *testing.T) {
+	trusted := t.TempDir()
+	untrusted := t.TempDir()
+	look := func(dir string) func(string) (string, error) {
+		return func(name string) (string, error) { return filepath.Join(dir, name), nil }
+	}
+	got, err := ResolveLauncher([]string{"osascript", "-e", "x"}, []string{untrusted}, look(trusted))
+	if err != nil || got[0] != filepath.Join(trusted, "osascript") || got[2] != "x" {
+		t.Fatalf("PATH에서 찾기: %q %v", got, err)
+	}
+	if _, err := ResolveLauncher([]string{"osascript"}, []string{untrusted}, look(untrusted)); !errors.Is(err, ErrCommandNotAllowed) {
+		t.Errorf("쓸 수 있는 폴더의 실행 파일은 거부해야 함: %v", err)
+	}
+	abs := filepath.Join(untrusted, "term")
+	if _, err := ResolveLauncher([]string{abs}, []string{untrusted}, look(trusted)); !errors.Is(err, ErrCommandNotAllowed) {
+		t.Errorf("쓸 수 있는 폴더의 절대 경로는 거부해야 함: %v", err)
+	}
+	abs = filepath.Join(trusted, "term")
+	if got, err := ResolveLauncher([]string{abs, "{x}"}, []string{untrusted}, nil); err != nil || got[0] != abs {
+		t.Errorf("절대 경로는 그대로: %q %v", got, err)
+	}
+	for _, bad := range [][]string{nil, {""}, {"bin/term"}} {
+		if _, err := ResolveLauncher(bad, nil, look(trusted)); err == nil {
+			t.Errorf("%q: 거부해야 함", bad)
+		}
 	}
 }
 

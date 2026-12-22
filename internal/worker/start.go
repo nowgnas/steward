@@ -23,15 +23,6 @@ const (
 	ModeTerminal = "terminal" // 터미널 앱 새 탭에서 대화형으로 띄움
 )
 
-// 터미널 앱.
-const (
-	TerminalRex     = "rex"
-	TerminalGhostty = "ghostty"
-
-	RexApp     = "/Applications/Rex Beta.app"
-	GhosttyApp = "/Applications/Ghostty.app"
-)
-
 // MaxPromptBytes는 지시문 파일 크기 상한이다. 지시문은 명령 인자 하나로 넘기므로
 // 인자 하나의 길이 제한(Linux 128KiB)보다 작게 둔다.
 const MaxPromptBytes = 100 << 10
@@ -450,36 +441,6 @@ func TabCommand(stewardExe, cli, dir string, argv []string, promptIdx int, promp
 		parts = append(parts, ShellQuote(a))
 	}
 	return strings.Join(parts, " "), nil
-}
-
-// ChooseTerminal은 env(STEWARD_TERMINAL) 값과 앱 설치 여부로 터미널 앱을 고른다.
-// 기본은 Rex Beta이고, 없으면 Ghostty를 쓴다.
-func ChooseTerminal(env string, exists func(string) bool) (string, error) {
-	switch env {
-	case "", TerminalRex:
-		if exists(RexApp) {
-			return TerminalRex, nil
-		}
-	case TerminalGhostty:
-	default:
-		return "", fmt.Errorf("%w: STEWARD_TERMINAL=%q (가능한 값: %s, %s)", ErrStartUnsupported, env, TerminalRex, TerminalGhostty)
-	}
-	if exists(GhosttyApp) {
-		return TerminalGhostty, nil
-	}
-	return "", fmt.Errorf("터미널 앱이 없습니다: %s 또는 %s", RexApp, GhosttyApp)
-}
-
-// TerminalLauncher는 터미널 앱 새 탭(세션)에서 dir을 작업 폴더로 cmd를 실행하는 명령이다.
-func TerminalLauncher(term, name, dir, cmd string) []string {
-	if term == TerminalRex {
-		script := "tell application \"Rex Beta\"\n" +
-			"  activate\n" +
-			"  set s to new session named " + appleQuote(name) + " at " + appleQuote(dir) + " running " + appleQuote(cmd) + "\n" +
-			"end tell"
-		return []string{"osascript", "-e", script}
-	}
-	return []string{"open", "-na", GhosttyApp, "--args", "--title=" + name, "--working-directory=" + dir, "-e", "/bin/zsh", "-lic", cmd}
 }
 
 // appleQuote는 AppleScript 문자열 리터럴이다(역슬래시·큰따옴표 이스케이프).

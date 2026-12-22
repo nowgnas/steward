@@ -48,7 +48,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--dry-run]
                                             워커 기록의 CLI·모델·worktree로 지시문 파일을 넘겨 워커를 띄움
                                             (모델이 비면 route 추천 모델. headless: worker run 경로로 실행, 출력은
-                                            상태 폴더 logs/<slug>.log. terminal: Rex Beta(없으면 Ghostty) 새 탭)
+                                            상태 폴더 logs/<slug>.log. terminal: 설정 terminal의 새 탭, 기본 macOS Terminal.app)
   steward worker add <slug> --cli <cli> [--model <모델>] [--worktree <경로>] [--session <id>] [--json]
                                             워커 기록 추가(상한 안이면 running, 넘으면 waiting)
   steward worker update <slug> [--status <waiting|running|reviewing|review|blocked|done>] [--model <모델>] [--session <id>] [--force] [--json]
@@ -80,6 +80,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·
                                             gpg.program·pager·훅·원격 helper)을 끈 채로 git 조회를 실행
                                             (종료 코드는 git의 값. 되돌리는 옵션·--output·status -v는 사용법 오류)
+  steward terminal launcher [--title <제목>] --dir <절대 경로> -- <셸 명령>
+                                            설정 terminal로 새 탭을 열 명령을 인자마다 NUL로 끝내 출력(실행하지 않음.
+                                            steward-open이 씀)
   steward version
   steward help
 
@@ -104,8 +107,12 @@ type app struct {
 	gitDirs worker.GitDirsFunc
 	// newSessionID는 claude 워커의 세션 id를 만든다(nil이면 worker.NewSessionID).
 	newSessionID func() (string, error)
-	// launch는 터미널 탭을 여는 명령을 실행한다(nil이면 macOS에서만 실제 명령 실행).
+	// launch는 터미널 탭을 여는 명령을 실행한다(nil이면 실행 파일을 확인한 뒤 실제 명령 실행. 프리셋은 macOS에서만).
 	launch func(argv []string) ([]byte, error)
+	// lookPath는 terminal launcher가 터미널 실행 파일을 PATH에서 찾는다(nil이면 exec.LookPath).
+	lookPath func(string) (string, error)
+	// goos는 terminal launcher가 보는 OS다(빈 값이면 runtime.GOOS).
+	goos string
 	// sessionPoll·sessionWait은 codex 세션 id를 찾는 간격과 terminal 탭을 연 뒤 기다리는 최대 시간이다(0이면 기본값).
 	sessionPoll, sessionWait time.Duration
 }
@@ -146,6 +153,8 @@ func (a app) run(args []string) int {
 		return a.runRepos(args[1:])
 	case "git":
 		return a.runGit(args[1:])
+	case "terminal":
+		return a.runTerminal(args[1:])
 	case "version", "--version":
 		fmt.Fprintf(a.stdout, "steward %s\n", version)
 		return exitOK
