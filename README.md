@@ -1,7 +1,7 @@
 # steward
 
 에이전트 작업을 **관리만 하는 비서(Chief of Staff) 세션** 하나로 모아, 요청 접수·스펙 정리·모델 배정·워커 관리·보고 취합을 맡기는 개인용 도구입니다.
-Go 표준 라이브러리만 쓰는 단일 바이너리 `steward`와 Claude Code 스킬(`skills/steward/SKILL.md`)로 구성됩니다.
+Go 표준 라이브러리만 쓰는 단일 바이너리 `steward`와 Claude Code 스킬(`skills/cos/SKILL.md`, 설치 이름 `cos`)로 구성됩니다.
 
 ## 구조
 
@@ -51,6 +51,9 @@ cd steward
 ```
 
 - 기본 설치 위치는 `~/.local/bin/steward`(와 `~/.local/bin/steward-open`)입니다. `STEWARD_INSTALL_DIR`로 바꿀 수 있습니다. 같은 이름의 파일이 있으면 덮어씁니다.
+- 스킬 `skills/cos/`는 `~/.claude/skills/cos/`에 설치합니다(`STEWARD_SKILL_DIR`로 변경). 내용이 다른 기존 파일은 같은 폴더에 `<파일>.bak.<시각>`으로 백업한 뒤 덮어씁니다.
+- `./scripts/install.sh --dry-run`은 빌드도 쓰기도 하지 않고 설치 대상 경로만 출력합니다.
+- 스킬과 `steward-open`의 원본은 이 저장소입니다. 설치된 사본을 고치지 말고 저장소를 고쳐 다시 설치합니다.
 - 설치 위치가 PATH에 없으면 스크립트가 추가할 줄을 안내합니다.
 - macOS에 Go가 없다면 `brew install go`로 설치합니다.
 
@@ -384,7 +387,7 @@ claude --settings ~/.config/steward/claude-settings.json
 
 > **`|| exit 2`를 빼지 마세요.** Claude Code는 hook 종료 코드가 0·2가 아니면(명령을 못 찾음 127, 실행 권한 없음 126 등) 막지 않는 오류로 보고 도구를 **그대로 실행**합니다. `steward`가 PATH에 없거나 실행되지 않을 때도 차단되도록 실패를 종료 코드 2로 바꿉니다. 시간 초과도 같은 이유로 통과되므로 `timeout`을 너무 짧게 두지 마세요.
 
-스킬은 `skills/steward/SKILL.md`를 Claude Code 스킬 폴더(예: `~/.claude/skills/steward/`)에 두어 사용합니다.
+스킬은 `scripts/install.sh`가 `skills/cos/SKILL.md`를 Claude Code 스킬 폴더 `~/.claude/skills/cos/`에 설치합니다(스킬 이름 `cos`).
 
 ## 개발
 
@@ -421,9 +424,9 @@ internal/route/     작업 유형별 CLI·모델 배정표
 internal/status/    단일 터미널 상태 뷰(수집·렌더링·watch)
 internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)
 internal/worktree/  worktree 생성·목록·정리
-skills/steward/     Chief of Staff 스킬
+skills/cos/         Chief of Staff 스킬(설치 이름 cos)
 routing.md          배정표(사람이 읽는 기준)
-scripts/install.sh  macOS·Linux 설치(steward + steward-open)
+scripts/install.sh  macOS·Linux 설치(steward + steward-open + cos 스킬, --dry-run 지원)
 scripts/steward-open  관리 세션·대시보드·워커를 Rex Beta/Ghostty 탭으로 여는 zsh 도우미
 docs/               설정 문서
 ```
