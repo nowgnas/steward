@@ -465,7 +465,8 @@ func forgeGlobArg(s string) bool {
 	if s == "" || strings.ContainsAny(s, " \t\n") || !strings.ContainsAny(s, "*?[") {
 		return false
 	}
-	if strings.HasSuffix(s, "?") && !strings.ContainsAny(s[:len(s)-1], "*?[") {
+	// '?' 하나만 쓴 인자는 낱말 끝 문장 부호가 아니라 한 글자 이름 전부와 맞는 glob이다.
+	if len(s) > 1 && strings.HasSuffix(s, "?") && !strings.ContainsAny(s[:len(s)-1], "*?[") {
 		return false
 	}
 	return true
@@ -694,7 +695,7 @@ func allowGit(args []string) bool {
 		// gpg.program을 실행한다.
 		if anyArg(rest, func(a string) bool {
 			return isLong(a, "--ext-diff") || isLong(a, "--textconv") || isLong(a, "--show-signature") ||
-				strings.Contains(a, "%G")
+				gitFormatHasSignature(a)
 		}) {
 			return false
 		}
@@ -767,20 +768,41 @@ func gitExplicitSafeFormat(rest []string) bool {
 	return found
 }
 
-// gitSafeFormatValue는 --pretty/--format의 값 v가 안전한지 본다. pretty는 내장 이름이나 format:/tformat: 형식이고,
-// 그 밖의 이름은 설정 별칭일 수 있어 거부한다. format은 형식 문자열 자체다.
+// gitSafeFormatValue는 --pretty/--format의 값 v가 안전한지 본다. 내장 이름이나 format:/tformat: 형식,
+// %가 든 형식 문자열만 받는다. git은 --format=X도 --pretty=X와 똑같이 해석해서, %가 없는 X는 내장 이름이
+// 아니면 설정 pretty.<X> 별칭으로 찾는다(별칭 안의 %G로 gpg.program이 실행될 수 있음). 그래서 둘을 같게 본다.
 func gitSafeFormatValue(name, v string, inline bool) bool {
-	if strings.Contains(v, "%G") || strings.Contains(v, "%g") {
+	if gitFormatHasSignature(v) {
 		return false
-	}
-	if name == "--format" {
-		return true
 	}
 	if gitBuiltinPretty[v] || strings.HasPrefix(v, "format:") || strings.HasPrefix(v, "tformat:") {
 		return true
 	}
-	// --pretty=%h처럼 형식 문자열을 바로 쓴 경우.
+	// --pretty=%h, --format=%h처럼 형식 문자열을 바로 쓴 경우.
 	return strings.Contains(v, "%")
+}
+
+// gitFormatHasSignature는 형식 문자열 s에 서명(%G…)이나 reflog(%g…) 자리표시자가 있는지 본다.
+// git은 % 바로 뒤의 수식자 '+', '-', ' '(줄바꿈 추가·앞 줄바꿈 제거·공백 추가)를 건너뛰고 자리표시자를
+// 읽으므로(%+G?, %-GG, '% GS') 수식자도 건너뛰고 본다. %%는 글자 %라 자리표시자가 아니다.
+func gitFormatHasSignature(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		j := i + 1
+		if j < len(s) && s[j] == '%' {
+			i = j
+			continue
+		}
+		if j < len(s) && strings.IndexByte("+- ", s[j]) >= 0 {
+			j++
+		}
+		if j < len(s) && (s[j] == 'G' || s[j] == 'g') {
+			return true
+		}
+	}
+	return false
 }
 
 // gitPatchLong은 패치 본문을 내게 하거나 내용 비교(pickaxe)를 하는 긴 옵션이다(= 앞 이름).

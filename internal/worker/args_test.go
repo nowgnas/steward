@@ -54,6 +54,7 @@ func TestCheckCommandAllowList(t *testing.T) {
 		// agy
 		{"agy", "agy", "-p", "작업 지시", "-model", "m", "--effort=high"},
 		{"agy", "agy", "--mode", "accept-edits", "-p", "작업 지시"},
+		{"agy", "agy", "-p", "--", "작업 지시"},
 	}
 	for _, c := range ok {
 		if err := CheckCommand(c[0], c[1:], nil); err != nil {
@@ -160,6 +161,12 @@ func TestCheckCommandAllowList(t *testing.T) {
 		{"cursor", "cursor-agent", "sandbox", "disable"},
 		{"cursor", "cursor-agent", "acp"},
 		{"agy", "agy", "server", "start"},
+		// 최종 재리뷰: agy는 옵션이 값을 받는지 몰라, 값으로 먹힌 위치 인자 뒤 인자가 하위 명령이 될 수 있음
+		{"agy", "agy", "-p", "x y", "mcp"},
+		{"agy", "agy", "-p", "작업 지시", "server", "start"},
+		{"agy", "agy", "-sandbox", "작업 지시", "plugin"},
+		{"agy", "agy", "-p", "x y", "--", "mcp"},
+		{"agy", "agy", "-p", "--", "작업 지시", "remote-control"},
 		// 2차 재리뷰: Bash 외 --allowedTools 항목
 		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Edit(//home/me/**)"},
 		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Write(/etc/x)"},

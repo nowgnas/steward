@@ -166,7 +166,8 @@ var argPolicies = map[string]argPolicy{
 	},
 	// agy --help는 값을 받는지 표시하지 않는다. 값을 받는지 모르는 옵션은 값 없음으로 둔다. 실제로 값을 받으면
 	// 다음 인자가 값으로 먹히지만, '-'로 시작하는 인자는 언제나 옵션으로 검사하므로 허용 목록 밖 옵션이 값으로
-	// 숨어 지나가지 않는다.
+	// 숨어 지나가지 않는다. 위치 인자가 값으로 먹혀 그 뒤 인자가 하위 명령이 되는 경우(`-p "x y" mcp`)는
+	// checkArgs가 goFlags CLI의 위치 인자마다 하위 명령 검사를 다시 해서 막는다.
 	config.CLIAgy: {
 		goFlags: true,
 		long: map[string]optSpec{
@@ -228,8 +229,18 @@ func checkArgs(cli string, args, approvedTools []string) error {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			if sub != nil && i+1 < len(args) {
-				if _, err := sub.positional(cli, args[i+1]); err != nil {
+			rest := args[i+1:]
+			if p.goFlags {
+				// 값 여부를 모르는 CLI는 '--' 뒤 인자도 모두 첫 위치 인자일 수 있다(아래 위치 인자 검사와 같은 이유).
+				for _, r := range rest {
+					if _, err := p.sub.positional(cli, r); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			if sub != nil && len(rest) > 0 {
+				if _, err := sub.positional(cli, rest[0]); err != nil {
 					return err
 				}
 			}
@@ -241,6 +252,12 @@ func checkArgs(cli string, args, approvedTools []string) error {
 				return err
 			}
 			sub = next
+			// goFlags(agy)는 옵션이 값을 받는지 모른다. 값 없음으로 둔 옵션(-p 등)이 실제로는 앞 위치 인자를
+			// 값으로 먹으면 그 뒤 인자가 첫 위치 인자, 곧 하위 명령이 된다(`agy -p "x y" mcp`).
+			// 그래서 위치 인자마다 하위 명령 검사를 다시 한다.
+			if p.goFlags {
+				sub = p.sub
+			}
 			continue
 		}
 		values, err := p.option(cli, args, i, approvedTools)

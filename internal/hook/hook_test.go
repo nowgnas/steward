@@ -296,6 +296,8 @@ func TestBashCommands(t *testing.T) {
 		"git -c log.showSignature=false log -Sfoo --no-ext-diff --no-textconv --oneline", "git -c log.showSignature=false log --oneline -U1 --no-ext-diff --no-textconv",
 		// 외부 프로그램을 끄는 정확한 -c 값
 		"git -c log.showSignature=false log --oneline -1", "git -c log.showSignature=false show --stat --oneline HEAD",
+		"git -c log.showSignature=false log --format=oneline -1", "git -c log.showSignature=false log --format=tformat:%h -1",
+		"git -c log.showSignature=false log --format=%h%+s -1", "git -c log.showSignature=false log --format=%%G -1",
 		"git -c core.hooksPath=/dev/null -c core.fsmonitor= status",
 		"git -c core.fsmonitor= -c log.showSignature=false diff --stat",
 	}
@@ -378,6 +380,12 @@ func TestBashCommands(t *testing.T) {
 		"git log -1", "git log --stat -1", "git show -s HEAD", "git -c log.showSignature=false log -1",
 		"git -c log.showSignature=false log --stat -1", "git -c log.showSignature=false show --stat HEAD",
 		"git -c log.showSignature=false log --pretty=x -1", "git -c log.showSignature=false log --pretty x -1",
+		// 최종 재리뷰: --format=X도 설정 pretty.X 별칭을 찾고, % 수식자(+, -, 공백)로 %G 검사를 피함
+		"git -c log.showSignature=false log --format=evil -1", "git -c log.showSignature=false show --format=evil HEAD",
+		"git -c log.showSignature=false log --format evil -1",
+		"git -c log.showSignature=false log --format=%+G? -1", "git -c log.showSignature=false log --format=%-GG -1",
+		"git -c log.showSignature=false log '--format=% GS' -1", "git -c log.showSignature=false log --pretty=format:%h%+GK -1",
+		"git -c log.showSignature=false log --pretty=tformat:%-gd -1", "git -c log.showSignature=false log --oneline --format=%%%+G? -1",
 		"git log --oneline -1", "git show --stat --oneline HEAD",
 		"git -c diff.external= -c core.fsmonitor= diff", "git -c core.pager=cat log", "git -c gpg.program=x log",
 		// glob·~user 확장은 검사 경로와 실제 경로가 달라질 수 있음
@@ -534,6 +542,7 @@ func TestBashWriteRootLocations(t *testing.T) {
 		{"forge -C 뒤 --repo=", bash("forge status -C --repo="+evil, env.repo), false},
 		{"forge 붙여 쓴 짧은 옵션", bash("forge status -r"+evil, env.repo), false},
 		{"forge 인자 전체 glob", bash("forge task add t '*'", env.repo), false},
+		{"forge ? 단독 인자", bash("forge task add t ?", env.repo), false},
 		{"forge cwd 메모 폴더", bash("forge status", evil), false},
 		{"forge 일반", bash("forge status", env.repo), true},
 		// 경로가 아닌 제목 인자는 glob 글자가 있어도 허용, 경로 옵션 값·경로처럼 보이는 인자는 그대로 검사
