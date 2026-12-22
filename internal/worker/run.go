@@ -88,8 +88,9 @@ func CheckCommand(cli string, argv []string, commands map[string]string) error {
 
 // dirFlags는 CLI별로 작업 폴더를 바꾸거나 다른 폴더 접근을 여는 옵션이다(각 CLI --help 기준).
 // 이 옵션을 허용하면 확인한 worktree가 아닌 곳(예: 메인 체크아웃)에서 일하게 된다.
-// 사용자가 넘기는 인자에는 예외가 없다. 유일한 예외는 steward가 이 검사를 마친 뒤 스스로 덧붙이는
-// forge 상태 폴더 하나(`--add-dir <forge state path>`, AddForgeStateDir)다.
+// 사용자가 넘기는 인자에는 예외가 없다. 예외는 steward가 이 검사를 마친 뒤 스스로 찾아 덧붙이는
+// forge 상태 폴더 하나(`--add-dir <forge state path>`, AddForgeStateDir)와 codex의 worktree git 쓰기 경로
+// (GitWritableDirs, AddWritableDirs)뿐이다.
 var dirFlags = map[string][]string{
 	config.CLICodex:  {"-C", "--cd", "--add-dir"},
 	config.CLIClaude: {"--add-dir"},

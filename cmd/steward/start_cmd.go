@@ -43,7 +43,9 @@ type startPlan struct {
 	launcher    []string
 	// forgeStateDir는 쓰기 허용으로 덧붙일 forge 상태 폴더다(없으면 빈 값).
 	forgeStateDir string
-	// shownArgv는 headless에서 forge 상태 폴더까지 덧붙인 실제 실행 명령이다(dry-run 출력용).
+	// gitDirs는 codex에 쓰기 허용으로 덧붙일 worktree의 git 경로다(없으면 nil).
+	gitDirs []string
+	// shownArgv는 headless에서 forge 상태 폴더·git 경로까지 덧붙인 실제 실행 명령이다(dry-run 출력용).
 	shownArgv []string
 }
 
@@ -138,11 +140,14 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	}
 	// worktree가 forge에 연결돼 있으면 forge 상태 폴더 하나만 쓰기 허용 경로로 덧붙인다(dry-run에도 보임).
 	p.forgeStateDir = a.findForgeStateDir(p.w.CLI, p.w.Worktree, untrustedRoots(cfg, rec))
+	// codex는 worktree 밖 git 메타데이터(gitdir·objects·refs·logs)도 쓰기 허용해야 커밋할 수 있다.
+	p.gitDirs = a.findGitDirs(p.w.CLI, p.w.Worktree, untrustedRoots(cfg, rec))
 
 	if mode == worker.ModeHeadless {
 		p.logPath = filepath.Join(cfg.StateDir, logsDirName, slug+".log")
 		// 실행할 때는 execWorker가 명령 확인 뒤 같은 경로를 덧붙인다. 여기 argv는 보여 주기용이다.
-		p.shownArgv, _ = worker.AddForgeStateDir(p.w.CLI, p.argv, p.promptIdx, p.forgeStateDir)
+		p.shownArgv, _ = worker.AddWritableDirs(p.w.CLI, p.argv, p.promptIdx,
+			append([]string{p.forgeStateDir}, p.gitDirs...))
 		return p, nil
 	}
 	exists := a.appExists
@@ -165,9 +170,9 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 			return startPlan{}, err
 		}
 	}
-	// 탭의 worker run은 실행할 때 forge 상태 폴더를 다시 찾아 덧붙인다(--forge-state).
+	// 탭의 worker run은 실행할 때 forge 상태 폴더(--forge-state)·git 쓰기 경로(--git-dirs)를 다시 찾아 덧붙인다.
 	if p.tabCmd, err = worker.TabCommand(exe, p.w.CLI, p.w.Worktree, p.argv, p.promptIdx, p.snapshot,
-		worker.SupportsForgeStateDir(p.w.CLI)); err != nil {
+		worker.SupportsForgeStateDir(p.w.CLI), worker.SupportsGitDirs(p.w.CLI)); err != nil {
 		return startPlan{}, err
 	}
 	p.launcher = worker.TerminalLauncher(p.term, "worker:"+slug, p.w.Worktree, p.tabCmd)
@@ -202,6 +207,30 @@ func (a app) findForgeStateDir(cli, dir string, untrusted []string) string {
 		return ""
 	}
 	return p
+}
+
+// findGitDirs는 dir(worktree)에서 codex가 git 커밋에 쓰는 worktree 밖 경로를 찾는다. codex가 아니면 찾지 않는다.
+// git이 없거나 실패하면 stderr에 경고 한 줄만 남기고 nil을 돌려준다(워커는 그대로 띄움).
+func (a app) findGitDirs(cli, dir string, untrusted []string) []string {
+	if !worker.SupportsGitDirs(cli) {
+		return nil
+	}
+	run := a.gitDirs
+	if run == nil {
+		run = func(dir string) (string, string, error) {
+			exe, err := worker.ResolveCommand("git", untrusted, nil)
+			if err != nil {
+				return "", "", err
+			}
+			return worker.RunGitDirs(exe, dir)
+		}
+	}
+	dirs, err := worker.GitWritableDirs(dir, run)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "steward: git 쓰기 경로를 허용하지 않습니다: %v\n", err)
+		return nil
+	}
+	return dirs
 }
 
 // checkNotRunning은 worker start 전에 같은 worktree에서 워커가 실행 중인지 본다. 실행 잠금을 잠깐 잡아
@@ -267,6 +296,14 @@ func (a app) printPlan(p startPlan) {
 	default:
 		fmt.Fprintln(a.stdout, "forge:    없음(덧붙이지 않음)")
 	}
+	switch {
+	case !worker.SupportsGitDirs(p.w.CLI):
+		fmt.Fprintf(a.stdout, "git:      %s는 git 쓰기 경로를 덧붙이지 않습니다\n", p.w.CLI)
+	case len(p.gitDirs) > 0:
+		fmt.Fprintf(a.stdout, "git:      %s (--add-dir로 쓰기 허용)\n", strings.Join(p.gitDirs, ", "))
+	default:
+		fmt.Fprintln(a.stdout, "git:      없음(덧붙이지 않음)")
+	}
 	if p.mode == worker.ModeHeadless {
 		fmt.Fprintf(a.stdout, "모드:     %s\n", p.mode)
 		fmt.Fprintf(a.stdout, "로그:     %s\n", p.logPath)
@@ -294,7 +331,7 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 	fmt.Fprintf(a.stdout, "워커 %s(%s, %s)를 헤드리스로 실행합니다. 로그: %s\n", p.w.Slug, p.w.CLI, p.model, p.logPath)
 	// stdin은 비워 둔다(claude -p 등이 관리 세션의 입력을 기다리지 않게).
 	code := a.execWorker(cfg, workerExec{
-		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv, forgeStateDir: p.forgeStateDir,
+		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv, forgeStateDir: p.forgeStateDir, gitDirs: p.gitDirs,
 		stdin: strings.NewReader(""), stdout: logf, stderr: logf,
 	})
 	fmt.Fprintf(logf, "=== 종료 코드 %d ===\n", code)
