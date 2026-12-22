@@ -13,6 +13,7 @@ import (
 	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/status"
 	"github.com/nowgnas/steward/internal/worker"
 	"github.com/nowgnas/steward/internal/worktree"
 )
@@ -103,6 +104,11 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if p.w.Worktree == "" {
 		return startPlan{}, fmt.Errorf("워커 %s의 기록에 worktree가 없습니다", slug)
 	}
+	if !dryRun {
+		if err := checkNotRunning(cfg, p.w.Worktree); err != nil {
+			return startPlan{}, err
+		}
+	}
 
 	p.model, p.modelSource = p.w.Model, "워커 기록"
 	if p.model == "" {
@@ -155,6 +161,33 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	}
 	p.launcher = worker.TerminalLauncher(p.term, "worker:"+slug, p.w.Worktree, p.tabCmd)
 	return p, nil
+}
+
+// checkNotRunning은 worker start 전에 같은 worktree에서 워커가 실행 중인지 본다. 실행 잠금을 잠깐 잡아
+// 다른 worker run이 쥐고 있는지 확인하고, 잠금 안에서 기록된 PID가 살아 있는지 본다.
+// 실제 중복 방지는 실행하는 worker run(execWorker)이 잠금을 쥐고 다시 확인해 원자적으로 한다.
+func checkNotRunning(cfg config.Config, worktree string) error {
+	lock, err := state.Open(cfg.StateDir).TryRunLock(worktree)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	return liveWorkerIn(cfg, worktree)
+}
+
+// liveWorkerIn은 worktree에 연결된 워커 기록 중 PID가 살아 있는 것이 있으면 오류를 돌려준다.
+func liveWorkerIn(cfg config.Config, worktree string) error {
+	list, err := state.Open(cfg.StateDir).ListWorkers()
+	if err != nil {
+		return err
+	}
+	for _, w := range list {
+		if w.PID > 0 && samePath(w.Worktree, worktree) && status.ProcessAlive(w.PID) {
+			return fmt.Errorf("%w: 워커 %s(PID %d)가 %s에서 실행 중입니다. 끝난 뒤 다시 실행하세요",
+				state.ErrRunLocked, w.Slug, w.PID, worktree)
+		}
+	}
+	return nil
 }
 
 // writeSnapshot은 지시문 사본을 상태 폴더의 prompts/에 쓴다. 탭은 osascript가 끝난 뒤에 지시문을 읽으므로

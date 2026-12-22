@@ -623,6 +623,17 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 	}
 	argv = append([]string{exe}, argv[1:]...)
 
+	// 같은 worktree에 워커가 둘 뜨지 않게 실행 잠금을 잡고, 잠금 안에서 기록된 PID가 살아 있는지 본다.
+	// 잠금은 PID 기록(started)부터 정리(finishWorker)까지 쥐고 있어 확인과 기록 사이에 다른 실행이 끼지 못한다.
+	lock, err := state.Open(cfg.StateDir).TryRunLock(rec.Path)
+	if err != nil {
+		return a.fail(err)
+	}
+	defer lock.Release()
+	if err := liveWorkerIn(cfg, rec.Path); err != nil {
+		return a.fail(err)
+	}
+
 	// 이 worktree의 워커 기록이 있으면 시작·종료 때 갱신 시각과 PID를 바꿔 worker stale·status 판단에 쓴다.
 	// 이벤트는 연결된 워커 slug로, 없으면 worktree slug로 남긴다.
 	eventSlugs := []string{rec.Slug}

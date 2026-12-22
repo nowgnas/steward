@@ -133,14 +133,25 @@ func (s *Store) updateWorktrees(fn func(*worktreeDoc)) error {
 // withLock은 `<dir>/.<name>.lock`에 flock을 잡은 채 fn을 실행한다.
 // 데이터 파일은 rename으로 교체되므로 잠금은 별도 파일에 건다.
 func (s *Store) withLock(name string, how int, fn func() error) error {
+	lf, err := s.lockFile(name, how)
+	if err != nil {
+		return err
+	}
+	defer lf.Close()
+	defer syscall.Flock(int(lf.Fd()), syscall.LOCK_UN) //nolint:errcheck // Close에서도 풀린다
+	return fn()
+}
+
+// lockFile은 `<dir>/.<name>.lock`을 열고 flock(how)을 잡아 돌려준다. 닫으면 잠금도 풀린다.
+// how에 LOCK_NB가 있고 다른 곳이 잡고 있으면 syscall.EWOULDBLOCK을 감싼 오류를 돌려준다.
+func (s *Store) lockFile(name string, how int) (*os.File, error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return fmt.Errorf("상태 폴더를 만들 수 없습니다: %w", err)
+		return nil, fmt.Errorf("상태 폴더를 만들 수 없습니다: %w", err)
 	}
 	lf, err := os.OpenFile(filepath.Join(s.dir, "."+name+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return fmt.Errorf("잠금 파일을 열 수 없습니다: %w", err)
+		return nil, fmt.Errorf("잠금 파일을 열 수 없습니다: %w", err)
 	}
-	defer lf.Close()
 	for {
 		err = syscall.Flock(int(lf.Fd()), how)
 		if !errors.Is(err, syscall.EINTR) {
@@ -148,10 +159,10 @@ func (s *Store) withLock(name string, how int, fn func() error) error {
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("상태 파일 잠금 실패: %w", err)
+		lf.Close()
+		return nil, fmt.Errorf("상태 파일 잠금 실패: %w", err)
 	}
-	defer syscall.Flock(int(lf.Fd()), syscall.LOCK_UN) //nolint:errcheck // Close에서도 풀린다
-	return fn()
+	return lf, nil
 }
 
 // schemaVersion은 이 steward가 읽고 쓰는 상태 파일 스키마 버전이다.
