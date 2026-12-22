@@ -92,6 +92,10 @@ printf '%s\0' '`+term+`' "$4" "$6" "" "$8"`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// steward-open은 ${repo:A}로 심볼릭 링크를 푼 경로를 넘긴다(macOS의 /var → /private/var).
+	if repo, err = filepath.EvalSymlinks(repo); err != nil {
+		t.Fatal(err)
+	}
 	settings := filepath.Join(home, ".config", "steward", "claude-settings.json")
 	want := "[steward:my repo][" + repo + "][][claude --settings " + settings + "]\n" +
 		"[steward-status:my repo][" + repo + "][][steward status --watch]\n" +
