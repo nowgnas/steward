@@ -42,7 +42,7 @@
   - `--ext-diff`, `--textconv`, `--show-signature`, 서명 형식(`%G?`, `%GG` 등 `%G`가 든 인자)은 외부 프로그램(gpg.program 포함)을 실행해 차단합니다. `--output`도 차단합니다.
   - 그 밖에 `rev-parse`, `remote`(인자 없이 이름 목록만. `-v`·`show`·`get-url`은 토큰이 든 URL을 출력해 차단), `tag`(목록), `branch`(목록), `worktree list`.
   - 전역 옵션은 `-C <dir>`, `--no-pager` 등 읽기용과, 외부 프로그램을 끄는 정확한 `-c` 값만 허용합니다: `-c core.fsmonitor=`, `-c log.showSignature=false`, `-c core.hooksPath=/dev/null`. 그 밖의 `-c`(`core.pager` 등)는 차단합니다. 저장소 설정의 `log.showSignature=true`와 `gpg.program`은 형태로 막을 수 없어 서명된 커밋이 있으면 `git log`·`git show`에서 gpg.program이 실행될 수 있습니다. 쓰기 루트 밖 저장소라도 워커가 설정을 바꿀 수 있는 곳이면 `git -c log.showSignature=false log …`처럼 붙이기를 권장합니다(강제하지 않음). `-c diff.external=`(빈 값)은 git이 빈 이름의 프로그램을 실행하려다 실패해 허용하지 않습니다. 경로 인자에 glob(`*?[...]`)이나 `~user`가 있으면 셸 확장과 검사 경로가 달라질 수 있어 차단합니다.
-  - `git`의 `cwd`·`-C` 대상과 `forge`의 경로 인자·`cwd`가 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다.
+  - `git`의 `cwd`·`-C` 대상과 `forge`의 경로 인자·`cwd`가 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다. `forge`의 경로 인자는 경로 옵션(`--repo`·`--dir`·`--path`처럼 이름에 repo·dir·path·root·file·cwd·state·vault·out·config가 든 긴 옵션과 `-C`)의 값과, `/`·`~`가 들었거나 `.`으로 시작하는 인자(`k=v`의 `v` 포함)입니다. 이 값에 glob(`*?[...]`)이나 `~user`가 있으면 차단하고, 제목 같은 다른 인자(`forge task add 'why?'`)는 보지 않습니다.
 - `gh`: `issue view|list`, `pr view|list|diff|checks|status`, `repo view`, `run view|list`
 - `steward`(모든 하위 명령, `steward status` 포함), `forge status|list|card|verify|task|confirm-plan`
 - 리다이렉션은 `>/dev/null`, `1>/dev/null`, `2>/dev/null`, `&>/dev/null`, `2>&1`, `1>&2`, `>&1`, `>&2`만 허용합니다.

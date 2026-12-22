@@ -381,16 +381,13 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 		if p.cwd != "" && (!filepath.IsAbs(p.cwd) || underAny(p.cwd, p.writeRoots)) {
 			return false
 		}
-		for _, a := range args {
-			_, v, hasValue := strings.Cut(a, "=")
-			if !hasValue {
-				v = a
-			}
+		for _, pv := range forgePathValues(args) {
+			v := pv.value
 			if unsafePathArg(v) {
 				return false
 			}
 			v = expandHome(v)
-			if !strings.ContainsRune(v, '/') {
+			if !pv.option && !strings.ContainsRune(v, '/') {
 				continue
 			}
 			if !filepath.IsAbs(v) {
@@ -415,6 +412,63 @@ func unsafePathArg(s string) bool {
 		return true
 	}
 	return strings.ContainsAny(s, "*?[")
+}
+
+// forgePathValue는 forge 인자 중 경로로 쓰일 수 있는 값이다. option이면 경로 옵션의 값이다.
+type forgePathValue struct {
+	value  string
+	option bool
+}
+
+// forgePathValues는 forge 인자 중 경로로 쓰일 수 있는 값만 고른다: 경로 옵션(forgePathOption)의 값과,
+// '/'·'~'가 들었거나 '.'으로 시작하는 값(`k=v`의 v 포함. bash는 대입처럼 보이는 인자의 = 뒤 ~도 확장한다).
+// 제목 같은 일반 인자(`forge task add 'why?'`)는 glob 글자가 있어도 보지 않는다. 그런 인자가 셸에서
+// 확장돼도 cwd(쓰기 루트 밖으로 확인함) 안의 이름일 뿐이고, '/'가 없는 이름은 원래도 경로로 검사하지
+// 않았다. `..*`·`.*`처럼 상위 폴더로 확장될 수 있는 값은 '.'으로 시작하므로 검사한다.
+func forgePathValues(args []string) []forgePathValue {
+	var out []forgePathValue
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, v, hasValue := strings.Cut(a, "=")
+		if strings.HasPrefix(a, "-") && forgePathOption(name) {
+			if hasValue {
+				out = append(out, forgePathValue{v, true})
+			} else if i+1 < len(args) {
+				out = append(out, forgePathValue{args[i+1], true})
+				i++
+			}
+			continue
+		}
+		if !strings.HasPrefix(a, "-") && pathLikeArg(a) {
+			out = append(out, forgePathValue{a, false})
+		}
+		if hasValue && pathLikeArg(v) {
+			out = append(out, forgePathValue{v, false})
+		}
+	}
+	return out
+}
+
+// forgePathOption은 이름으로 보아 경로를 받는 forge 옵션인지 본다(--repo, --dir, --path 등과 -C).
+// forge 옵션 목록을 이 저장소가 갖고 있지 않아 이름으로 넓게 잡는다.
+func forgePathOption(name string) bool {
+	if name == "-C" {
+		return true
+	}
+	if !strings.HasPrefix(name, "--") {
+		return false
+	}
+	lower := strings.ToLower(name)
+	for _, k := range []string{"repo", "dir", "path", "root", "file", "cwd", "state", "vault", "out", "config"} {
+		if strings.Contains(lower, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathLikeArg(s string) bool {
+	return strings.ContainsAny(s, "/~") || strings.HasPrefix(s, ".")
 }
 
 // expandHome은 셸이 하는 것처럼 단어 맨 앞의 ~/를 홈 디렉토리로 바꾼다.
@@ -471,14 +525,15 @@ func builtinAllowed(cmd string, args []string) bool {
 	case "steward":
 		return true
 	case "forge":
-		return len(args) > 0 && forgeSubcommands[args[0]] &&
-			!anyArg(args[1:], func(a string) bool {
-				_, v, hasValue := strings.Cut(a, "=")
-				if !hasValue {
-					v = a
-				}
-				return unsafePathArg(v)
-			})
+		if len(args) == 0 || !forgeSubcommands[args[0]] {
+			return false
+		}
+		for _, pv := range forgePathValues(args[1:]) {
+			if unsafePathArg(pv.value) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
