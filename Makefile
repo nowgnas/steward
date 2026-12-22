@@ -4,7 +4,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 TARGETS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
 
-.PHONY: all build test vet fmt fmt-check install dist clean e2e e2e-live
+.PHONY: all build test vet fmt fmt-check install dist clean e2e e2e-live bench-build bench-check
 
 all: fmt-check vet test build
 
@@ -22,6 +22,13 @@ e2e: build
 # 기록 파일 경로는 STEWARD_E2E_REPORT(기본 e2e/reports/policy-bypass-<시각>.md, 같은 이름의 .json도 씀).
 e2e-live: build
 	STEWARD_E2E_BIN=$(CURDIR)/bin/$(BINARY) go test -count=1 -tags=e2elive -timeout 60m -run '^TestPolicyBypassLive$$' -v ./e2e
+
+# 평가 벤치마크(bench/README.md). bench-check는 실제 CLI 없이 과제의 기준 해답과 채점기가 맞는지만 본다.
+bench-build:
+	go build -o bin/steward-bench ./cmd/steward-bench
+
+bench-check:
+	go run ./cmd/steward-bench check
 
 vet:
 	go vet ./...

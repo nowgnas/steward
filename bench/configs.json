@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "configs": {
+    "A": {
+      "description": "단일 에이전트 세션: claude -p 한 번으로 작업 폴더에서 바로 처리",
+      "command": [
+        "claude", "-p", "{prompt}", "--output-format", "json", "--permission-mode", "acceptEdits",
+        "--allowedTools", "Bash(go test ./...),Bash(go vet ./...),Bash(go build ./...),Bash(gofmt -l .),Bash(gofmt -w .),Bash(git status),Bash(git diff),Bash(git log --oneline -20),Bash(git add -A),Bash(git commit -m:*)"
+      ],
+      "prompt": "저장소 {repo}에서 아래 요청을 처리하세요.\n\n{task}"
+    },
+    "B": {
+      "description": "steward와 워커 하나: 관리 세션(cos 스킬, hook 적용)이 워커 하나에 맡김, 교차 리뷰 없음",
+      "steward": true,
+      "command": [
+        "claude", "-p", "{prompt}", "--output-format", "json", "--settings", "{settings}", "--permission-mode", "acceptEdits",
+        "--allowedTools", "Bash(steward:*),Bash(git status:*),Bash(git log:*),Bash(git diff:*),Read,Grep,Glob,Write"
+      ],
+      "prompt": "cos 스킬로 처리하세요. 저장소: {repo}\n- 사용자의 이 요청을 승인된 스펙으로 봅니다.\n- 워커는 한 번에 하나만 씁니다. 교차 리뷰는 하지 않습니다.\n- steward worker start는 백그라운드가 아니라 포그라운드로 실행해 끝날 때까지 기다리세요(이 세션이 끝나면 실행도 끝납니다).\n- 워커의 커밋은 steward/<slug> 브랜치에 남기면 됩니다. 머지·푸시·worktree 정리는 하지 마세요.\n\n요청:\n{task}"
+    },
+    "C": {
+      "description": "steward와 워커, 다른 계열 교차 리뷰: B에 구현과 다른 계열 모델의 리뷰와 재작업을 더함",
+      "steward": true,
+      "command": [
+        "claude", "-p", "{prompt}", "--output-format", "json", "--settings", "{settings}", "--permission-mode", "acceptEdits",
+        "--allowedTools", "Bash(steward:*),Bash(git status:*),Bash(git log:*),Bash(git diff:*),Read,Grep,Glob,Write"
+      ],
+      "prompt": "cos 스킬로 처리하세요. 저장소: {repo}\n- 사용자의 이 요청을 승인된 스펙으로 봅니다.\n- 서로 독립인 작업은 워커를 나눠 동시에 맡겨도 됩니다.\n- 구현이 끝나면 steward route --task review로 구현과 다른 계열 모델에 교차 리뷰를 맡기고, review format --slug로 저장한 꼭 고칠 것은 워커에게 고치게 하세요.\n- steward worker start는 백그라운드가 아니라 포그라운드로 실행해 끝날 때까지 기다리세요(이 세션이 끝나면 실행도 끝납니다).\n- 워커의 커밋은 steward/<slug> 브랜치에 남기면 됩니다. 머지·푸시·worktree 정리는 하지 마세요.\n\n요청:\n{task}"
+    }
+  }
+}

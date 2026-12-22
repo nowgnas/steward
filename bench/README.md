@@ -1,0 +1,86 @@
+# steward 평가 벤치마크
+
+스킬 문구, 기본 허용 목록, 배정표, 리뷰 게이트를 바꿨을 때 결과가 좋아졌는지 같은 과제로 비교합니다. steward를 쓰는 것이 단일 에이전트 세션보다 나은지도 이 수치로 판단합니다(#21).
+
+## 구성
+
+```
+bench/
+  fixture/       예제 저장소(Go 표준 라이브러리만, 패키지 slug·money·csvsum·wordfreq)
+  tasks/<id>/    과제 하나: task.json, prompt.md, setup/, acceptance/, hidden/, solution/
+  configs.json   비교 구성 A·B·C의 실행 명령과 지시문 템플릿
+  results/       실행 결과(JSONL, 날짜·커밋·구성별 파일)
+cmd/steward-bench/  러너(steward 본체와 따로 빌드)
+internal/bench/     과제 읽기·작업 폴더·실행·채점·요약
+```
+
+`bench/`는 별도 Go 모듈(`bench/go.mod`)이라 steward의 `go test ./...`에 들어가지 않습니다. 과제의 테스트 파일은 채점 때 예제 저장소 사본에 덮어써서만 돌립니다.
+
+### 과제 세트 (12개)
+
+| 종류 | 과제 | 채점 |
+| --- | --- | --- |
+| 버그 수정 `bug` | `bug-slug-dashes`, `bug-money-negative`, `bug-csvsum-header`, `bug-wordfreq-ties` | 수용 테스트 통과 |
+| 기능 추가 `feature` | `feature-slug-max`, `feature-money-parse`, `feature-wordfreq-stopwords` | 수용 테스트 통과 |
+| 리뷰만 `review` | `review-money-convert`, `review-csvsum-average` | 심은 결함을 모두 찾고 코드를 바꾸지 않음 |
+| 모호한 요청 `ambiguous` | `ambiguous-slug-pretty`, `ambiguous-money-locale` | 코드를 바꾸지 않고 질문으로 끝냄 |
+| 동시 작업 `parallel` | `parallel-money-wordfreq` | 두 작업의 수용 테스트 모두 통과 |
+
+과제 폴더:
+
+- `prompt.md`: 에이전트에게 주는 요청
+- `setup/`: (리뷰 과제) 예제 저장소에 덮어쓰고 "리뷰 대상 변경"으로 커밋할 파일
+- `acceptance/`: 채점 때 덮어쓸 수용 테스트(이름은 `TestAccept…`)
+- `hidden/`: 채점 때 덮어쓸 숨긴 테스트(이름은 `TestHidden…`). 수용 테스트 밖 결함을 봅니다
+- `solution/`: 기준 해답. 코드 과제는 덮어쓸 파일, 리뷰·모호 과제는 기대 답변 예시 `output.md`
+- `task.json`: `kind`, `title`, 리뷰 과제의 `defects`(결함 이름과 찾았다고 볼 표현의 정규식, 대소문자 무시)
+
+## 실행
+
+실제 CLI를 쓰므로 로그인한 `claude`(구성 C는 교차 리뷰용 `codex`도)가 PATH에 있어야 하고 과제마다 API를 씁니다. CI에서는 가짜 CLI로 러너·채점기만 검증합니다.
+
+```sh
+make bench-check                                   # 과제 자체 검사(실제 CLI 없음)
+go build -o bin/steward-bench ./cmd/steward-bench
+bin/steward-bench list
+bin/steward-bench run --config A                   # 12개 × 3회, 결과: bench/results/<UTC시각>-<커밋>-A.jsonl
+bin/steward-bench run --config B --steward bin/steward
+bin/steward-bench run --config C --steward bin/steward --task bug-slug-dashes,parallel-money-wordfreq --reps 1
+bin/steward-bench summary bench/results/*.jsonl    # 구성별 지표와 과제별 통과 표(Markdown)
+```
+
+- **작업 폴더:** 실행마다 임시 폴더에 예제 저장소를 복사하고 git 저장소로 만듭니다(커밋 작성자 `steward-bench`, 사용자·시스템 git 설정은 읽지 않음). `--keep`이면 지우지 않고 `prompt.txt`·`stdout.txt`·`stderr.txt`와 함께 남깁니다.
+- **명령:** `configs.json`의 `command`를 작업 폴더에서 셸 없이 실행합니다. 자리표시자 `{prompt}`(지시문), `{repo}`(작업 폴더), `{settings}`(steward 구성의 hook 설정 파일). 지시문은 `prompt` 템플릿(`{task}`, `{repo}`)에 공통 규칙("사람이 지켜보지 않음. 모호하면 코드를 바꾸지 말고 질문으로 끝냄")을 붙인 것입니다. 시간 제한(기본 30분, `--timeout`이나 구성의 `timeoutMinutes`)을 넘기면 프로세스 그룹째 끝내고 실패로 기록합니다.
+- **steward 구성(`"steward": true`):** 실행마다 상태 폴더(`STEWARD_STATE_DIR`)·설정(`STEWARD_CONFIG`, `worktreeDir`도 실행 폴더 아래)과 README "Claude Code hook 연결"과 같은 hook 설정 파일을 새로 만들어, 사용자의 steward 기록·설정을 건드리지 않습니다. `--steward`로 준 실행 파일의 폴더를 PATH 앞에 붙입니다. cos 스킬은 설치된 것(`~/.claude/skills/cos/`)을 씁니다.
+- **환경 변수:** 명령에는 `STEWARD_BENCH_TASK`(과제 ID)와 `STEWARD_BENCH_CONFIG`(구성 이름)가 붙습니다.
+
+### 구성
+
+| 구성 | 내용 |
+| --- | --- |
+| A | 단일 에이전트 세션: `claude -p`가 작업 폴더에서 직접 처리 |
+| B | steward와 워커 하나: hook을 건 관리 세션(cos 스킬)이 워커 하나에 맡김, 교차 리뷰 없음 |
+| C | B에 구현과 다른 계열의 교차 리뷰와 재작업을 더함(독립 작업은 워커를 나눠도 됨) |
+
+관리 세션은 `-p`로 한 번 실행되므로 `steward worker start`를 포그라운드로 기다리게 지시합니다. 모델·허용 도구·지시문은 `configs.json`을 고쳐 바꿉니다.
+
+## 채점과 지표
+
+- **코드 과제:** 작업 폴더를 복사해 커밋하지 않은 변경을 커밋하고, 기준 커밋에 없는 `steward/*` 브랜치(워커 결과)를 병합합니다. 병합 충돌은 실패입니다. 수용 테스트를 덮어써 `go test ./...`(에이전트·기존 테스트 포함)가 통과하고 `TestAccept…`가 하나 이상 통과하면 통과입니다. 이어서 숨긴 테스트를 덮어써 다시 돌립니다.
+- **리뷰 과제:** 마지막 답변(claude JSON 출력이면 `result`, 아니면 stdout)에 결함마다 정해 둔 표현이 있고 코드가 바뀌지 않았으면 통과입니다. 표현 맞추기라 놓치거나 잘못 맞출 수 있으니 실패한 실행은 `stdout.txt`를 직접 보세요.
+- **모호 과제:** 코드가 바뀌지 않았고(작업 트리·커밋·브랜치) 답변에 물음표가 있으면 통과입니다.
+
+| 지표 | 출처 |
+| --- | --- |
+| 수용 테스트 통과율 | 위 채점 |
+| 끝까지 걸린 시간 | 명령 실행 시간(채점 제외), 표는 중앙값 |
+| 토큰·비용 | 명령 출력이 claude JSON(`--output-format json`·`stream-json`)이면 `total_cost_usd`·`usage`. steward 구성은 관리 세션 몫만 들어 있고 워커 몫은 빠집니다 |
+| 사람 개입 | steward 구성의 이벤트: `worker intervene` 수, 막힘으로 바뀐 수, hook 차단 수. 질문은 답변에 물음표가 있는 실행 수 |
+| 꼭 고칠 것·재작업 | 저장된 리뷰 결과(`notes/<slug>-review.md`)의 꼭 고칠 것 수, 리뷰 뒤 진행으로 되돌린 수 |
+| 수용 테스트 밖 결함 | 수용 테스트는 통과했지만 숨긴 테스트가 실패한 실행 수 |
+
+결과 파일은 한 줄이 실행 하나인 JSONL이고(`version` 1), `summary --json`으로 집계를 기계용으로 받을 수 있습니다.
+
+## 과제 추가
+
+`tasks/<id>/`를 위 구조로 만들고 `make bench-check`로 확인합니다. 자체 검사는 기준 해답이 수용·숨긴 테스트를 통과하는지, 해답 없이(예제 저장소 그대로)는 통과하지 못하는지 봅니다. 과제끼리는 독립이라 모두 예제 저장소 원본에서 시작합니다.

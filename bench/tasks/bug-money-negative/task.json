@@ -1,0 +1,4 @@
+{
+  "kind": "bug",
+  "title": "money.Format이 음수를 잘못 씀"
+}

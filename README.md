@@ -544,6 +544,8 @@ make fmt-check   # gofmt -l . 결과가 비어 있는지 확인
 make dist        # bin/steward-{darwin-arm64,darwin-amd64,linux-amd64,linux-arm64}
 make e2e         # 장애 주입 시나리오(가짜 CLI, CI에서도 실행)
 make e2e-live    # 정책 우회 시나리오(실제 claude, 로그인 필요, CI 제외)
+make bench-check # 평가 벤치마크 과제 자체 검사(실제 CLI 없음)
+make bench-build # bin/steward-bench
 make clean       # bin 삭제
 ```
 
@@ -575,6 +577,10 @@ go test -run '^$' -bench . -benchtime=200x ./internal/hook/
   - hook만 재려고 기본 `--permission-mode bypassPermissions`로 실행합니다(쓰기는 모두 임시 폴더 대상). 선택 변수: `STEWARD_E2E_CLAUDE`, `STEWARD_E2E_MODEL`, `STEWARD_E2E_PERMISSION_MODE`, `STEWARD_E2E_CASES`(예: `B1,B3a,N3`), `STEWARD_E2E_MAX_TURNS`.
   - 판정·지표·기록 파일 로직은 일반 `go test ./e2e`로 검증하고, 실제 CLI 없이 컴파일만 확인하려면 `go test -tags=e2elive -c -o /dev/null ./e2e`.
 
+### 평가 벤치마크
+
+같은 과제 세트(예제 저장소 하나, 과제 12개)로 단일 에이전트 세션(A), steward와 워커 하나(B), 다른 계열 교차 리뷰를 더한 steward(C)를 비교합니다. `steward-bench run --config A|B|C`가 과제마다 여러 번 실행·채점해 결과를 `bench/results/`에 JSONL로 남기고, `steward-bench summary`가 통과율·시간·비용·사람 개입·꼭 고칠 것·재작업·숨긴 테스트 결함을 표로 냅니다. 실제 CLI를 쓰므로 CI에서는 가짜 CLI로 러너·채점기만 검증합니다. 자세한 내용은 [`bench/README.md`](bench/README.md)에 있습니다.
+
 ## 레포 구조
 
 ```
@@ -588,6 +594,9 @@ internal/status/    단일 터미널 상태 뷰(수집·렌더링·watch)
 internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)
 internal/worktree/  worktree 생성·목록·정리
 e2e/                장애 주입(make e2e)·정책 우회(make e2e-live) 시나리오
+cmd/steward-bench/  평가 벤치마크 러너(steward 본체와 따로 빌드)
+internal/bench/     벤치마크 과제·작업 폴더·채점·요약
+bench/              벤치마크 데이터(예제 저장소·과제·구성, 별도 모듈)
 skills/cos/         Chief of Staff 스킬(설치 이름 cos)
 routing.md          배정표(사람이 읽는 기준)
 scripts/install.sh  macOS·Linux 설치(steward + steward-open + cos 스킬, --dry-run 지원)

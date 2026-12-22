@@ -1,0 +1,4 @@
+{
+  "kind": "feature",
+  "title": "wordfreq에 불용어 제외 TopExcluding 추가"
+}
