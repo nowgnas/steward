@@ -11,12 +11,12 @@
 <!-- route-table:begin -->
 | 작업 (`--task`) | 설명 | 조건 | 기본 CLI | 기본 모델 | 폴백 순서 |
 | --- | --- | --- | --- | --- | --- |
-| `fix` 단순 수정 | 작은 버그 수정·설정 변경 | - | `codex` | `gpt-6-sol` | `claude` (`claude-opus-5-5`) |
-| `impl` 구현 | 기능 구현·리팩토링 | - | `claude` | `claude-opus-5-5` | `codex` (`gpt-6-sol`) |
-| `review` 리뷰 | 구현과 다른 계열의 동급 이상 모델 | 구현 claude 또는 미지정 | `codex` | `gpt-6-sol` | `agy` (`agy-run`) |
+| `fix` 단순 수정 | 작은 버그 수정·설정 변경 | - | `codex` | `gpt-6.1-sol` | `claude` (`claude-opus-5-5`) |
+| `impl` 구현 | 기능 구현·리팩토링 | - | `claude` | `claude-opus-5-5` | `codex` (`gpt-6.1-sol`) |
+| `review` 리뷰 | 구현과 다른 계열의 동급 이상 모델 | 구현 claude 또는 미지정 | `codex` | `gpt-6.1-sol` | `agy` (`agy-run`) |
 | `review` 리뷰 | 구현과 다른 계열의 동급 이상 모델 | 구현 codex (`--impl codex`) | `claude` | `claude-opus-5-5` | `agy` (`agy-run`) |
-| `review` 리뷰 | 구현과 다른 계열의 동급 이상 모델 | 구현 agy (`--impl agy`) | `claude` | `claude-opus-5-5` | `codex` (`gpt-6-sol`) |
-| `read` 대용량 읽기·조사 | 큰 코드베이스·문서 읽기와 조사 | - | `agy` | `agy-run` | `claude` (`claude-opus-5-5`) → `codex` (`gpt-6-sol`) |
+| `review` 리뷰 | 구현과 다른 계열의 동급 이상 모델 | 구현 agy (`--impl agy`) | `claude` | `claude-opus-5-5` | `codex` (`gpt-6.1-sol`) |
+| `read` 대용량 읽기·조사 | 큰 코드베이스·문서 읽기와 조사 | - | `agy` | `agy-run` | `claude` (`claude-opus-5-5`) → `codex` (`gpt-6.1-sol`) |
 <!-- route-table:end -->
 
 ## 원칙
@@ -51,7 +51,7 @@ steward route report --cli claude --status ok
 `--live --json` 출력 예:
 
 ```json
-{"version":1,"task":"impl","cli":"codex","model":"gpt-6-sol","modelSource":"default","reason":"claude 쿨다운(리셋 2026-12-21 14:10 KST)","reasonCode":"cooldown","fallback":[],"skipped":[{"cli":"claude","until":"2026-12-21T05:10:00Z"}]}
+{"version":1,"task":"impl","cli":"codex","model":"gpt-6.1-sol","modelSource":"default","reason":"claude 쿨다운(리셋 2026-12-21 14:10 KST)","reasonCode":"cooldown","fallback":[],"skipped":[{"cli":"claude","until":"2026-12-21T05:10:00Z"}]}
 ```
 
 `reasonCode`는 `primary`(기본 추천), `cooldown`(앞 후보가 쿨다운이라 폴백), `all_cooldown`(모든 후보 쿨다운) 중 하나입니다.
