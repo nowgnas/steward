@@ -21,7 +21,7 @@ flowchart TD
 | `steward` 세션 | 요청 접수, 복잡한 요청의 의도 확인, 스펙 정리, CLI 배정, 워커 관리, 보고 취합. 코드는 고치지 않음 |
 | 워커 세션 | 작업마다 git worktree로 격리해 구현·테스트·PR 생성 |
 | `forge` | 작업 단계·게이트·상태·증거·vault 게시. `steward`는 호출만 함 |
-| `steward status` | 단일 터미널 상태 뷰. 확인 필요 항목·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시(별도 앱 불필요) |
+| `steward status` | 단일 터미널 상태 뷰. 확인 필요 항목·워커·세션 컨텍스트 사용량·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시(별도 앱 불필요) |
 
 ## 기능
 
@@ -96,6 +96,10 @@ cd steward
 | `cliCommands` | 없음 | `worker run`이 그 CLI로 인정할 실행 파일 이름(경로 아님). 예: `{"agy": "agy-run"}`. cursor는 설정이 없어도 `cursor-agent`를 씁니다 |
 | `workerAllowedTools` | 아래 기본 목록 | `worker start`(headless)가 워커 CLI에 `--allowedTools`로 넘길 CLI별 목록. 지금은 `claude`만 받고, 있으면 기본 목록을 통째로 바꿈. 예: `{"claude": ["Bash(npm test)", "Bash(git commit -m:*)"]}`. 형식이 깨진 항목(빈 항목·앞뒤 공백·`-`로 시작·쉼표·줄바꿈·제어 문자, 괄호가 맞지 않거나(`Bash(make test`) 닫는 괄호 뒤에 글자가 더 있는 항목(`Bash(ls)x`), 빈 목록, 모르거나 아직 지원하지 않는 CLI 키)만 설정 오류이고, 넓은 항목(셸 전체·git push·셸·인터프리터·네트워크 명령·앞이나 중간 와일드카드)은 허용하되 `worker start`가 경고합니다(아래 [worker start](#worker-start-관리-세션의-워커-띄우기)의 허용 도구 참고). 관리 세션 hook과는 관계없음 |
 | `notify` | 꺼짐 | 선택적 Slack 알림. 아래 [Slack 알림](#slack-알림-선택) 참고 |
+| `sessionLogRoots` | `{"claude": "~/.claude/projects", "codex": "~/.codex/sessions"}` | CLI별 세션 기록(transcript·rollout) 루트. 키는 `claude`·`codex`만 받고, 주지 않은 키는 기본값을 씁니다. steward는 이 루트 아래(심볼릭 링크를 푼 실제 경로 기준)의 기록만 엽니다. 루트·홈 자체는 설정 오류 |
+| `contextWindows` | 없음 | 모델 이름(정확 일치)별 컨텍스트 창 크기(토큰, 양수). 기본 표·기록 값보다 우선합니다. 예: `{"claude-opus-5-5": 200000}` |
+| `contextWarnPercent` | `60` | 이 사용률(%) 이상이면 `status`의 context를 노랑으로 표시(1~100) |
+| `contextAttentionPercent` | `80` | 이 사용률(%) 이상이면 빨강으로 표시하고, 관리 세션은 Attention `context_high`로 올림(1~100, `contextWarnPercent` 이상이어야 함) |
 
 경로 값은 절대 경로나 `~/`로 시작해야 합니다. 상태 파일에는 브랜치·경로·커밋 SHA 같은 메타데이터만 기록하고 코드 본문은 저장하지 않습니다.
 상태 파일에는 저장소의 절대 경로가 들어가 회사 프로젝트 이름이 남을 수 있으므로, 상태 폴더는 백업·클라우드 동기화 대상에 넣지 마세요.
@@ -140,7 +144,7 @@ steward status                      # 한 번 출력
 steward status --watch              # 실시간 대시보드(2초마다 갱신, Ctrl+C로 종료)
 steward status -w --interval 5s     # 갱신 주기 변경
 steward status --compact            # 한 줄 요약(프롬프트·tmux 상태줄·터미널 상단용)
-# steward | attention 1 | workers 3(Running1 Agent-review1 Human-review1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
+# steward | attention 1 | workers 3(Running1 Agent-review1 Human-review1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2 | ctx 72%
 steward status --json               # 기계용 스냅샷
 steward status --repo ~/src/app --events 20
 ```
@@ -149,8 +153,8 @@ steward status --repo ~/src/app --events 20
 | --- | --- |
 | `--watch`, `-w` | 실시간 대시보드. stdout이 터미널이면 대체 화면을 쓰고 커서를 숨긴 뒤, 끝날 때(Ctrl+C·SIGTERM) 원래 화면과 커서를 되돌리고 종료 코드 0으로 끝납니다. 터미널이 아니면 프레임을 차례로 출력합니다 |
 | `--interval <기간>` | `--watch` 갱신 주기(기본 `2s`). 0 이하·형식 오류는 사용법 오류(2) |
-| `--compact` | 한 줄 요약. `--json`·`--watch`와 함께 쓸 수 없습니다 |
-| `--json` | `version`(1), `generatedAt`(UTC RFC3339), `attention`, `workers`, `clis`, `repo`, `worktrees`, `events`, `errors`를 담은 스냅샷. 이벤트는 최신순입니다 |
+| `--compact` | 한 줄 요약. 비율을 계산한 관리 세션이 있으면 끝에 `ctx 72%`(여러 개면 가장 높은 값)를 붙입니다. `--json`·`--watch`와 함께 쓸 수 없습니다 |
+| `--json` | `version`(1), `generatedAt`(UTC RFC3339), `attention`, `workers`, `sessions`, `clis`, `repo`, `worktrees`, `events`, `errors`를 담은 스냅샷. 이벤트는 최신순입니다. `sessions[]`는 `role`, `slug`, `cli`, `model`, `sessionId`, `contextTokens`, `contextWindow`, `percent`, `lastActive`, `transcriptPath`(홈은 `~`로 줄임)이고, 모르는 값은 `null`(문자열은 빈 값)입니다 |
 | `--no-color` | 색상 끔. stdout이 터미널이 아니거나 `NO_COLOR` 환경 변수가 있으면 자동으로 끕니다 |
 | `--width <칸>` | 화면 폭. 주지 않으면 터미널 열 수(`--watch`는 창 크기가 바뀌면 다음 프레임부터 따름), 터미널이 아니면 `COLUMNS`, 그것도 없으면 100. 60보다 좁게는 그리지 않습니다 |
 | `--repo <경로>` | worktree를 볼 저장소(기본 현재 폴더). git 저장소 밖이면 실패하지 않고 "Not inside a git repo"로 표시합니다 |
@@ -159,13 +163,14 @@ steward status --repo ~/src/app --events 20
 화면 구성(화면 글자는 영어로 출력합니다):
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
 3. **Workers(워커)** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
-4. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
-5. **Git worktrees** — 현재 저장소의 `steward/` worktree, 정리 가능 여부(`wt clean` dry-run과 같은 판단), 경로, 사유
+4. **Sessions(세션 컨텍스트)** — 관리 세션과 완료되지 않은 워커의 컨텍스트 사용량. 열은 role(`manager`·`worker`), slug(관리 세션은 작업 폴더 이름), CLI, context, last active입니다. 아래 [세션 컨텍스트](#세션-컨텍스트-sessions) 참고
+5. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
+6. **Git worktrees** — 현재 저장소의 `steward/` worktree, 정리 가능 여부(`wt clean` dry-run과 같은 판단), 경로, 사유
+7. **Recent events(최근 이벤트)** — `events.jsonl`의 최근 N건(KST 시각, 종류, slug, 요약)
 
 글자는 자르지 않습니다. 표의 마지막 열과 다음 할 일 줄이 화면 폭을 넘으면 공백이나 `/` 뒤에서 끊어 그 열 위치에 맞춰 다음 줄로 이어 씁니다.
-6. **Recent events(최근 이벤트)** — `events.jsonl`의 최근 N건(KST 시각, 종류, slug, 요약)
 
 상태 파일 하나가 손상돼도 화면은 멈추지 않고 Attention에 `state error`로 표시합니다(파일은 옮기지 않음).
 
@@ -175,6 +180,27 @@ tmux 상태줄 예시:
 set -g status-right '#(steward status --compact --no-color)'
 set -g status-interval 10
 ```
+
+#### 세션 컨텍스트 (Sessions)
+
+```
+■ Sessions (3) ──────────────────────────────────────────
+  role     slug       CLI     context                         last active
+  manager  steward    claude  [████████░░] 85% (170k/200k)    2m ago
+  worker   fix-login  claude  [██████░░░░] 62% (124k/200k)    5m ago
+  worker   ui         cursor  unknown                         -
+```
+
+- **관리 세션**: `steward hook pre-tool-use`가 도구 호출마다 입력의 `session_id`·`transcript_path`·`cwd`를 상태 폴더의 `sessions.json`에 남깁니다. `transcript_path`가 claude 세션 기록 루트(`sessionLogRoots.claude`) 아래일 때만 남기고, 같은 세션은 60초 안에 다시 쓰지 않으며, 잠금을 못 잡으면 기다리지 않고 건너뜁니다. 기록 실패는 hook 판정과 종료 코드에 영향을 주지 않고, hook은 기록 내용을 읽지 않습니다. `status`는 `lastSeen`이 30분 안인 관리 세션만 최근 순으로 보여 줍니다.
+- **워커 세션**: 완료가 아닌 워커마다 worktree 경로로 기록을 찾습니다. 워커 기록에 `session`이 있으면 그 id의 기록을 먼저 찾습니다.
+  - claude: `<claude 루트>/<worktree 경로의 영문·숫자 밖 글자를 -로 바꾼 이름>/` 아래 가장 최근 `.jsonl`(예전 서브에이전트 파일 `agent-*.jsonl`은 제외)
+  - codex: `<codex 루트>/YYYY/MM/DD/rollout-*.jsonl` 중 최근 7일 폴더에서 첫 줄 `session_meta.cwd`가 worktree인 가장 최근 파일
+  - agy·cursor: `unknown`
+- **읽는 값**: 기록 끝 256KB만 읽어 claude는 마지막 assistant 줄의 `usage`(`input_tokens + cache_read_input_tokens + cache_creation_input_tokens`)와 모델, codex는 마지막 `token_count`의 `last_token_usage.input_tokens`와 `model_context_window`를 씁니다. 깨진 줄은 건너뜁니다. 메시지 본문은 화면·`--json`·상태 폴더 어디에도 옮기지 않습니다(숫자·모델 이름·시각·`~`로 줄인 경로만).
+- **창 크기**: 설정 `contextWindows`(모델 이름 정확 일치) → 이름 끝 `[1m]`(워커 기록의 모델 포함)이면 1,000,000 → codex는 기록의 `model_context_window` → claude 기본 표(200,000 토큰으로 확인된 `claude-opus-4-6`·`claude-opus-4-5`·`claude-opus-4-1`·`claude-opus-4`·`claude-sonnet-4-6`·`claude-sonnet-4-5`·`claude-sonnet-4`·`claude-haiku-4-5`·`claude-3-7-sonnet`·`claude-3-5-sonnet`·`claude-3-5-haiku`·`claude-3-opus`·`claude-3-haiku`, 날짜 접미사 포함) 순입니다. 기본 표의 모델인데 200,000보다 많이 쓰고 있으면 1M 창 세션으로 봅니다. 표에 없는 모델은 추정하지 않고 토큰 수만 보여 주므로(`124k`), 비율이 필요하면 `contextWindows`에 넣습니다.
+- **색**: `contextWarnPercent`(기본 60%) 이상 노랑, `contextAttentionPercent`(기본 80%) 이상 빨강. 관리 세션이 `contextAttentionPercent` 이상이면 Attention `context_high`도 올립니다. 기록을 못 찾으면 `unknown`입니다.
+- **`--watch`**: 기록 파일의 크기와 수정 시각이 지난 프레임과 같으면 다시 읽지 않습니다.
+- **보안**: 기록 파일은 `sessionLogRoots` 루트 아래(심볼릭 링크를 푼 실제 경로 기준)일 때만 엽니다. `sessions.json`의 경로가 루트 밖을 가리키면 `unknown`으로 표시합니다.
 
 ### 이벤트 로그 (events.jsonl)
 
