@@ -1,0 +1,8 @@
+{"timestamp":"2026-12-21T04:00:00Z","type":"session_meta","payload":{"id":"0199-codex-session","timestamp":"2026-12-21T04:00:00Z","cwd":"{{CWD}}","originator":"codex_cli_rs","cli_version":"0.50.0","instructions":"fixture"}}
+{"timestamp":"2026-12-21T04:00:01Z","type":"turn_context","payload":{"cwd":"{{CWD}}","model":"gpt-6.1-sol","approval_policy":"never"}}
+{"timestamp":"2026-12-21T04:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"SECRET-BODY"}]}}
+{"timestamp":"2026-12-21T04:00:03Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
+{"timestamp":"2026-12-21T04:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":90000,"output_tokens":2000},"last_token_usage":{"input_tokens":30000,"cached_input_tokens":20000,"output_tokens":500},"model_context_window":272000}}}
+{"timestamp":"2026-12-21T04:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":190000,"output_tokens":4000},"last_token_usage":{"input_tokens":136000,"cached_input_tokens":100000,"output_tokens":800},"model_context_window":272000}}}
+{"timestamp":"2026-12-21T04:00:06Z","type":"event_msg","payload":{"type":"agent_message","message":"done"}}
+broken {"type":"event_msg"
