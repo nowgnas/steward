@@ -483,11 +483,14 @@ func resolveExisting(p string) string {
 	}
 }
 
-// ValidateWorkerAllowedTools는 설정 workerAllowedTools를 확인한다. 지금은 claude 키만 받는다.
+// ValidateWorkerAllowedTools는 설정 workerAllowedTools의 형식을 확인한다. 지금은 claude 키만 받는다.
 //
-// 항목은 쉼표로 이어 `--allowedTools` 값 하나로 넘기므로 쉼표·줄바꿈·제어 문자와 '-'로 시작하는 항목은
-// 받지 않는다(규칙이 쪼개지거나 옵션으로 읽힌다). 셸 명령 전체를 여는 규칙(`Bash`, `Bash(*)`, `Bash(:*)` 등)과
-// git push를 허용하게 되는 규칙(`Bash(git push:*)`, `Bash(git:*)` 등)도 받지 않는다.
+// 형식이 깨진 항목만 설정 오류다. 항목은 쉼표로 이어 `--allowedTools` 값 하나로 넘기므로 쉼표·줄바꿈·제어
+// 문자와 '-'로 시작하는 항목은 받지 않는다(규칙이 쪼개지거나 옵션으로 읽힌다). 빈 항목·앞뒤 공백·빈 목록,
+// 모르는 CLI 키와 아직 지원하지 않는 CLI 키도 오류다.
+//
+// 넓은 권한(셸 전체, 셸·인터프리터·네트워크 명령, git push, 앞·중간 와일드카드)은 사용자가 자기 설정에서
+// 승인하는 것이므로 막지 않는다. WorkerAllowedToolsWarnings로 경고만 낸다.
 func ValidateWorkerAllowedTools(m map[string][]string) error {
 	for cli, tools := range m {
 		if cli != CLIClaude {
@@ -508,7 +511,7 @@ func ValidateWorkerAllowedTools(m map[string][]string) error {
 	return nil
 }
 
-// checkWorkerTool은 workerAllowedTools 항목 하나를 확인한다.
+// checkWorkerTool은 workerAllowedTools 항목 하나의 형식을 확인한다.
 func checkWorkerTool(t string) error {
 	if strings.TrimSpace(t) == "" {
 		return errors.New("빈 항목입니다")
@@ -521,31 +524,85 @@ func checkWorkerTool(t string) error {
 			return errors.New("쉼표·줄바꿈·제어 문자는 쓸 수 없습니다(항목마다 하나씩 적으세요)")
 		}
 	}
+	return nil
+}
+
+// workerToolShells는 임의 명령을 실행하게 하는 셸·인터프리터·명령 실행기다(Bash 규칙의 첫 단어로 비교).
+var workerToolShells = map[string]bool{
+	"bash": true, "sh": true, "zsh": true, "fish": true, "dash": true, "ksh": true, "csh": true, "tcsh": true,
+	"env": true, "eval": true, "exec": true, "xargs": true, "sudo": true, "nohup": true, "command": true,
+	"python": true, "python3": true, "node": true, "deno": true, "bun": true, "npx": true, "perl": true,
+	"ruby": true, "php": true, "lua": true, "osascript": true,
+}
+
+// workerToolNetwork는 네트워크에 접속하는 명령이다(Bash 규칙의 첫 단어로 비교).
+var workerToolNetwork = map[string]bool{
+	"curl": true, "wget": true, "nc": true, "ncat": true, "netcat": true, "ssh": true, "scp": true,
+	"sftp": true, "rsync": true, "ftp": true, "telnet": true,
+}
+
+// WorkerAllowedToolsWarnings는 cli 워커에 넘길 허용 도구 중 넓은 권한을 여는 항목마다 경고 한 줄을 돌려준다.
+// 형식 확인은 ValidateWorkerAllowedTools가 하고, 여기서는 동작을 막지 않는다. 경고 대상:
+//   - 제한 없는 Bash(`Bash`, `Bash(*)`, `Bash(:*)`)
+//   - git push를 허용할 수 있는 항목(`Bash(git push:*)`, `Bash(git:*)`, `Bash(git pu*)`, `Bash(git -c:*)` 등)
+//   - 셸·인터프리터·네트워크 명령으로 시작하는 항목(`Bash(bash:*)`, `Bash(env:*)`, `Bash(curl:*)` 등)
+//   - 패턴 앞이나 중간에 와일드카드가 있는 항목(`Bash(git * main)`, `Bash(* --version)`)
+//
+// 첫 단어로만 판단하는 휴리스틱이라 모든 위험을 찾지는 못한다(예: 테스트 명령이 실행하는 코드).
+func WorkerAllowedToolsWarnings(cli string, tools []string) []string {
+	var out []string
+	for _, t := range tools {
+		if reasons := workerToolRisks(t); len(reasons) > 0 {
+			out = append(out, fmt.Sprintf("workerAllowedTools.%s의 %q는 %s", cli, t, strings.Join(reasons, "; ")))
+		}
+	}
+	return out
+}
+
+// workerToolRisks는 항목 하나가 넓은 권한을 여는 이유들을 돌려준다(없으면 nil).
+func workerToolRisks(t string) []string {
+	const unrestricted = "셸 명령 전체를 허용합니다"
 	name, rest, hasArgs := strings.Cut(t, "(")
 	if !strings.EqualFold(strings.TrimSpace(name), "Bash") {
 		return nil
 	}
 	if !hasArgs {
-		return errors.New("셸 명령 전체를 허용합니다. Bash(make test)처럼 명령을 적으세요")
+		return []string{unrestricted}
 	}
 	cmd := strings.Join(strings.Fields(strings.ToLower(strings.TrimSuffix(rest, ")"))), " ")
-	if f := strings.Fields(cmd); len(f) > 0 && f[0] == "git" && strings.Contains(cmd, "push") {
-		return errors.New("git push는 허용할 수 없습니다")
-	}
-	// 끝의 와일드카드(`:*`, `*`)를 떼어 낸 접두사가 비었거나 "git push"의 앞부분이면
-	// 모든 명령 또는 git push까지 허용하게 된다.
+	// 끝의 와일드카드(`:*`, `*`) 하나는 접두사 매칭이다. 떼어 낸 뒤에도 `*`가 남으면 앞·중간 와일드카드다.
 	prefix, wild := strings.CutSuffix(cmd, ":*")
 	if !wild {
 		prefix, wild = strings.CutSuffix(cmd, "*")
 	}
 	prefix = strings.TrimSpace(prefix)
-	switch {
-	case cmd == "" || (wild && prefix == ""):
-		return errors.New("셸 명령 전체를 허용합니다. Bash(make test)처럼 명령을 적으세요")
-	case wild && strings.HasPrefix("git push", prefix):
-		return errors.New("git push까지 허용합니다. Bash(git commit:*)처럼 하위 명령을 적으세요")
+	if prefix == "" {
+		return []string{unrestricted}
 	}
-	return nil
+	inner := strings.Contains(prefix, "*")
+	fields := strings.Fields(prefix)
+	first := filepath.Base(strings.TrimSuffix(fields[0], ":"))
+
+	var reasons []string
+	// git push가 되는 경우: git(또는 첫 단어 와일드카드) 뒤에 push가 들어 있음, 접두사가 "git push"의
+	// 앞부분(`git:*`, `git pu*`), git 뒤가 와일드카드이거나 전역 옵션만 있음(`git -c:*`, `git -C x:*`),
+	// git 뒤 중간 와일드카드(`git * main`).
+	gitPush := ((first == "git" || strings.Contains(first, "*")) && strings.Contains(cmd, "push")) ||
+		(wild && strings.HasPrefix("git push", prefix)) ||
+		(first == "git" && (inner || (wild && (len(fields) == 1 || strings.HasPrefix(fields[1], "-")))))
+	if gitPush {
+		reasons = append(reasons, "git push를 허용할 수 있습니다")
+	}
+	switch {
+	case workerToolNetwork[first]:
+		reasons = append(reasons, "네트워크 명령을 허용합니다")
+	case workerToolShells[first]:
+		reasons = append(reasons, "셸·인터프리터로 임의 명령을 실행하게 합니다")
+	}
+	if inner {
+		reasons = append(reasons, "패턴 앞이나 중간의 와일드카드로 의도보다 넓게 매칭됩니다")
+	}
+	return reasons
 }
 
 // judgedTools는 hook이 입력을 직접 판정하는 도구다. allowedTools로 통째로 허용하면 판정이 우회된다.
