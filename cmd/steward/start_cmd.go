@@ -34,13 +34,17 @@ type startPlan struct {
 	promptPath  string
 	prompt      string
 	mode        string
-	argv        []string
+	argv        []string // 명령 확인(CheckCommand)에 넘기는 명령
 	promptIdx   int
 	logPath     string // headless
 	term        string // terminal
 	tabCmd      string // terminal
 	snapshot    string // terminal: 지시문 사본 경로(dry-run이면 예정 경로)
 	launcher    []string
+	// forgeStateDir는 쓰기 허용으로 덧붙일 forge 상태 폴더다(없으면 빈 값).
+	forgeStateDir string
+	// shownArgv는 headless에서 forge 상태 폴더까지 덧붙인 실제 실행 명령이다(dry-run 출력용).
+	shownArgv []string
 }
 
 func (a app) workerStart(args []string) int {
@@ -128,12 +132,17 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 		return startPlan{}, err
 	}
 	// 메인 체크아웃·기록 없는 worktree에서는 띄우지 않는다(실행 때 worker run도 다시 확인한다).
-	if _, err := worktree.LookupWorker(context.Background(), p.w.Worktree, cfg.StateDir); err != nil {
+	rec, err := worktree.LookupWorker(context.Background(), p.w.Worktree, cfg.StateDir)
+	if err != nil {
 		return startPlan{}, err
 	}
+	// worktree가 forge에 연결돼 있으면 forge 상태 폴더 하나만 쓰기 허용 경로로 덧붙인다(dry-run에도 보임).
+	p.forgeStateDir = a.findForgeStateDir(p.w.CLI, p.w.Worktree, untrustedRoots(cfg, rec))
 
 	if mode == worker.ModeHeadless {
 		p.logPath = filepath.Join(cfg.StateDir, logsDirName, slug+".log")
+		// 실행할 때는 execWorker가 명령 확인 뒤 같은 경로를 덧붙인다. 여기 argv는 보여 주기용이다.
+		p.shownArgv, _ = worker.AddForgeStateDir(p.w.CLI, p.argv, p.promptIdx, p.forgeStateDir)
 		return p, nil
 	}
 	exists := a.appExists
@@ -156,11 +165,43 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 			return startPlan{}, err
 		}
 	}
-	if p.tabCmd, err = worker.TabCommand(exe, p.w.CLI, p.w.Worktree, p.argv, p.promptIdx, p.snapshot); err != nil {
+	// 탭의 worker run은 실행할 때 forge 상태 폴더를 다시 찾아 덧붙인다(--forge-state).
+	if p.tabCmd, err = worker.TabCommand(exe, p.w.CLI, p.w.Worktree, p.argv, p.promptIdx, p.snapshot,
+		worker.SupportsForgeStateDir(p.w.CLI)); err != nil {
 		return startPlan{}, err
 	}
 	p.launcher = worker.TerminalLauncher(p.term, "worker:"+slug, p.w.Worktree, p.tabCmd)
 	return p, nil
+}
+
+// untrustedRoots는 관리 세션(상태 폴더·allowedWritePaths)이나 워커(저장소·worktree)가 쓸 수 있는 곳이다.
+// 그 아래의 실행 파일(워커 CLI·forge)은 쓰지 않는다.
+func untrustedRoots(cfg config.Config, rec state.Worktree) []string {
+	return append([]string{cfg.StateDir, rec.RepoRoot, filepath.Dir(rec.Path), cfg.WorktreeDir}, cfg.AllowedWritePaths...)
+}
+
+// findForgeStateDir는 dir(worktree)의 forge 상태 폴더를 찾는다. cli가 지원하지 않으면 찾지 않는다.
+// forge가 없거나 실패하거나 경로를 쓸 수 없으면 stderr에 경고 한 줄만 남기고 빈 값을 돌려준다(워커는 그대로 띄움).
+func (a app) findForgeStateDir(cli, dir string, untrusted []string) string {
+	if !worker.SupportsForgeStateDir(cli) {
+		return ""
+	}
+	run := a.forgeState
+	if run == nil {
+		run = func(dir string) (string, error) {
+			exe, err := worker.ResolveCommand("forge", untrusted, nil)
+			if err != nil {
+				return "", err
+			}
+			return worker.RunForgeStatePath(exe, dir)
+		}
+	}
+	p, err := worker.ForgeStateDir(dir, run)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "steward: forge 상태 폴더를 쓰기 허용하지 않습니다: %v\n", err)
+		return ""
+	}
+	return p
 }
 
 // checkNotRunning은 worker start 전에 같은 worktree에서 워커가 실행 중인지 본다. 실행 잠금을 잠깐 잡아
@@ -218,10 +259,18 @@ func (a app) printPlan(p startPlan) {
 	fmt.Fprintf(a.stdout, "모델:     %s (출처: %s)\n", p.model, p.modelSource)
 	fmt.Fprintf(a.stdout, "worktree: %s\n", p.w.Worktree)
 	fmt.Fprintf(a.stdout, "지시문:   %s (%d바이트)\n", p.promptPath, len(p.prompt))
+	switch {
+	case !worker.SupportsForgeStateDir(p.w.CLI):
+		fmt.Fprintf(a.stdout, "forge:    %s는 쓰기 허용 경로를 덧붙이지 않습니다\n", p.w.CLI)
+	case p.forgeStateDir != "":
+		fmt.Fprintf(a.stdout, "forge:    %s (--add-dir로 쓰기 허용)\n", p.forgeStateDir)
+	default:
+		fmt.Fprintln(a.stdout, "forge:    없음(덧붙이지 않음)")
+	}
 	if p.mode == worker.ModeHeadless {
 		fmt.Fprintf(a.stdout, "모드:     %s\n", p.mode)
 		fmt.Fprintf(a.stdout, "로그:     %s\n", p.logPath)
-		fmt.Fprintf(a.stdout, "명령:     %s\n", worker.ShellJoin(p.argv))
+		fmt.Fprintf(a.stdout, "명령:     %s\n", worker.ShellJoin(p.shownArgv))
 		fmt.Fprintln(a.stdout, "(dry-run: 실행하지 않았습니다. 실제로는 steward worker run과 같은 경로로 실행합니다)")
 		return
 	}
@@ -245,7 +294,7 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 	fmt.Fprintf(a.stdout, "워커 %s(%s, %s)를 헤드리스로 실행합니다. 로그: %s\n", p.w.Slug, p.w.CLI, p.model, p.logPath)
 	// stdin은 비워 둔다(claude -p 등이 관리 세션의 입력을 기다리지 않게).
 	code := a.execWorker(cfg, workerExec{
-		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv,
+		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv, forgeStateDir: p.forgeStateDir,
 		stdin: strings.NewReader(""), stdout: logf, stderr: logf,
 	})
 	fmt.Fprintf(logf, "=== 종료 코드 %d ===\n", code)

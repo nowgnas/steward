@@ -13,14 +13,129 @@ import (
 	"time"
 
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/worker"
 )
 
+// noForge는 forge가 없는 PC처럼 동작한다(이 PC의 실제 forge를 테스트에서 실행하지 않게 한다).
+func noForge(string) (string, error) {
+	return "", errors.New("PATH에서 forge를 찾을 수 없습니다")
+}
+
 func runStart(appExists func(string) bool, args ...string) (int, string, string) {
+	return runStartForge(noForge, appExists, args...)
+}
+
+func runStartForge(forge worker.ForgeStateFunc, appExists func(string) bool, args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr,
-		now: func() time.Time { return fixedNow }, appExists: appExists}
+		now: func() time.Time { return fixedNow }, appExists: appExists, forgeState: forge}
 	code := a.run(append([]string{"worker", "start"}, args...))
 	return code, stdout.String(), stderr.String()
+}
+
+// TestWorkerStartForgeState는 worktree가 forge에 연결돼 있으면 forge 상태 폴더 하나만 --add-dir로 덧붙여
+// dry-run에 보이고 headless 실행 명령에도 들어가며, forge가 없으면 경고 한 줄만 남기고 그대로 띄우는지 확인한다.
+func TestWorkerStartForgeState(t *testing.T) {
+	wt, bin, prompt := startEnv(t)
+	t.Setenv("STEWARD_TERMINAL", "")
+	forgeDir := t.TempDir()
+	var ranIn []string
+	forge := func(dir string) (string, error) {
+		ranIn = append(ranIn, dir)
+		return "\n" + forgeDir + "\n", nil
+	}
+	all := func(string) bool { return true }
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"codex headless", []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
+			"forge:    " + forgeDir + " (--add-dir로 쓰기 허용)",
+			"명령:     codex exec --add-dir " + forgeDir + " -m gpt-6.1-sol --sandbox workspace-write '# 작업",
+		}},
+		{"claude headless", []string{"job2", "--prompt-file", prompt, "--dry-run"}, []string{
+			"명령:     claude -p '# 작업",
+			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --add-dir " + forgeDir + "\n",
+		}},
+		{"codex terminal", []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
+			"forge:    " + forgeDir + " (--add-dir로 쓰기 허용)",
+			"--forge-state -- codex -m gpt-6.1-sol \"$(cat ",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, stderr := runStartForge(forge, all, tc.args...)
+			if code != exitOK || stderr != "" {
+				t.Fatalf("code=%d stderr=%q", code, stderr)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(out, w) {
+					t.Errorf("출력에 %q 없음:\n%s", w, out)
+				}
+			}
+			if n := strings.Count(out, "--add-dir "+forgeDir); tc.name != "codex terminal" && n != 1 {
+				t.Errorf("--add-dir가 %d번:\n%s", n, out)
+			}
+		})
+	}
+	if len(ranIn) == 0 || !samePath(ranIn[0], wt) {
+		t.Fatalf("forge를 worktree에서 실행해야 함: %q", ranIn)
+	}
+
+	// forge가 없으면 경고 한 줄만 남기고 경로 없이 조립한다.
+	code, out, stderr := runStart(nil, "job", "--prompt-file", prompt, "--dry-run")
+	if code != exitOK || strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "forge 상태 폴더를 쓰기 허용하지 않습니다") {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if strings.Contains(out, "--add-dir") || !strings.Contains(out, "forge:    없음") {
+		t.Fatalf("forge 없이 --add-dir가 들어감:\n%s", out)
+	}
+
+	// headless 실행: 명령 확인을 통과하고 워커가 --add-dir <경로>를 받는다.
+	writeScript(t, bin, "codex", `for a in "$@"; do printf '[%s]\n' "$a"; done`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	if code, _, stderr := runStartForge(forge, nil, "job", "--prompt-file", prompt); code != exitOK {
+		t.Fatalf("headless: code=%d stderr=%q", code, stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "logs", "job.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := "[exec]\n[--add-dir]\n[" + forgeDir + "]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업"; !strings.Contains(string(data), w) {
+		t.Fatalf("로그에 %q 없음:\n%s", w, data)
+	}
+}
+
+// TestWorkerRunForgeState는 worker run --forge-state가 실행 직전에 forge 상태 폴더를 찾아 덧붙이고,
+// 사용자가 직접 넘긴 --add-dir는 여전히 거부하는지 확인한다.
+func TestWorkerRunForgeState(t *testing.T) {
+	wt, bin := workerEnv(t)
+	forgeDir := t.TempDir()
+	writeScript(t, bin, "claude", `for a in "$@"; do printf '[%s]\n' "$a"; done`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	run := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, now: func() time.Time { return fixedNow },
+			forgeState: func(string) (string, error) { return forgeDir + "\n", nil }}
+		code := a.run(append([]string{"worker", "run", "--cli", "claude", "--dir", wt}, args...))
+		return code, stdout.String(), stderr.String()
+	}
+	code, out, stderr := run("--forge-state", "--", "claude", "--model", "m", "지시문")
+	if code != exitOK {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if want := "[--model]\n[m]\n[지시문]\n[--add-dir]\n[" + forgeDir + "]\n"; out != want {
+		t.Fatalf("out=%q want %q", out, want)
+	}
+	// --forge-state가 없으면 덧붙이지 않는다.
+	if code, out, _ := run("--", "claude", "x"); code != exitOK || strings.Contains(out, "--add-dir") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+	// 사용자가 넘긴 --add-dir는 (forge 경로여도) 거부한다.
+	if code, _, _ := run("--forge-state", "--", "claude", "--add-dir", forgeDir); code != exitUsage {
+		t.Fatalf("--add-dir 직접 지정: code=%d", code)
+	}
 }
 
 // startEnv는 worktree "job"(codex, 모델 없음)·"job2"(claude, 모델 기록)의 워커 기록과 notes/ 아래 지시문을 만든다.
