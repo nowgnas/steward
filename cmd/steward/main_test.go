@@ -24,7 +24,12 @@ import (
 // isolate는 사용자 설정·상태 폴더를 읽지 않도록 환경을 임시 경로로 돌린다.
 func isolate(t *testing.T) {
 	t.Helper()
-	home := t.TempDir()
+	// 심볼릭 링크를 푼 경로를 HOME으로 쓴다. macOS의 임시 폴더는 /var → /private/var 링크라서,
+	// 풀지 않으면 코드가 푼 경로와 테스트가 기대한 경로가 어긋난다.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_STATE_HOME", "")
@@ -267,14 +272,24 @@ func workerEnv(t *testing.T) (wtPath, binDir string) {
 	return res.Path, t.TempDir()
 }
 
-// basePath는 git·sh만 있는 PATH다. 이 PC에 설치된 실제 claude·codex가 테스트에서 실행되지 않게 한다.
+// basePath는 git과 시스템 기본 도구(/usr/bin, /bin)만 있는 PATH다.
+// 이 PC에 설치된 실제 claude·codex가 테스트에서 실행되지 않게 한다.
+// macOS는 sed·awk·grep 같은 도구가 /bin이 아닌 /usr/bin에 있어서 /usr/bin도 넣는다.
 func basePath(t *testing.T) string {
 	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Dir(git) + string(os.PathListSeparator) + "/bin"
+	var dirs []string
+	seen := map[string]bool{}
+	for _, d := range []string{filepath.Dir(git), "/usr/bin", "/bin"} {
+		if !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
 }
 
 func writeScript(t *testing.T, dir, name, body string) string {
