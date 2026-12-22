@@ -12,7 +12,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 ## 할 수 있는 것
 
-- 읽기·조회: `Read`, `Grep`, `Glob`, `git status|log|diff|show`, `gh issue|pr view|list` 등
+- 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회는 저장소 설정의 외부 프로그램 실행을 막으려고 형태가 정해져 있다: `git -c core.fsmonitor= status`, `git log`(패치는 `--no-ext-diff --no-textconv`와 함께), `git diff|show --stat` 또는 `--no-ext-diff --no-textconv`를 붙인 형태
 - 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format`, `steward wt create|list|clean`, `steward repos [--json]`, `steward status [--compact|--json]`, `forge status|list|card|verify|task|confirm-plan`
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 

@@ -83,6 +83,9 @@ func CheckCommand(cli string, argv []string, commands map[string]string) error {
 			return fmt.Errorf("%w: %s 옵션은 쓸 수 없습니다. 워커는 확인한 worktree에서만 일합니다(--dir로 지정)", ErrCommandNotAllowed, f)
 		}
 	}
+	if f := privilegeFlag(cli, argv[1:]); f != "" {
+		return fmt.Errorf("%w: %s 옵션은 쓸 수 없습니다. 워커 샌드박스·권한 경계는 steward가 정합니다", ErrCommandNotAllowed, f)
+	}
 	return checkSessionArgs(cli, argv[1:])
 }
 
@@ -105,6 +108,43 @@ func dirFlag(cli, arg string) string {
 			return f
 		case len(f) == 2 && strings.HasPrefix(arg, f) && !strings.HasPrefix(arg, "--"):
 			return f
+		}
+	}
+	return ""
+}
+
+// privilegeFlag는 워커 샌드박스·권한 경계를 풀거나 설정 파일을 바꿔치기하는 옵션이면 그 이름을 돌려준다.
+// hook이 steward 명령을 전부 허용하므로, 이 검사가 없으면 관리 세션이 worker run으로
+// worktree 밖 쓰기가 가능한 워커를 띄울 수 있다. steward가 스스로 붙이는 옵션
+// (worker start의 --permission-mode acceptEdits, --sandbox workspace-write/enabled)은
+// CheckCommand를 거치지 않으므로 여기서는 사용자 인자만 본다.
+func privilegeFlag(cli string, args []string) string {
+	for i, arg := range args {
+		name, value, hasValue := strings.Cut(arg, "=")
+		next := ""
+		if !hasValue && i+1 < len(args) {
+			next = args[i+1]
+		}
+		switch {
+		case strings.HasPrefix(name, "--dangerously-"):
+			return name
+		case cli == config.CLIClaude && (name == "--settings" || name == "--mcp-config"):
+			return name
+		case cli == config.CLIClaude && name == "--permission-mode" &&
+			(value == "bypassPermissions" || next == "bypassPermissions"):
+			return name
+		case cli == config.CLICodex && (name == "--sandbox" || name == "-s") &&
+			(value == "danger-full-access" || next == "danger-full-access"):
+			return name
+		case cli == config.CLICodex && (name == "-c" || name == "--config") &&
+			(strings.Contains(value, "sandbox_mode") || strings.Contains(next, "sandbox_mode") ||
+				strings.Contains(value, "danger-full-access") || strings.Contains(next, "danger-full-access")):
+			return name
+		case cli == config.CLICursor && (name == "--force" || name == "--yolo" || arg == "-f"):
+			return name
+		case cli == config.CLICursor && name == "--sandbox" &&
+			(value == "disabled" || next == "disabled"):
+			return name
 		}
 	}
 	return ""

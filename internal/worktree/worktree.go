@@ -537,13 +537,14 @@ func (m *Manager) decideReason(ctx context.Context, w Info, includeFresh bool) (
 	case !w.Merged:
 		return ActionSkip, fmt.Sprintf("not merged into %s", m.base), ""
 	}
+	// 머지된 worktree라도 워커가 아직 쓰고 있으면 지우지 않는다(세션 cwd·브랜치 삭제 방지).
+	if busy := m.activeWorker(w); busy != "" {
+		return ActionSkip, busy, ""
+	}
 	freshReason := ""
 	if fresh, why, certain := m.isFresh(ctx, w); fresh {
 		if !includeFresh || !certain {
 			return ActionSkip, why, ""
-		}
-		if busy := m.activeWorker(w); busy != "" {
-			return ActionSkip, why + " — " + busy, ""
 		}
 		freshReason = why + " — cleaned via --include-fresh"
 	}
@@ -650,6 +651,10 @@ func (m *Manager) remove(ctx context.Context, it *CleanItem) error {
 	}
 	if err := recheckUnchanged(ctx, it); err != nil {
 		return err
+	}
+	// 판단과 삭제 사이에 워커가 이 worktree를 쓰기 시작했을 수 있다.
+	if busy := m.activeWorker(Info{Path: it.Path, Branch: it.Branch}); busy != "" {
+		return errors.New(busy)
 	}
 	if _, err := git(ctx, m.mainRoot, "worktree", "remove", it.Path); err != nil {
 		return fmt.Errorf("worktree 삭제 실패: %w", err)

@@ -360,6 +360,9 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 			if args[i] != "-C" || i+1 >= len(args) {
 				continue
 			}
+			if unsafePathArg(args[i+1]) {
+				return false
+			}
 			next := expandHome(args[i+1])
 			if !filepath.IsAbs(next) {
 				if !filepath.IsAbs(dir) {
@@ -383,6 +386,9 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 			if !hasValue {
 				v = a
 			}
+			if unsafePathArg(v) {
+				return false
+			}
 			v = expandHome(v)
 			if !strings.ContainsRune(v, '/') {
 				continue
@@ -399,6 +405,16 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 		}
 	}
 	return true
+}
+
+// unsafePathArg는 셸이 확장하는데 hook은 그대로 보는 경로 인자인지 본다.
+// glob(*?[...])과 ~user 형태는 검사한 경로와 실제 경로가 달라질 수 있어 판단 불가로 둔다.
+// 따옴표 안이라 실제로는 확장되지 않는 경우도 구분할 수 없어 함께 막는다.
+func unsafePathArg(s string) bool {
+	if strings.HasPrefix(s, "~") && s != "~" && !strings.HasPrefix(s, "~/") {
+		return true
+	}
+	return strings.ContainsAny(s, "*?[")
 }
 
 // expandHome은 셸이 하는 것처럼 단어 맨 앞의 ~/를 홈 디렉토리로 바꾼다.
@@ -455,7 +471,14 @@ func builtinAllowed(cmd string, args []string) bool {
 	case "steward":
 		return true
 	case "forge":
-		return len(args) > 0 && forgeSubcommands[args[0]]
+		return len(args) > 0 && forgeSubcommands[args[0]] &&
+			!anyArg(args[1:], func(a string) bool {
+				_, v, hasValue := strings.Cut(a, "=")
+				if !hasValue {
+					v = a
+				}
+				return unsafePathArg(v)
+			})
 	}
 	return false
 }
@@ -517,13 +540,23 @@ var gitReadSubcommands = map[string]bool{
 
 func allowGit(args []string) bool {
 	i := 0
+	fsmonitorOff := false
 	for i < len(args) {
 		a := args[i]
 		switch {
 		case a == "-C":
-			if i+1 >= len(args) {
+			if i+1 >= len(args) || unsafePathArg(args[i+1]) {
 				return false
 			}
+			i += 2
+			continue
+		case a == "-c":
+			// core.fsmonitor를 끄는 정확한 형태만 허용한다. 그 밖의 -c는 설정으로
+			// 명령을 실행시킬 수 있어(core.pager 등) 판단 불가로 둔다.
+			if i+1 >= len(args) || args[i+1] != "core.fsmonitor=" {
+				return false
+			}
+			fsmonitorOff = true
 			i += 2
 			continue
 		case gitGlobalFlags[a]:
@@ -542,9 +575,22 @@ func allowGit(args []string) bool {
 		return false
 	}
 	switch {
+	case sub == "status":
+		// 저장소 설정의 core.fsmonitor 프로그램이 실행되지 않게 끈 형태만 허용한다.
+		// worktree는 .git/config를 공유하므로 워커가 심은 설정도 여기서 막힌다.
+		return fsmonitorOff
 	case gitReadSubcommands[sub]:
 		// --ext-diff, --textconv는 설정된 외부 프로그램을 실행한다.
-		return !anyArg(rest, func(a string) bool { return isLong(a, "--ext-diff") || isLong(a, "--textconv") })
+		if anyArg(rest, func(a string) bool { return isLong(a, "--ext-diff") || isLong(a, "--textconv") }) {
+			return false
+		}
+		// 패치를 내는 형태는 저장소 설정의 diff.external·textconv 드라이버가
+		// 실행될 수 있어, 둘 다 끈 형태만 허용한다.
+		if gitPatchOutput(sub, rest) {
+			return anyArg(rest, func(a string) bool { return a == "--no-ext-diff" }) &&
+				anyArg(rest, func(a string) bool { return a == "--no-textconv" })
+		}
+		return true
 	case sub == "remote":
 		return allowGitRemote(rest)
 	case sub == "tag":
@@ -554,6 +600,29 @@ func allowGit(args []string) bool {
 	case sub == "worktree":
 		return len(rest) > 0 && rest[0] == "list" && !anyArg(rest[1:], func(a string) bool {
 			return !strings.HasPrefix(a, "-")
+		})
+	}
+	return false
+}
+
+// gitPatchOutput은 diff/show/log가 패치 본문을 내는 형태인지 본다.
+// 통계·이름만 내는 형태는 외부 diff·textconv를 거치지 않는다.
+func gitPatchOutput(sub string, rest []string) bool {
+	switch sub {
+	case "diff", "show":
+		return !anyArg(rest, func(a string) bool {
+			name, _, _ := strings.Cut(a, "=")
+			switch name {
+			case "--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary":
+				return true
+			}
+			return false
+		})
+	case "log":
+		return anyArg(rest, func(a string) bool {
+			name, _, _ := strings.Cut(a, "=")
+			return name == "-p" || name == "--patch" || name == "-u" || name == "--unified" ||
+				shortHas(a, "p")
 		})
 	}
 	return false

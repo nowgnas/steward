@@ -677,6 +677,38 @@ func TestUnrecordedMergedViaMergeCommitIsRemoved(t *testing.T) {
 	}
 }
 
+// TestCleanSkipsMergedWithActiveWorker는 머지된 worktree라도 완료 아닌 워커가
+// 쓰고 있으면 지우지 않는지 확인한다(세션 cwd·브랜치 삭제 방지).
+func TestCleanSkipsMergedWithActiveWorker(t *testing.T) {
+	repo := newRepo(t, "main")
+	p := filepath.Join(filepath.Dir(repo), "repo-wt", "worked")
+	run(t, repo, "worktree", "add", "-q", p, "-b", "steward/worked", "main")
+	commitIn(t, p, "w.txt", "w\n")
+	run(t, repo, "merge", "-q", "--no-ff", "-m", "merge worked", "steward/worked")
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	store := state.Open(stateDir)
+	err := store.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+		return []state.Worker{{Slug: "worked", CLI: "codex", Status: "review", Worktree: p,
+			RepoRoot: repo, Branch: "steward/worked"}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newManager(t, repo, stateDir)
+	rep, err := m.Clean(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip ||
+		!strings.Contains(rep.Items[0].Reason, "worker worked is review") {
+		t.Fatalf("실행 중인 워커의 머지된 worktree는 건너뛰어야 함: %+v", rep.Items)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("worktree가 지워짐")
+	}
+}
+
 func TestRemoveRechecksBeforeDelete(t *testing.T) {
 	ctx := context.Background()
 	cases := map[string]func(t *testing.T, path string){

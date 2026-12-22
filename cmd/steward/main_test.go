@@ -103,7 +103,7 @@ func TestHookDenyExitsZero(t *testing.T) {
 		t.Fatalf("차단 JSON이 아님: %q", out)
 	}
 
-	code, out, _ = runApp(`{"tool_name":"Bash","tool_input":{"command":"git status"}}`, "hook", "pre-tool-use")
+	code, out, _ = runApp(`{"tool_name":"Bash","tool_input":{"command":"git -c core.fsmonitor= status"}}`, "hook", "pre-tool-use")
 	if code != exitOK || out != "" {
 		t.Fatalf("허용은 출력 없이 0이어야 함: code=%d out=%q", code, out)
 	}

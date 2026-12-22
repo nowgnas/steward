@@ -37,7 +37,7 @@
 - 허용 명령: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `which`, `echo`, `printf`, `grep`, `rg`, `fd`, `stat`, `file`, `tree`, `date`, `uname`, `ps`, `true`, `false`, `find`(`-delete`·`-exec` 등 제외)
   - 쓰기·실행 옵션은 차단: `rg --pre`, `fd -x/-X/--exec*`, `tree -o/--output/-R`, `file -C/--compile`, `date -s/--set`. GNU 긴 옵션 약어(`--compi`, `--se` 등)도 접두어로 막습니다.
   - `env`는 토큰이 든 환경 변수를 그대로 출력하므로 허용하지 않습니다.
-- `git`: `status`, `log`, `diff`, `show`, `rev-parse`, `ls-files`(`--output`, `--ext-diff`, `--textconv` 제외), `remote`(인자 없이 이름 목록만. `-v`·`show`·`get-url`은 토큰이 든 URL을 출력해 차단), `tag`(목록), `branch`(목록), `worktree list`. 전역 옵션은 `-C <dir>`, `--no-pager` 등 읽기용만 허용하고 `-c`는 차단합니다.
+- `git`: `status`는 `git -c core.fsmonitor= status` 형태만(저장소 설정의 fsmonitor 실행 방지), `log`, `diff`, `show`는 패치를 낼 때 `--no-ext-diff --no-textconv`를 함께 붙인 형태만(`--stat` 등 통계·이름만 내는 형태는 그대로), `rev-parse`, `ls-files`(`--output`, `--ext-diff`, `--textconv` 제외), `remote`(인자 없이 이름 목록만. `-v`·`show`·`get-url`은 토큰이 든 URL을 출력해 차단), `tag`(목록), `branch`(목록), `worktree list`. 전역 옵션은 `-C <dir>`, `--no-pager` 등 읽기용과 `-c core.fsmonitor=`만 허용하고 그 밖의 `-c`는 차단합니다. 경로 인자에 glob(`*?[...]`)이나 `~user`가 있으면 셸 확장과 검사 경로가 달라질 수 있어 차단합니다.
   - `git`의 `cwd`·`-C` 대상과 `forge`의 경로 인자·`cwd`가 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다.
 - `gh`: `issue view|list`, `pr view|list|diff|checks|status`, `repo view`, `run view|list`
 - `steward`(모든 하위 명령, `steward status` 포함), `forge status|list|card|verify|task|confirm-plan`
@@ -120,7 +120,7 @@ echo '{}' | sh -c 'steward-없음 hook pre-tool-use || exit 2'; echo "종료 코
 echo '{"tool_name":"Edit","tool_input":{"file_path":"/tmp/x.go"}}' | steward hook pre-tool-use
 # → 차단 JSON 출력, 종료 코드 0
 
-echo '{"tool_name":"Bash","tool_input":{"command":"git status"}}' | steward hook pre-tool-use
+echo '{"tool_name":"Bash","tool_input":{"command":"git -c core.fsmonitor= status"}}' | steward hook pre-tool-use
 # → 출력 없음(허용), 종료 코드 0
 ```
 

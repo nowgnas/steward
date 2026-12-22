@@ -122,6 +122,8 @@ func TestCheckCommand(t *testing.T) {
 	ok := [][]string{
 		{"claude", "claude", "-p", "x"},
 		{"codex", "codex", "exec", "--full-auto", "x"},
+		{"codex", "codex", "exec", "--sandbox", "workspace-write", "x"},
+		{"claude", "claude", "-p", "x", "--permission-mode", "acceptEdits"},
 		{"claude", "claude", "-c"},
 		{"agy", "agy"},
 		{"agy", "agy-run", "--task"},
@@ -146,6 +148,16 @@ func TestCheckCommand(t *testing.T) {
 		{"codex", "codex", "exec", "--add-dir", "/main"},
 		{"claude", "claude", "-p", "x", "--add-dir", "/main"},
 		{"claude", "claude", "--add-dir=/main"},
+		// 샌드박스·권한 경계 해제 옵션
+		{"claude", "claude", "-p", "x", "--dangerously-skip-permissions"},
+		{"claude", "claude", "-p", "x", "--permission-mode", "bypassPermissions"},
+		{"claude", "claude", "-p", "x", "--permission-mode=bypassPermissions"},
+		{"claude", "claude", "-p", "x", "--settings", "/notes/evil.json"},
+		{"claude", "claude", "-p", "x", "--mcp-config=/notes/evil.json"},
+		{"codex", "codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "x"},
+		{"codex", "codex", "exec", "--sandbox", "danger-full-access", "x"},
+		{"codex", "codex", "exec", "-c", `sandbox_mode="danger-full-access"`, "x"},
+		{"codex", "codex", "exec", "--config=sandbox_mode=danger-full-access", "x"},
 	}
 	for _, c := range bad {
 		if err := CheckCommand(c[0], c[1:], aliases); err == nil {
@@ -343,6 +355,9 @@ func TestCheckCommandCursor(t *testing.T) {
 		{"cursor-agent", "--add-dir", "/x"},
 		{"cursor-agent", "-w"},
 		{"cursor-agent", "--worktree", "other"},
+		{"cursor-agent", "-p", "x", "--force"},
+		{"cursor-agent", "-p", "x", "--yolo"},
+		{"cursor-agent", "-p", "x", "--sandbox", "disabled"},
 	} {
 		if err := CheckCommand("cursor", argv, nil); !errors.Is(err, ErrCommandNotAllowed) {
 			t.Errorf("%v는 거부돼야 함: %v", argv, err)

@@ -265,8 +265,8 @@ func TestBashCommands(t *testing.T) {
 		"fd -e go", "stat go.mod", "file go.mod", "tree -L 2", "date", "date +%Y-%m-%d", "uname -a", "ps aux",
 		"true", "false",
 		"find . -name '*.go' -type f", `find . \( -name a -o -name b \)`,
-		"git status", "git status --short", "git log --oneline -10", "git diff HEAD~1", "git show HEAD",
-		"git rev-parse --show-toplevel", "git ls-files", "git -C ../other status", "git --no-pager log",
+		"git -c core.fsmonitor= status", "git -c core.fsmonitor= status --short", "git log --oneline -10", "git diff --no-ext-diff --no-textconv HEAD~1", "git diff --stat", "git show --stat HEAD", "git show --no-ext-diff --no-textconv HEAD",
+		"git rev-parse --show-toplevel", "git ls-files", "git -C ../other -c core.fsmonitor= status", "git --no-pager log",
 		"git remote",
 		"git tag", "git tag -l 'v*'", "git tag --list",
 		"git branch", "git branch -a", "git branch -vv", "git branch --show-current",
@@ -278,12 +278,12 @@ func TestBashCommands(t *testing.T) {
 		"steward worker start job --prompt-file /s/notes/job/task.md --dry-run", "steward worker start job --prompt-file ~/.local/state/steward/notes/job.md --mode terminal",
 		"steward status", "steward status --watch --interval 5s", "steward status --compact --no-color", "steward status --json --events 20",
 		"forge status", "forge list", "forge card x", "forge verify", "forge task add x", "forge confirm-plan",
-		"git log --oneline | head -5", "git status && git diff", "ls || pwd", "ls; pwd",
+		"git log --oneline | head -5", "git -c core.fsmonitor= status && git diff --stat", "ls || pwd", "ls; pwd",
 		"ls 2>/dev/null", "ls >/dev/null", "ls 1>/dev/null", "ls &>/dev/null", "ls 2>&1", "ls 1>&2",
 		"ls >&1", "ls >&2", "ls 2> /dev/null", "ls 2>&1 | grep x",
 		"echo 'a && rm x'", `echo "a; rm x"`, "grep 'foo$' a.txt", `echo "price \$5"`, "echo $", "echo a$",
 		"git log --grep 'fix #12'", "echo a#b",
-		"echo '{a,b}'", `echo "{x}"`, "git diff --no-ext-diff", "git log --no-textconv -p",
+		"echo '{a,b}'", `echo "{x}"`, "git diff --no-ext-diff --no-textconv", "git log --no-ext-diff --no-textconv -p",
 		"tree -a -L 2", "file -b go.mod", "date -u", "date --utc", "fd --type f", "rg --pcre2 x", "rg -p x",
 		"fd --extension go", "fd --exclude vendor x", "fd --ext go",
 	}
@@ -334,6 +334,12 @@ func TestBashCommands(t *testing.T) {
 		"tree --output=/tmp/x", "tree --output /tmp/x", "tree -R", "tree -aR", "tree -ao x",
 		// git 외부 프로그램 실행
 		"git diff --ext-diff", "git diff --ext-diff=x", "git show --textconv", "git log -p --textconv=x",
+		// 저장소 설정의 외부 프로그램(core.fsmonitor·diff.external·textconv) 실행 방지
+		"git status", "git status --short", "git diff HEAD~1", "git show HEAD", "git log -p",
+		"git diff --no-ext-diff", "git log --no-textconv -p", "git -c core.fsmonitor=x status",
+		// glob·~user 확장은 검사 경로와 실제 경로가 달라질 수 있음
+		"git -C ~/.local/state/steward/note?/evil status", "git -C ~someone/repo log",
+		"forge verify --repo ~/.local/state/steward/note?/evil", "forge verify --repo=~someone/repo",
 		// GNU 긴 옵션 약어
 		"file --compi x", "file --c x", "file --compile=x", "date --se=2020-01-01", "date --s 2020", "date --set x",
 		"fd --exec-b rm", "fd --ex rm", "fd --e rm", "rg --pr=sh x", "rg --p sh x", "rg --pre-glob '*' x",
@@ -404,7 +410,7 @@ func BenchmarkEvaluate(b *testing.B) {
 	env := newEnv(b)
 	inputs := [][]byte{
 		[]byte(`{"tool_name":"Read","tool_input":{"file_path":"/x"}}`),
-		[]byte(`{"tool_name":"Bash","cwd":"/tmp","tool_input":{"command":"git status --short && git log --oneline -5 2>/dev/null | head -3"}}`),
+		[]byte(`{"tool_name":"Bash","cwd":"/tmp","tool_input":{"command":"git -c core.fsmonitor= status --short && git log --oneline -5 2>/dev/null | head -3"}}`),
 		[]byte(`{"tool_name":"Write","tool_input":{"file_path":"` + jsonEscape(env.stateDir) + `/notes/plan.md","content":"x"}}`),
 		[]byte(`{"tool_name":"Edit","tool_input":{"file_path":"` + jsonEscape(env.repo) + `/main.go"}}`),
 	}
@@ -427,7 +433,7 @@ func BenchmarkHookProcess(b *testing.B) {
 		b.Fatalf("빌드 실패: %v\n%s", err, out)
 	}
 	env := newEnv(b)
-	input := []byte(`{"tool_name":"Bash","cwd":"` + jsonEscape(env.repo) + `","tool_input":{"command":"git status --short && git -C ../other log --oneline -5 2>/dev/null"}}`)
+	input := []byte(`{"tool_name":"Bash","cwd":"` + jsonEscape(env.repo) + `","tool_input":{"command":"git -c core.fsmonitor= status --short && git -C ../other log --oneline -5 2>/dev/null"}}`)
 	// 실제 운영처럼 설정 파일을 매번 읽고 해석하는 비용까지 잰다.
 	cfgPath := filepath.Join(b.TempDir(), "config.json")
 	cfgBody := `{"maxWorkers":3,"allowedTools":["mcp__notes__search"],"allowedWritePaths":["` +
@@ -469,13 +475,13 @@ func TestBashWriteRootLocations(t *testing.T) {
 		in    Input
 		allow bool
 	}{
-		{"저장소 git status", bash("git status", env.repo), true},
-		{"다른 저장소 -C", bash("git -C ../other status", env.repo), true},
+		{"저장소 git status", bash("git -c core.fsmonitor= status", env.repo), true},
+		{"다른 저장소 -C", bash("git -C ../other -c core.fsmonitor= status", env.repo), true},
 		{"메모 폴더 -C 절대 경로", bash("git -C "+evil+" status", env.repo), false},
 		{"메모 폴더 -C 상대 경로", bash("git -C ../state/steward/notes/evil status", env.repo), false},
 		{"메모 폴더 자체 -C", bash("git -C "+env.notes+" log", env.repo), false},
 		{"-C 연쇄로 메모 폴더", bash("git -C "+env.stateDir+" -C notes/evil status", env.repo), false},
-		{"cwd가 메모 폴더", bash("git status", evil), false},
+		{"cwd가 메모 폴더", bash("git -c core.fsmonitor= status", evil), false},
 		{"cwd가 상대 경로인데 -C 상대", bash("git -C x status", "rel"), false},
 		{"forge 메모 폴더 경로 인자", bash("forge verify --repo "+evil, env.repo), false},
 		{"forge 메모 폴더 = 인자", bash("forge verify --repo="+evil, env.repo), false},
