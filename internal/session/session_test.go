@@ -348,6 +348,27 @@ func TestFindWorkerCodexByMetaID(t *testing.T) {
 	}
 }
 
+// TestFindWorkerCodexByMetaIDInOlderDay는 오늘 폴더에 같은 worktree의 더 최근 rollout을 먼저 읽어도,
+// 어제 폴더에서 파일 이름에 id가 없고 session_meta.id가 같은 rollout을 고르는지 확인한다.
+func TestFindWorkerCodexByMetaIDInOlderDay(t *testing.T) {
+	root := newRoot(t)
+	wt := filepath.Join(newRoot(t), "repo-wt", "fix-login")
+	newer := writeFile(t, filepath.Join(root, now.Format("2006/01/02"), "rollout-2026-12-21T10-00-00-other.jsonl"),
+		[]byte(`{"type":"session_meta","payload":{"id":"other","cwd":"`+wt+`"}}`+"\n"))
+	os.Chtimes(newer, now, now)
+	yesterday := now.AddDate(0, 0, -1)
+	byMeta := install(t, root, filepath.Join(yesterday.Format("2006/01/02"), "rollout-2026-12-20T09-00-00-renamed.jsonl"), "codex_normal.jsonl", wt)
+	os.Chtimes(byMeta, yesterday, yesterday)
+
+	c := NewCache()
+	if got := c.FindWorker("codex", root, wt, "0199-codex-session", now); got != byMeta {
+		t.Fatalf("어제 폴더의 session_meta.id 일치 = %q, want %q", got, byMeta)
+	}
+	if got := c.FindWorker("codex", root, wt, "", now); got != newer {
+		t.Fatalf("id 없으면 최근 = %q, want %q", got, newer)
+	}
+}
+
 // TestCodexSnapshotFindNew는 실행 전에 있던 rollout(같은 worktree라도)을 고르지 않고, 스냅샷 뒤에 생긴
 // 같은 worktree의 rollout에서 session_meta.id를 읽는지 확인한다.
 func TestCodexSnapshotFindNew(t *testing.T) {

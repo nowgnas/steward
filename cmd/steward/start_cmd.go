@@ -368,26 +368,25 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 	fmt.Fprintf(logf, "=== %s worker start %s (%s, %s) ===\n", route.FormatKST(a.clock()), p.w.Slug, p.w.CLI, p.model)
 	fmt.Fprintf(a.stdout, "워커 %s(%s, %s)를 헤드리스로 실행합니다. 로그: %s\n", p.w.Slug, p.w.CLI, p.model, p.logPath)
 	// 세션 id: claude는 워커가 시작되면 미리 정한 id를, codex는 워커가 도는 동안 새 rollout에서 찾은 id를 기록한다.
-	// codex 스냅샷은 실행 직전에 찍어 실행 전에 있던 rollout을 고르지 않는다.
-	started := false
-	onStarted := func() { started = true }
+	// codex 스냅샷은 실행 직전에 찍어 실행 전에 있던 rollout을 고르지 않고, 찾기·기록은 워커 프로세스가 시작된
+	// 뒤에만 한다(명령 확인·잠금 등에서 막혀 시작하지 못하면 다른 프로세스의 rollout을 기록하지 않음).
+	var onStarted func()
 	var stopCodex func() sessionResult
 	switch {
 	case p.sessionID != "":
 		onStarted = func() { a.reportWorkerSession(cfg, p.w, p.sessionID) }
 	case p.w.CLI == config.CLICodex:
-		stopCodex = a.watchCodexSession(cfg, p.w)
+		cw := newCodexWatch(cfg, p.w)
+		onStarted = func() { stopCodex = a.watchCodexSession(cfg, p.w, cw) }
 	}
 	// stdin은 비워 둔다(claude -p 등이 관리 세션의 입력을 기다리지 않게).
 	code := a.execWorker(cfg, workerExec{
 		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv, forgeStateDir: p.forgeStateDir, gitDirs: p.gitDirs,
 		stdin: strings.NewReader(""), stdout: logf, stderr: logf, onStarted: onStarted,
 	})
+	// onStarted는 execWorker 안에서(같은 고루틴) 불리므로 여기서 stopCodex를 읽어도 된다. 시작하지 못했으면 nil이다.
 	if stopCodex != nil {
-		// 워커를 시작하지 못했으면(명령 확인 실패 등) 찾을 세션이 없으므로 알리지 않는다.
-		if res := stopCodex(); started || res.id != "" {
-			a.reportCodexSession(p.w, res)
-		}
+		a.reportCodexSession(p.w, stopCodex())
 	}
 	fmt.Fprintf(logf, "=== 종료 코드 %d ===\n", code)
 	fmt.Fprintf(a.stdout, "워커 %s 종료 코드 %d (로그: %s)\n", p.w.Slug, code, p.logPath)

@@ -217,7 +217,10 @@ func (c *Cache) findCodex(root, worktree, sessionID string, now time.Time) strin
 				byID, idMod = p, info.ModTime()
 				continue
 			}
-			if byCwd != "" && !info.ModTime().After(cwdMod) {
+			newerID := sessionID != "" && (byID == "" || info.ModTime().After(idMod))
+			newerCwd := byCwd == "" || info.ModTime().After(cwdMod)
+			// id로 찾을 때는 더 최근 cwd 후보가 이미 있어도 첫 줄을 읽어야 오래된 id 일치 rollout을 놓치지 않는다.
+			if !newerID && !newerCwd {
 				continue
 			}
 			meta, ok := c.codexMeta(root, p)
@@ -225,10 +228,12 @@ func (c *Cache) findCodex(root, worktree, sessionID string, now time.Time) strin
 				continue
 			}
 			// 파일 이름에 id가 없어도 첫 줄 session_meta.id가 같으면 그 세션의 기록이다.
-			if sessionID != "" && meta.ID == sessionID && (byID == "" || info.ModTime().After(idMod)) {
+			if newerID && meta.ID == sessionID {
 				byID, idMod = p, info.ModTime()
 			}
-			byCwd, cwdMod = p, info.ModTime()
+			if newerCwd {
+				byCwd, cwdMod = p, info.ModTime()
+			}
 		}
 	}
 	if byID != "" {
@@ -283,7 +288,7 @@ func (s CodexSnapshot) FindNew(worktree string, now time.Time) string {
 		if id != "" && !info.ModTime().After(mod) {
 			return
 		}
-		meta, ok := (*Cache)(nil).codexMeta(s.root, p)
+		meta, ok := readCodexMetaFile(s.root, p)
 		if !ok || !SafeID(meta.ID) || !matchCwd(meta.Cwd, wts) {
 			return
 		}
@@ -331,6 +336,29 @@ func (c *Cache) codexMeta(root, path string) (codexMeta, bool) {
 			return m, true
 		}
 	}
+	m, ok := readCodexMetaFile(root, path)
+	if !ok {
+		return codexMeta{}, false
+	}
+	if c != nil {
+		c.mu.Lock()
+		c.meta[path] = m
+		c.mu.Unlock()
+	}
+	return m, true
+}
+
+// CodexSessionID는 root 아래 rollout path의 첫 줄 session_meta.id다. 읽지 못했거나 SafeID가 아니면 빈 값이다.
+func (c *Cache) CodexSessionID(root, path string) string {
+	meta, ok := c.codexMeta(root, path)
+	if !ok || !SafeID(meta.ID) {
+		return ""
+	}
+	return meta.ID
+}
+
+// readCodexMetaFile은 캐시 없이 root 아래 rollout path의 첫 줄 값을 읽는다.
+func readCodexMetaFile(root, path string) (codexMeta, bool) {
 	f, _, err := openUnder(root, path)
 	if err != nil {
 		return codexMeta{}, false
@@ -339,11 +367,6 @@ func (c *Cache) codexMeta(root, path string) (codexMeta, bool) {
 	m, err := readCodexMeta(f)
 	if err != nil {
 		return codexMeta{}, false
-	}
-	if c != nil {
-		c.mu.Lock()
-		c.meta[path] = m
-		c.mu.Unlock()
 	}
 	return m, true
 }

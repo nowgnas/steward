@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/state"
 )
 
@@ -320,6 +321,92 @@ func TestWorkerStartCodexSessionTerminal(t *testing.T) {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
 	}
 	if got := workerRecord(t, "job").Session; got != newCodexID {
+		t.Fatalf("세션 = %q", got)
+	}
+}
+
+// onWrite는 match가 든 쓰기를 처음 받을 때 fn을 한 번 부르는 writer다(steward가 무언가를 알리는 순간을 잡는 데 씀).
+type onWrite struct {
+	bytes.Buffer
+	match string
+	fn    func()
+	done  bool
+}
+
+func (w *onWrite) Write(p []byte) (int, error) {
+	if !w.done && strings.Contains(string(p), w.match) {
+		w.done = true
+		w.fn()
+	}
+	return w.Buffer.Write(p)
+}
+
+// TestWorkerStartCodexSessionNotStarted는 실행 잠금에 막혀 codex 워커를 시작하지 못하면, 그 사이 같은 worktree에
+// 다른 프로세스의 새 rollout이 생겨도 기록하거나 알리지 않는지 확인한다.
+func TestWorkerStartCodexSessionNotStarted(t *testing.T) {
+	wt, bin, prompt := startEnv(t)
+	root := codexRoot(t)
+	writeScript(t, bin, "codex", fakeCodex)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	real, err := filepath.EvalSymlinks(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 실행 확인(checkNotRunning)을 통과한 뒤 다른 worker run이 잠금을 잡고, steward가 잠금 오류를 알리는 순간
+	// (스냅샷 뒤) 그 프로세스가 같은 worktree의 rollout을 만든다.
+	var lock *state.RunLock
+	defer func() { lock.Release() }()
+	stdout := &onWrite{match: "헤드리스로 실행합니다", fn: func() {
+		if lock, err = state.Open(os.Getenv("STEWARD_STATE_DIR")).TryRunLock(wt); err != nil {
+			t.Error(err)
+		}
+	}}
+	stderr := &onWrite{match: "다른 워커가 이미 실행 중", fn: func() {
+		p := filepath.Join(root, time.Now().Format("2006/01/02"), "rollout-2026-12-22T00-00-00-"+newCodexID+".jsonl")
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(`{"type":"session_meta","payload":{"id":"`+newCodexID+`","cwd":"`+real+`"}}`+"\n"), 0o600)
+	}}
+	a := startApp(nil, nil)
+	a.stdout, a.stderr = stdout, stderr
+	code := a.run([]string{"worker", "start", "job", "--prompt-file", prompt})
+	if code == exitOK || !stdout.done || !stderr.done {
+		t.Fatalf("잠금에 막혀야 함: code=%d stderr=%q", code, stderr.String())
+	}
+	if out := stdout.String(); strings.Contains(out, "세션 id") {
+		t.Fatalf("시작하지 못했는데 세션 안내: %q", out)
+	}
+	if got := workerRecord(t, "job").Session; got != "" {
+		t.Fatalf("다른 프로세스의 rollout을 기록함: %q", got)
+	}
+}
+
+// TestRecordWorkerSessionGuards는 늦게 찾은 세션 id를 다시 만들어진 워커(생성 시각이 다름)나 이미 완료된 워커에
+// 덮어쓰지 않는지 확인한다.
+func TestRecordWorkerSessionGuards(t *testing.T) {
+	startEnv(t)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := startApp(nil, nil)
+	w := workerRecord(t, "job")
+
+	stale := w
+	stale.CreatedAt = w.CreatedAt.Add(-time.Hour)
+	if ok, err := a.recordWorkerSession(cfg, stale, "id-stale"); ok || err != nil {
+		t.Fatalf("생성 시각이 다른 기록에 씀: ok=%v err=%v", ok, err)
+	}
+	if ok, err := a.recordWorkerSession(cfg, w, "id-live"); !ok || err != nil {
+		t.Fatalf("같은 기록에 못 씀: ok=%v err=%v", ok, err)
+	}
+	if code, _, stderr := runAt(fixedNow, "worker", "update", "job", "--status", "done"); code != exitOK {
+		t.Fatal(stderr)
+	}
+	if ok, err := a.recordWorkerSession(cfg, w, "id-late"); ok || err != nil {
+		t.Fatalf("완료된 기록에 씀: ok=%v err=%v", ok, err)
+	}
+	if got := workerRecord(t, "job").Session; got != "id-live" {
 		t.Fatalf("세션 = %q", got)
 	}
 }

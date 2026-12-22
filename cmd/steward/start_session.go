@@ -38,14 +38,16 @@ func (a app) sessionWaitTimeout() time.Duration {
 	return defaultSessionWait
 }
 
-// recordWorkerSession은 워커 기록 w(slug·worktree가 같은 기록)의 세션 id와 갱신 시각만 바꾼다.
-// 그 사이 기록이 지워졌거나 다른 worktree로 바뀌었으면 건드리지 않고 false를 돌려준다. 상태·PID 등은 그대로 둔다.
+// recordWorkerSession은 워커 기록 w(slug·worktree·생성 시각이 같은 기록)의 세션 id와 갱신 시각만 바꾼다.
+// 그 사이 기록이 지워졌거나 다시 만들어졌거나(생성 시각이 다름) 다른 worktree로 바뀌었거나 이미 완료됐으면
+// 늦게 찾은 id로 덮어쓰지 않고 false를 돌려준다. 상태·PID 등은 그대로 둔다.
 func (a app) recordWorkerSession(cfg config.Config, w state.Worker, id string) (bool, error) {
 	recorded := false
 	err := state.Open(cfg.StateDir).UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
 		recorded = false
 		for i := range cur {
-			if cur[i].Slug == w.Slug && samePath(cur[i].Worktree, w.Worktree) {
+			if cur[i].Slug == w.Slug && samePath(cur[i].Worktree, w.Worktree) && cur[i].CreatedAt.Equal(w.CreatedAt) &&
+				cur[i].Status != worker.StatusDone {
 				cur[i].Session = id
 				cur[i].UpdatedAt = a.clock().UTC().Truncate(time.Second)
 				recorded = true
@@ -67,7 +69,7 @@ func (a app) reportSessionResult(w state.Worker, id string, ok bool, err error) 
 	case err != nil:
 		fmt.Fprintf(a.stderr, "steward: 경고: 워커 %s의 세션 id를 기록하지 못했습니다: %v\n", w.Slug, err)
 	case !ok:
-		fmt.Fprintf(a.stderr, "steward: 경고: 워커 %s 기록이 없어져 세션 id(%s)를 기록하지 않았습니다\n", w.Slug, id)
+		fmt.Fprintf(a.stderr, "steward: 경고: 워커 %s 기록이 없어졌거나 바뀌어(완료·재생성 등) 세션 id(%s)를 기록하지 않았습니다\n", w.Slug, id)
 	default:
 		fmt.Fprintf(a.stdout, "워커 %s 세션 id %s를 기록했습니다\n", w.Slug, id)
 	}
@@ -109,11 +111,11 @@ type sessionResult struct {
 	err error
 }
 
-// watchCodexSession은 워커가 도는 동안 백그라운드에서 새 rollout을 찾아 바로 기록한다. 돌려준 stop을 부르면
+// watchCodexSession은 워커 프로세스가 시작된 뒤에 부른다. 워커가 도는 동안 백그라운드에서 실행 직전 스냅샷(cw) 뒤에
+// 생긴 rollout을 찾아 바로 기록한다. 돌려준 stop을 부르면
 // 폴링을 멈추고 결과를 돌려준다. 그때까지 못 찾았으면 한 번 더 찾아 기록한다(워커가 끝난 직후 최종 확인).
 // 기록 결과 출력은 stop을 부른 쪽(주 고루틴)이 한다.
-func (a app) watchCodexSession(cfg config.Config, w state.Worker) (stop func() sessionResult) {
-	cw := newCodexWatch(cfg, w)
+func (a app) watchCodexSession(cfg config.Config, w state.Worker, cw codexWatch) (stop func() sessionResult) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan sessionResult, 1)
 	go func() {

@@ -100,7 +100,7 @@ func (s *Snapshot) collectSessions(in Input, store *state.Store, workers []state
 			if rec, err := cache.Read(w.CLI, root, p); err == nil {
 				v.fill(rec, w.Model, in)
 				// 워커에 기록된 id로 찾지 못해 worktree 기준으로 다른 기록을 읽었을 수 있으므로 실제로 읽은 기록의 id를 쓴다.
-				if id := sessionIDFromPath(w.CLI, rec.Path); id != "" {
+				if id := recordSessionID(cache, w.CLI, root, rec.Path); id != "" {
 					v.SessionID = id
 				}
 			}
@@ -153,6 +153,16 @@ func managerSlug(cwd string) string {
 		return "-"
 	}
 	return filepath.Base(cwd)
+}
+
+// recordSessionID는 읽은 기록의 세션 id다. codex는 파일 이름에 id가 없을 수 있으므로 첫 줄 session_meta.id를 먼저 쓴다.
+func recordSessionID(cache *session.Cache, cli, root, p string) string {
+	if cli == config.CLICodex {
+		if id := cache.CodexSessionID(root, p); id != "" {
+			return id
+		}
+	}
+	return sessionIDFromPath(cli, p)
 }
 
 // sessionIDFromPath는 기록 파일 이름에서 세션 id를 꺼낸다.
