@@ -605,3 +605,61 @@ func TestLoadNotifySettings(t *testing.T) {
 		t.Fatalf("오류 메시지에 값이 들어감: %v", err)
 	}
 }
+
+func TestContextSettings(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+
+	writeConfig(t, `{}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ContextWarnPercent != 60 || cfg.ContextAttentionPercent != 80 {
+		t.Fatalf("기본 기준 = %d/%d", cfg.ContextWarnPercent, cfg.ContextAttentionPercent)
+	}
+	if got := cfg.SessionLogRoot("claude"); got != filepath.Join(home, ".claude", "projects") {
+		t.Errorf("claude 기본 루트 = %q", got)
+	}
+	if got := cfg.SessionLogRoot("codex"); got != filepath.Join(home, ".codex", "sessions") {
+		t.Errorf("codex 기본 루트 = %q", got)
+	}
+	if got := cfg.SessionLogRoot("cursor"); got != "" {
+		t.Errorf("지원하지 않는 CLI 루트 = %q", got)
+	}
+
+	writeConfig(t, `{"sessionLogRoots": {"claude": "~/logs/claude"}, "contextWindows": {"claude-opus-5-5": 500000},
+		"contextWarnPercent": 70, "contextAttentionPercent": 70}`)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.SessionLogRoot("claude"); got != filepath.Join(home, "logs", "claude") {
+		t.Errorf("설정 루트(~ 확장) = %q", got)
+	}
+	if cfg.ContextWindows["claude-opus-5-5"] != 500000 || cfg.ContextWarnPercent != 70 || cfg.ContextAttentionPercent != 70 {
+		t.Fatalf("설정 값 = %+v", cfg)
+	}
+
+	bad := []string{
+		`{"contextWindows": {"m": 0}}`,
+		`{"contextWindows": {"m": -1}}`,
+		`{"contextWindows": {" ": 1000}}`,
+		`{"contextWarnPercent": -1}`,
+		`{"contextWarnPercent": 101}`,
+		`{"contextAttentionPercent": 101}`,
+		`{"contextAttentionPercent": -5}`,
+		`{"contextWarnPercent": 90, "contextAttentionPercent": 80}`,
+		`{"contextWarnPercent": 90}`,
+		`{"sessionLogRoots": {"cursor": "~/x"}}`,
+		`{"sessionLogRoots": {"claude": "relative/path"}}`,
+		`{"sessionLogRoots": {"claude": "~"}}`,
+		`{"sessionLogRoots": {"codex": "/"}}`,
+	}
+	for _, body := range bad {
+		writeConfig(t, body)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s는 설정 오류여야 함", body)
+		}
+	}
+}
