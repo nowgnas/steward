@@ -12,7 +12,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 ## 할 수 있는 것
 
-- 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`·`branch`·`tag` 목록·`worktree list`)는 평범한 형태 그대로 쓴다. 쓰기·위험 작업(commit·push·reset 등, `--output`, 외부 프로그램을 켜는 `--ext-diff`·`--textconv`·`--show-signature`와 임의 `-c`)만 승인 대상이다.
+- 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`)는 **`steward git <하위 명령> [인자]`**로만 한다(예: `steward git status --short`, `steward git -C <worktree> log --oneline -10`, `steward git diff --stat`). 워커가 바꿀 수 있는 저장소 설정의 외부 프로그램을 끄고 실행하는 명령이라, 평범한 `git status`·`git diff` 등은 hook이 막는다. `branch`·`tag` 목록과 `worktree list`, `remote`(이름 목록)는 평범한 `git`으로 쓴다. `steward git`이 사용법 오류(2)로 거부한 옵션(`--ext-diff`·`--textconv`·`--show-signature`, `status -v`, `%G` 형식, `--output` 등)은 다른 방법으로 우회하지 말고 필요하면 사람에게 요청한다. 쓰기·위험 작업(commit·push·reset 등과 임의 `-c`)은 승인 대상이다.
 - 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format`, `steward wt create|list|clean`, `steward repos [--json]`, `steward status [--compact|--json]`, `forge status|list|card|verify|task|confirm-plan`
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 
