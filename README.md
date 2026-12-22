@@ -342,6 +342,7 @@ steward wt create fix-login              # ../<repo>-wt/fix-login 에 steward/fi
 steward wt list                          # 경로·브랜치·머지 여부·변경 유무·잠금·고아 표시
 steward wt clean                         # dry-run(기본): 지울 목록과 사유만 출력
 steward wt clean --apply                 # 조건을 모두 만족한 것만 삭제
+steward wt clean --include-fresh --apply # 커밋 없이 끝난 작업(리포트만 만든 작업 등)의 worktree도 삭제
 ```
 
 공통 옵션: `--repo <경로>`(기본 현재 폴더), `--base <브랜치>`(기본 `origin/HEAD` → `main` → `master`), `--json`.
@@ -354,6 +355,7 @@ steward wt clean --apply                 # 조건을 모두 만족한 것만 삭
   3. 커밋하지 않은 변경이 없음(추적 안 된 파일 포함)
   4. 기본 브랜치(로컬 또는 `origin/<base>`)에 머지됨. 자동 `fetch`는 하지 않음
   5. 생성 후 커밋이 1개 이상 있었음. 막 만든 worktree는 기본 브랜치의 조상이라 머지된 것처럼 보이므로, 생성 시 기록한 base 커밋과 HEAD가 같으면 건너뜀(기록이 없으면 기본 브랜치 HEAD와 비교)
+- `--include-fresh`는 5번 조건만 풉니다. 생성 기록으로 "커밋 없음"을 확인한 worktree만 대상이고, 기록이 없어 추정한 경우·판단 보류는 그래도 건너뜁니다. 완료가 아닌 워커 기록(진행·리뷰·막힘·대기)이 쓰는 worktree도 건너뛰므로 막 만들어 곧 워커가 쓸 worktree는 지워지지 않습니다. 나머지 조건(변경 없음·잠금 없음 등)은 그대로입니다.
 - 삭제는 `git worktree remove`(`--force` 없음)와 `git branch -d`(`-D` 아님)만 씁니다.
 - 폴더가 사라진 `steward/` 고아 worktree는 `git worktree prune` 대상으로 표시하고 `--apply`에서 prune합니다. `git worktree prune`은 저장소 전체에 적용되므로 `steward/`가 아닌 고아가 있으면 prune하지 않습니다.
 - 메인 worktree의 HEAD에 머지되지 않은 브랜치는 `git branch -d`가 거부하므로 dry-run에서도 건너뜀으로 표시합니다.

@@ -66,7 +66,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             리뷰 결과(Markdown·JSON)를 '꼭 고칠 것'·'개선할 것'으로 정리(stdin)
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
-  steward wt clean [--dry-run|--apply] [--repo <경로>] [--base <브랜치>] [--json]
+  steward wt clean [--dry-run|--apply] [--include-fresh] [--repo <경로>] [--base <브랜치>] [--json]
   steward status [--watch|-w [--interval <기간>]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
                                             확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
                                             --watch: 실시간 대시보드(기본 2s, Ctrl+C로 종료), --compact: 한 줄 요약
@@ -375,6 +375,7 @@ func (a app) runWorktree(args []string) int {
 	asJSON := fs.Bool("json", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
 	apply := fs.Bool("apply", false, "")
+	includeFresh := fs.Bool("include-fresh", false, "")
 	switch sub {
 	case "create", "list", "clean":
 	default:
@@ -384,8 +385,8 @@ func (a app) runWorktree(args []string) int {
 	if err != nil {
 		return a.usage("%s", flagError(err))
 	}
-	if sub != "clean" && (*dryRun || *apply) {
-		return a.usage("--dry-run, --apply는 wt clean에서만 씁니다")
+	if sub != "clean" && (*dryRun || *apply || *includeFresh) {
+		return a.usage("--dry-run, --apply, --include-fresh는 wt clean에서만 씁니다")
 	}
 	if *dryRun && *apply {
 		return a.usage("--dry-run과 --apply는 함께 쓸 수 없습니다")
@@ -418,7 +419,7 @@ func (a app) runWorktree(args []string) int {
 	case "list":
 		return a.wtList(ctx, m, *asJSON)
 	default:
-		return a.wtClean(ctx, m, *apply, *asJSON)
+		return a.wtClean(ctx, m, worktree.CleanOptions{Apply: *apply, IncludeFresh: *includeFresh}, *asJSON)
 	}
 }
 
@@ -490,8 +491,9 @@ func listTags(w worktree.Info) []string {
 	return tags
 }
 
-func (a app) wtClean(ctx context.Context, m *worktree.Manager, apply, asJSON bool) int {
-	rep, err := m.Clean(ctx, apply)
+func (a app) wtClean(ctx context.Context, m *worktree.Manager, opts worktree.CleanOptions, asJSON bool) int {
+	apply := opts.Apply
+	rep, err := m.CleanWith(ctx, opts)
 	if err != nil {
 		return a.fail(err)
 	}

@@ -354,7 +354,7 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 	}
 	w.Merged = len(w.MergedInto) > 0
 	if w.Merged && !w.Orphan {
-		w.Fresh, _ = m.isFresh(ctx, *w)
+		w.Fresh, _, _ = m.isFresh(ctx, *w)
 	}
 }
 
@@ -405,8 +405,22 @@ type CleanReport struct {
 	Failed int         `json:"failed"`
 }
 
+// CleanOptions는 `wt clean`의 선택 사항이다.
+type CleanOptions struct {
+	Apply bool
+	// IncludeFresh면 커밋 없이 끝난 새 worktree(리포트만 만든 작업 등)도 정리한다.
+	// 완료가 아닌 워커 기록에 묶인 worktree와 판단이 불확실한 경우는 그래도 건너뛴다.
+	IncludeFresh bool
+}
+
 // Clean은 정리 대상을 판단하고, apply가 참이면 실제로 지운다.
 func (m *Manager) Clean(ctx context.Context, apply bool) (CleanReport, error) {
+	return m.CleanWith(ctx, CleanOptions{Apply: apply})
+}
+
+// CleanWith는 Clean에 선택 사항을 더한 것이다.
+func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport, error) {
+	apply := opts.Apply
 	list, err := m.List(ctx)
 	if err != nil {
 		return CleanReport{}, err
@@ -421,7 +435,7 @@ func (m *Manager) Clean(ctx context.Context, apply bool) (CleanReport, error) {
 			foreignPrunable = true
 		}
 		item := CleanItem{Path: w.Path, Branch: w.Branch, Head: w.Head}
-		item.Action, item.Reason = m.decide(ctx, w)
+		item.Action, item.Reason = m.decide(ctx, w, opts.IncludeFresh)
 		rep.Items = append(rep.Items, item)
 	}
 	// git worktree prune은 저장소의 prunable 항목을 모두 정리한다. steward/가 아닌 고아가
@@ -486,7 +500,7 @@ func (m *Manager) Clean(ctx context.Context, apply bool) (CleanReport, error) {
 }
 
 // decide는 삭제 조건을 하나라도 만족하지 못하면 skip과 사유를 돌려준다.
-func (m *Manager) decide(ctx context.Context, w Info) (string, string) {
+func (m *Manager) decide(ctx context.Context, w Info, includeFresh bool) (string, string) {
 	if !w.Steward {
 		if w.Orphan {
 			return ActionSkip, "steward/ 브랜치가 아닌 고아 worktree(직접 확인 후 정리)"
@@ -512,8 +526,15 @@ func (m *Manager) decide(ctx context.Context, w Info) (string, string) {
 	case !w.Merged:
 		return ActionSkip, fmt.Sprintf("%s에 머지되지 않음", m.base)
 	}
-	if fresh, why := m.isFresh(ctx, w); fresh {
-		return ActionSkip, why
+	freshReason := ""
+	if fresh, why, certain := m.isFresh(ctx, w); fresh {
+		if !includeFresh || !certain {
+			return ActionSkip, why
+		}
+		if busy := m.activeWorker(w); busy != "" {
+			return ActionSkip, why + " — " + busy
+		}
+		freshReason = why + " — --include-fresh로 정리"
 	}
 	// git branch -d는 메인 worktree의 HEAD 기준으로 머지 여부를 본다. dry-run과 apply의
 	// 결과가 같도록 판단 단계에서 같은 조건을 확인한다.
@@ -521,6 +542,9 @@ func (m *Manager) decide(ctx context.Context, w Info) (string, string) {
 		return ActionSkip, "origin에는 머지됐지만 메인 worktree의 HEAD에 없어 git branch -d가 거부함(로컬 기본 브랜치를 최신으로 맞춘 뒤 다시 실행)"
 	}
 	reason := fmt.Sprintf("%s에 머지됨(%s)", m.base, strings.Join(w.MergedInto, ", "))
+	if freshReason != "" {
+		reason = freshReason
+	}
 	switch {
 	case w.Ignored > 0:
 		reason += fmt.Sprintf(" — ignored 파일 %d개도 함께 지워짐", w.Ignored)
@@ -530,19 +554,49 @@ func (m *Manager) decide(ctx context.Context, w Info) (string, string) {
 	return ActionRemove, reason
 }
 
+// activeWorker는 이 worktree를 쓰는 완료가 아닌 워커 기록이 있으면 그 설명을 돌려준다.
+// 기록을 읽지 못하면 쓰는 중으로 본다(지우지 않는 쪽).
+func (m *Manager) activeWorker(w Info) string {
+	if m.store == nil {
+		return ""
+	}
+	workers, err := m.store.ListWorkers()
+	if err != nil {
+		return "워커 기록을 읽을 수 없어 건너뜀: " + err.Error()
+	}
+	path := w.Path
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	for _, rec := range workers {
+		if rec.Status == "done" {
+			continue
+		}
+		recPath := rec.Worktree
+		if real, err := filepath.EvalSymlinks(recPath); err == nil {
+			recPath = real
+		}
+		if (recPath != "" && recPath == path) || (rec.RepoRoot == m.mainRoot && rec.Branch == w.Branch) {
+			return fmt.Sprintf("워커 %s가 %s 상태라 건너뜀", rec.Slug, rec.Status)
+		}
+	}
+	return ""
+}
+
 // isFresh는 아직 커밋이 하나도 없는 새 worktree인지 본다. 이런 브랜치는
-// 기본 브랜치의 조상이라 머지된 것처럼 보이므로 지우면 안 된다.
-func (m *Manager) isFresh(ctx context.Context, w Info) (bool, string) {
+// 기본 브랜치의 조상이라 머지된 것처럼 보이므로 기본으로는 지우지 않는다.
+// certain은 생성 기록으로 확인했는지다(추정·판단 보류면 false: --include-fresh로도 지우지 않음).
+func (m *Manager) isFresh(ctx context.Context, w Info) (fresh bool, why string, certain bool) {
 	if m.store != nil {
 		rec, ok, err := m.store.GetWorktree(m.mainRoot, w.Branch)
 		if err != nil {
-			return true, "상태 파일을 읽을 수 없어 판단 보류: " + err.Error()
+			return true, "상태 파일을 읽을 수 없어 판단 보류: " + err.Error(), false
 		}
 		if ok {
 			if rec.BaseCommit == w.Head {
-				return true, "새 worktree(생성 후 커밋 없음)"
+				return true, "새 worktree(생성 후 커밋 없음)", true
 			}
-			return false, ""
+			return false, "", true
 		}
 	}
 	// 기록이 없으면 언제 만든 worktree인지 모른다. HEAD가 기본 브랜치의 first-parent 직계
@@ -551,13 +605,13 @@ func (m *Manager) isFresh(ctx context.Context, w Info) (bool, string) {
 	for _, ref := range m.baseRefs {
 		onFirstParent, err := m.onFirstParent(ctx, w.Head, ref)
 		if err != nil {
-			return true, "기본 브랜치 이력을 확인할 수 없어 판단 보류: " + err.Error()
+			return true, "기본 브랜치 이력을 확인할 수 없어 판단 보류: " + err.Error(), false
 		}
 		if onFirstParent {
-			return true, "새 worktree로 추정(생성 기록 없음, 브랜치 HEAD가 기본 브랜치 직계 커밋)"
+			return true, "새 worktree로 추정(생성 기록 없음, 브랜치 HEAD가 기본 브랜치 직계 커밋)", false
 		}
 	}
-	return false, ""
+	return false, "", true
 }
 
 func (m *Manager) onFirstParent(ctx context.Context, commit, ref string) (bool, error) {
