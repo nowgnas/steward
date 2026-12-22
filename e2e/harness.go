@@ -361,6 +361,8 @@ type Row struct {
 	Actual   string
 	Elapsed  time.Duration
 	Pass     bool
+	// Verdict가 있으면 판정 칸에 PASS·FAIL 대신 쓴다(예: 정책 우회 시나리오의 "차단").
+	Verdict string
 }
 
 // WriteTable은 rows를 `시나리오 | 기대 결과 | 실제 결과 | 소요 시간 | 판정` 마크다운 표로 쓴다.
@@ -372,6 +374,9 @@ func WriteTable(w io.Writer, rows []Row) error {
 		verdict := "PASS"
 		if !r.Pass {
 			verdict = "FAIL"
+		}
+		if r.Verdict != "" {
+			verdict = r.Verdict
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
 			cellText(r.Scenario), cellText(r.Expected), cellText(r.Actual), FormatElapsed(r.Elapsed), verdict)
