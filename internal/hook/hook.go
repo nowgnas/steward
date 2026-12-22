@@ -46,12 +46,14 @@ type Input struct {
 // Run은 stdin의 PreToolUse JSON을 판정하고, 차단이면 DenyOutput을 stdout에 쓴다.
 // 어떤 경우에도 오류로 끝나지 않는다(종료 코드는 항상 0이어야 한다).
 func Run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, error)) {
-	run(stdin, stdout, loadConfig, appendDenial)
+	run(stdin, stdout, loadConfig, appendDenial, touchSession)
 }
 
-func run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, error), record func(config.Config, state.Event)) {
+// run은 판정 결과를 먼저 쓴 뒤 차단 이벤트와 관리 세션을 기록한다. 기록은 판정·출력에 영향을 주지 않는다.
+func run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, error), record func(config.Config, state.Event), register func(config.Config, []byte)) {
 	allow := false
 	var cfg config.Config
+	var cfgErr error
 	var raw []byte
 	detail := "invalid_input"
 	defer func() {
@@ -62,9 +64,11 @@ func run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, er
 			io.WriteString(stdout, DenyOutput) //nolint:errcheck
 			recordDenial(cfg, raw, detail, record)
 		}
+		if cfgErr == nil && len(raw) <= maxInput {
+			registerQuietly(cfg, raw, register)
+		}
 	}()
 
-	var cfgErr error
 	cfg, cfgErr = loadConfig()
 	if cfgErr != nil {
 		detail = "config_error"
@@ -99,6 +103,11 @@ func recordDenial(cfg config.Config, raw []byte, detail string, appendEvent func
 		detail = "bash_unknown"
 	}
 	appendEvent(cfg, state.Event{Type: state.EventHookDenied, Tool: tool, Detail: detail})
+}
+
+func registerQuietly(cfg config.Config, raw []byte, register func(config.Config, []byte)) {
+	defer func() { _ = recover() }()
+	register(cfg, raw)
 }
 
 func appendDenial(cfg config.Config, e state.Event) {

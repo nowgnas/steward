@@ -531,7 +531,7 @@ func TestRecordingPanicAfterOutput(t *testing.T) {
 				t.Fatal("recorded before decision output")
 			}
 			panic("recording failure")
-		})
+		}, func(config.Config, []byte) { panic("session recording failure") })
 		if strings.Contains(input, "Write") {
 			if !called || out.String() != DenyOutput {
 				t.Fatal(out.String())
@@ -545,7 +545,8 @@ func TestRecordingPanicAfterOutput(t *testing.T) {
 func TestConfigErrorDoesNotRecord(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "absent")
 	var out bytes.Buffer
-	run(strings.NewReader(`{"tool_name":"Write"}`), &out, func() (config.Config, error) { return config.Config{StateDir: dir}, errors.New("bad config") }, func(config.Config, state.Event) { t.Fatal("config error recorded") })
+	run(strings.NewReader(`{"tool_name":"Write"}`), &out, func() (config.Config, error) { return config.Config{StateDir: dir}, errors.New("bad config") }, func(config.Config, state.Event) { t.Fatal("config error recorded") },
+		func(config.Config, []byte) { t.Fatal("config error registered session") })
 	if out.String() != DenyOutput {
 		t.Fatal(out.String())
 	}
