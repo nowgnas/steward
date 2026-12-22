@@ -351,8 +351,8 @@ func TestKnownCLIs(t *testing.T) {
 			t.Errorf("%s가 IsKnownCLI에서 빠짐", c)
 		}
 	}
-	if IsKnownCLI("gemini") || len(KnownCLIs()) != 3 {
-		t.Fatal("CLI 식별자는 claude·codex·agy 세 개")
+	if IsKnownCLI("gemini") || len(KnownCLIs()) != 4 {
+		t.Fatal("CLI 식별자는 claude·codex·agy·cursor 네 개")
 	}
 }
 

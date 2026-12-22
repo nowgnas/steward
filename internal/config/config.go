@@ -38,14 +38,29 @@ const (
 	CLIClaude = "claude"
 	CLICodex  = "codex"
 	CLIAgy    = "agy"
+	CLICursor = "cursor"
 )
 
 // KnownCLIs는 CLI 식별자 목록(이름 순)이다.
-func KnownCLIs() []string { return []string{CLIAgy, CLIClaude, CLICodex} }
+func KnownCLIs() []string { return []string{CLIAgy, CLIClaude, CLICodex, CLICursor} }
 
 // IsKnownCLI는 cli가 정해진 CLI 식별자인지 본다.
 func IsKnownCLI(cli string) bool {
-	return cli == CLIClaude || cli == CLICodex || cli == CLIAgy
+	return cli == CLIClaude || cli == CLICodex || cli == CLIAgy || cli == CLICursor
+}
+
+// builtinCommands는 CLI 식별자와 실행 파일 이름이 다른 CLI의 기본 실행 파일이다(설정 cliCommands가 덮어씀).
+var builtinCommands = map[string]string{CLICursor: "cursor-agent"}
+
+// Command는 cli의 실행 파일 이름이다. 설정 cliCommands > 기본 실행 파일 > CLI 식별자 순이다.
+func Command(cli string, commands map[string]string) string {
+	if c, ok := commands[cli]; ok && c != "" {
+		return c
+	}
+	if c, ok := builtinCommands[cli]; ok {
+		return c
+	}
+	return cli
 }
 
 // ErrInvalidModels는 설정 models 값이 잘못된 경우다.
@@ -83,6 +98,7 @@ func DefaultModelGrades() []ModelGrade {
 		{Name: "claude-opus-5-5", Vendor: "anthropic", Tier: 3, Aliases: []string{"opus", "opus-5.5", "claude-opus-5.5"}},
 		{Name: "claude-sonnet-5-5", Vendor: "anthropic", Tier: 2, Aliases: []string{"sonnet", "sonnet-5.5", "claude-sonnet-5.5"}},
 		{Name: "claude-haiku-5-5", Vendor: "anthropic", Tier: 1, Aliases: []string{"haiku", "haiku-5.5", "claude-haiku-5.5"}},
+		{Name: "gpt-6.2-sol", Vendor: "openai", Tier: 3},
 		{Name: "gpt-6.1-sol", Vendor: "openai", Tier: 3},
 		// gpt-6-sol은 이전 route 기본값이다. 이미 남은 review 기록을 판단할 수 있게 둔다.
 		{Name: "gpt-6-sol", Vendor: "openai", Tier: 3},

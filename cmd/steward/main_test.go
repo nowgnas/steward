@@ -732,7 +732,7 @@ func TestStatusOutsideGitAndOutputs(t *testing.T) {
 	}
 
 	code, out, _ = runAt(fixedNow, "status", "--compact", "--repo", outside)
-	if code != exitOK || out != "steward | 확인필요 0 | 워커 0 | CLI: claude✓ codex✓ agy✓ | wt -\n" {
+	if code != exitOK || out != "steward | 확인필요 0 | 워커 0 | CLI: claude✓ codex✓ agy✓ cursor✓ | wt -\n" {
 		t.Fatalf("compact: code=%d out=%q", code, out)
 	}
 
@@ -752,7 +752,7 @@ func TestStatusOutsideGitAndOutputs(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &snap); err != nil || code != exitOK {
 		t.Fatalf("json: code=%d out=%q err=%v", code, out, err)
 	}
-	if snap.Version != 1 || !snap.GeneratedAt.Equal(fixedNow) || len(snap.CLIs) != 3 || snap.Repo.InRepo || snap.Attention == nil || snap.Events == nil {
+	if snap.Version != 1 || !snap.GeneratedAt.Equal(fixedNow) || len(snap.CLIs) != 4 || snap.Repo.InRepo || snap.Attention == nil || snap.Events == nil {
 		t.Fatalf("스냅샷 = %+v", snap)
 	}
 }

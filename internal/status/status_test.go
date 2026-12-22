@@ -84,7 +84,7 @@ func TestEmptyStateOutsideGit(t *testing.T) {
 	if len(s.Attention) != 0 || len(s.Workers) != 0 || len(s.Events) != 0 || len(s.Errors) != 0 {
 		t.Fatalf("빈 상태 = %+v", s)
 	}
-	if len(s.CLIs) != 3 || s.CLIs[0].CLI != "claude" || s.CLIs[1].Model != "gpt-x" || s.CLIs[2].Model != "agy-run" {
+	if len(s.CLIs) != 4 || s.CLIs[0].CLI != "claude" || s.CLIs[1].Model != "gpt-x" || s.CLIs[2].Model != "agy-run" || s.CLIs[3].Model != "claude-opus-5-5-high" {
 		t.Fatalf("CLI = %+v", s.CLIs)
 	}
 
@@ -107,7 +107,7 @@ func TestEmptyStateOutsideGit(t *testing.T) {
 	if strings.Contains(out, "Ctrl+C") {
 		t.Fatal("watch가 아니면 종료 안내가 없어야 함")
 	}
-	if got := Compact(s, false); got != "steward | 확인필요 0 | 워커 0 | CLI: claude✓ codex✓ agy✓ | wt -" {
+	if got := Compact(s, false); got != "steward | 확인필요 0 | 워커 0 | CLI: claude✓ codex✓ agy✓ cursor✓ | wt -" {
 		t.Fatalf("compact = %q", got)
 	}
 }
@@ -228,7 +228,7 @@ func TestMixedStateRender(t *testing.T) {
 	}
 
 	got := Compact(s, false)
-	if got != "steward | 확인필요 5 | 워커 5(진행3 리뷰1 막힘1) | CLI: claude✓ codex✗(14m) agy✓ | wt 1" {
+	if got != "steward | 확인필요 5 | 워커 5(진행3 리뷰1 막힘1) | CLI: claude✓ codex✗(14m) agy✓ cursor✓ | wt 1" {
 		t.Fatalf("compact = %q", got)
 	}
 }

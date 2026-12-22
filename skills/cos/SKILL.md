@@ -28,6 +28,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    - 사용자의 요청에 범위와 방법(할 일·제약·완료 기준)이 이미 들어 있으면 그 요청을 승인된 스펙으로 보고 승인을 다시 묻지 않는다. 스펙은 지시문으로만 정리해 바로 넘긴다.
    - worktree 밖 파일(다른 저장소, `~/.claude` 아래 등)이 필요한 작업이면 스펙 첫 단계에 "그 파일을 worktree로 가져오기"를 넣는다. `steward worker run`·`start`는 `--add-dir`를 막으므로 워커는 worktree 밖을 읽거나 고칠 수 없다. 가져오는 단계는 이 세션이 `notes/`에 사본을 두고 지시문에 그 경로를 적는 식으로 한다.
 4. **CLI 선택** — `steward route --task <fix|impl|review|read> --live`로 쿨다운 중인 CLI를 건너뛴 추천 CLI·모델과 폴백을 받는다. 종료 코드 3이면 모든 후보가 쿨다운이니 알려 준 해제 시각까지 기다리거나 sangwon에게 묻는다. 배정 기준은 `routing.md`.
+   - **Cursor 워커**: 추천 CLI가 모두 쿨다운이거나, 사람이 특정 모델(예: Gemini·Grok·GPT 최신)을 원하면 `--cli cursor --model <cursor-agent --list-models의 id>`로 기록한다. 모델을 비우면 `claude-opus-5-5-high`다. 리뷰 계열은 CLI가 아니라 모델로 정해지므로 `review record`·`review check`에 Cursor 모델 id를 그대로 넘긴다(`-high`·`-fast` 같은 접미사는 자동으로 무시된다). `auto`는 계열을 알 수 없어 리뷰 게이트가 판단 불가(4)가 되니 구현 모델로 쓰지 않는다.
    - 헤드리스 워커는 `steward worker start`(내부적으로 `worker run` 경로)로 띄우면 한도 오류를 자동으로 기록한다(5단계).
    - 대화형 워커가 한도 오류(사용량 한도·429 등)로 멈추면 `steward route report --cli <cli> --status limited [--reset <RFC3339>]`로 기록하고, 한도가 풀린 것을 확인하면 `--status ok`로 해제한다.
    - "모델 오류: 지정한 모델을 이 계정에서 쓸 수 없습니다"는 한도가 아니다(쿨다운 기록 없음). `steward worker update <slug> --model <다른 모델>`로 바꾼 뒤 다시 띄운다.

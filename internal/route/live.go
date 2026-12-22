@@ -192,7 +192,7 @@ func Live(task, impl string, limits []state.Limit, models map[string]string, now
 }
 
 // defaultModels는 CLI별 배정표 기본 모델이다.
-var defaultModels = map[string]string{CLIClaude: ModelClaude, CLICodex: ModelCodex, CLIAgy: ModelAgy}
+var defaultModels = map[string]string{CLIClaude: ModelClaude, CLICodex: ModelCodex, CLIAgy: ModelAgy, CLICursor: ModelCursor}
 
 // DefaultModel은 CLI의 추천 모델이다. 설정 models에 있으면 그 값(출처 config), 없으면 배정표
 // 기본값(출처 default)을 쓴다. 모르는 CLI면 false다.

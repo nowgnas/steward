@@ -124,10 +124,16 @@ func StartArgv(cli, mode, model, prompt string) ([]string, int, error) {
 		return []string{cli, "-m", model, prompt}, 3, nil
 	case cli == config.CLIClaude && mode == ModeTerminal:
 		return []string{cli, "--model", model, prompt}, 3, nil
+	// -p만으로는 셸 명령이 승인을 기다리다 멈추므로 --force로 실행하고, 샌드박스로 worktree 밖 쓰기를 막는다.
+	// --trust는 처음 보는 worktree의 신뢰 확인 질문을 건너뛴다(steward가 만든 worktree만 연다).
+	case cli == config.CLICursor && mode == ModeHeadless:
+		return []string{config.Command(cli, nil), "-p", prompt, "--model", model, "--force", "--sandbox", "enabled", "--trust", "--output-format", "text"}, 2, nil
+	case cli == config.CLICursor && mode == ModeTerminal:
+		return []string{config.Command(cli, nil), "--model", model, prompt}, 3, nil
 	case mode != ModeHeadless && mode != ModeTerminal:
 		return nil, 0, fmt.Errorf("%w: --mode %q (가능한 값: %s, %s)", ErrStartUnsupported, mode, ModeHeadless, ModeTerminal)
 	}
-	return nil, 0, fmt.Errorf("%w: CLI %q (claude·codex만 띄울 수 있습니다)", ErrStartUnsupported, cli)
+	return nil, 0, fmt.Errorf("%w: CLI %q (claude·codex·cursor만 띄울 수 있습니다)", ErrStartUnsupported, cli)
 }
 
 // TabCommand는 터미널 새 탭에서 실행할 셸 명령이다. 워커는 stewardExe의 `worker run`으로 감싸

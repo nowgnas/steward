@@ -68,6 +68,10 @@ func TestCheck(t *testing.T) {
 		{"폴백 포함 최고 등급 기준", [][2]string{{"agy", "agy-pro"}, {"codex", "gpt-6-sol"}}, "claude", "sonnet", VerdictFail, "gpt-6-sol(등급 3)"},
 		{"폴백 중 같은 계열", [][2]string{{"claude", "claude-haiku-5-5"}, {"codex", "gpt-6-sol"}}, "claude", "opus", VerdictFail, "같은 계열"},
 		{"리뷰 모델 모름", [][2]string{{"claude", "opus"}}, "agy", "agy-run", VerdictUnknown, "agy-run"},
+		{"cursor 구현·codex 리뷰", [][2]string{{"cursor", "claude-opus-5-5-high-fast"}}, "codex", "gpt-6.1-sol", VerdictPass, ""},
+		{"cursor 안에서 같은 계열", [][2]string{{"cursor", "claude-opus-5-5-high"}}, "cursor", "claude-sonnet-5-5-max", VerdictFail, "같은 계열"},
+		{"cursor 안에서 다른 계열", [][2]string{{"claude", "opus"}}, "cursor", "gpt-6.2-sol-xhigh-fast", VerdictPass, ""},
+		{"cursor auto는 판단 불가", [][2]string{{"claude", "opus"}}, "cursor", "auto", VerdictUnknown, "auto"},
 		{"구현 모델 모름", [][2]string{{"agy", "agy-run"}}, "claude", "opus", VerdictUnknown, "modelGrades"},
 		{"모름보다 확실한 위반 우선", [][2]string{{"agy", "agy-run"}, {"claude", "haiku"}}, "claude", "opus", VerdictFail, "같은 계열"},
 	}
@@ -123,5 +127,27 @@ func TestConcurrentRecord(t *testing.T) {
 	got, err := state.Open(dir).ListReviews()
 	if err != nil || len(got) != 1 || len(got[0].Impl) != 20 {
 		t.Fatalf("동시 기록 유실: %+v %v", got, err)
+	}
+}
+
+func TestLookupVariants(t *testing.T) {
+	tb := table()
+	for model, want := range map[string]string{
+		"claude-opus-5-5-high":                    "claude-opus-5-5",
+		"claude-opus-5-5-max-fast":                "claude-opus-5-5",
+		"claude-haiku-5-5-thinking-low":           "claude-haiku-5-5",
+		"CLAUDE-SONNET-5-5-XHIGH":                 "claude-sonnet-5-5",
+		"gpt-6.2-sol-xhigh-fast":                  "gpt-6.2-sol",
+		"gpt-6.1-sol-none":                        "gpt-6.1-sol",
+		"claude-opus-5-5[context=1m,effort=high]": "claude-opus-5-5",
+	} {
+		if g, ok := tb.Lookup(model); !ok || g.Name != want {
+			t.Errorf("Lookup(%q) = %q %v, want %q", model, g.Name, ok, want)
+		}
+	}
+	for _, model := range []string{"auto", "gemini-4-neon-high", "high", "-high", "composer-2.5-fast", "gpt-6.1-terra-high"} {
+		if g, ok := tb.Lookup(model); ok {
+			t.Errorf("Lookup(%q)는 모르는 모델이어야 함: %+v", model, g)
+		}
 	}
 }
