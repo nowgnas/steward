@@ -68,6 +68,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--repo <경로>] [--base <브랜치>] [--json]
   steward status [--watch|-w [--interval <기간>]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
+  steward repos [--limit <N>] [--json]
                                             확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
                                             --watch: 실시간 대시보드(기본 2s, Ctrl+C로 종료), --compact: 한 줄 요약
   steward version
@@ -120,6 +121,8 @@ func (a app) run(args []string) int {
 		return a.runReview(args[1:])
 	case "status":
 		return a.runStatus(args[1:])
+	case "repos":
+		return a.runRepos(args[1:])
 	case "version", "--version":
 		fmt.Fprintf(a.stdout, "steward %s\n", version)
 		return exitOK

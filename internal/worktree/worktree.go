@@ -217,6 +217,9 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 		if err != nil {
 			return res, fmt.Errorf("worktree는 만들었지만 상태 기록에 실패했습니다: %w", err)
 		}
+		if err := m.store.TouchRepo(m.mainRoot, m.now().UTC()); err != nil {
+			res.Warnings = append(res.Warnings, "최근 저장소 기록에 실패했습니다(steward repos 후보에서 빠질 수 있음): "+err.Error())
+		}
 	}
 	return res, nil
 }

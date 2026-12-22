@@ -37,6 +37,7 @@ flowchart TD
 | `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 | `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
+| `steward repos` | 최근 작업한 저장소 목록. 관리 세션이 새 작업의 저장소를 고르게 할 때 후보로 씀 |
 | 이벤트 로그 | 워커·한도·리뷰 게이트 이벤트를 상태 폴더의 `events.jsonl`에 자동 기록(메타데이터만) |
 | Slack 알림(선택) | 워커가 완료·리뷰·막힘으로 바뀌면 알림. 기본 꺼짐, `notify.allowedRepos`에 맞는 저장소만 |
 
@@ -334,6 +335,18 @@ steward worker remove fix-login                     # 완료된 기록 삭제
 - **모델:** `--model`은 표시용입니다(`worker add`·`update`). 리뷰 게이트 기록은 `steward review record`가 따로 맡습니다.
 - **알림:** `update`로 완료·리뷰·막힘이 되면 설정 `notify`에 따라 Slack 알림을 보냅니다(기본 꺼짐).
 - **remove:** 기록만 지우고 worktree와 세션은 그대로 둡니다. 완료가 아닌 기록은 `--force`가 필요합니다.
+
+### repos (최근 작업한 저장소)
+
+```sh
+steward repos                 # 최근 사용 순 저장소 목록(이름, 경로, 마지막 사용, worktree 수, 활성 워커 수)
+steward repos --json          # 관리 세션이 새 작업의 저장소를 고르게 할 때 쓰는 후보
+steward repos --limit 3
+```
+
+- `wt create`가 저장소와 시각을 상태 폴더 `repos.json`에 남깁니다(최대 50개, 오래된 것부터 잊음). worktree를 정리하거나 워커 기록을 지워도 후보에서 사라지지 않습니다.
+- 지금 남아 있는 worktree·워커 기록의 저장소도 함께 모으고, 지금은 git 저장소가 아닌 경로는 뺍니다.
+- 관리 세션(cos 스킬)은 요청에 저장소가 없으면 이 목록으로 저장소를 고르게 한 뒤 `wt create --repo <경로>`로 시작합니다. 그래서 관리 세션 하나로 여러 저장소 작업을 맡길 수 있습니다.
 
 ### wt
 
