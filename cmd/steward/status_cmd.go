@@ -66,7 +66,7 @@ func (a app) runStatus(args []string) int {
 		return status.Collect(ctx, status.Input{
 			StateDir: cfg.StateDir, Repo: *repo, WorktreeDir: cfg.WorktreeDir, Events: *events,
 			Models: cfg.Models, StaleIdle: time.Duration(cfg.StaleIdleMinutes) * time.Minute,
-			MaxWorkers: cfg.MaxWorkers, Now: a.clock(),
+			MaxWorkers: cfg.MaxWorkers, Grades: cfg.ModelGrades, Now: a.clock(),
 		})
 	}
 

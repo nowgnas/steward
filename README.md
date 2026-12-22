@@ -151,8 +151,8 @@ steward status --repo ~/src/app --events 20
 화면 구성:
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **확인 필요** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 리뷰 대기, 상태 파일 읽기 오류
-3. **워커** — slug, 상태, CLI(모델), 브랜치, worktree(마지막 폴더 이름만), 경과 시간, PID와 생존 여부(신호 0으로 확인)
+2. **확인 필요** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 리뷰 대기, 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+3. **워커** — slug, 상태, CLI(모델), 브랜치, worktree(마지막 폴더 이름만), 경과 시간, PID와 생존 여부(신호 0으로 확인). 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
 4. **CLI 사용량·쿨다운** — claude·codex·agy의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
 5. **Git worktree** — 현재 저장소의 `steward/` worktree와 정리 가능 여부(`wt clean` dry-run과 같은 판단)
 6. **최근 이벤트** — `events.jsonl`의 최근 N건(KST 시각, 종류, slug, 요약)
@@ -247,6 +247,7 @@ steward review record --slug fix-login --cli codex --model gpt-6-sol  # 폴백�
 steward review check --slug fix-login --cli agy --model agy-pro       # 리뷰 모델 확인
 # 리뷰 게이트: 통과 (fix-login) / 불통과 → 종료 코드 5 / 판단 불가 → 4
 cat review.md | steward review format                               # 꼭 고칠 것 / 개선할 것으로 정리
+cat review.md | steward review format --slug fix-login             # 정리 결과를 notes/fix-login-review.md에도 저장
 ```
 
 - **통과 조건:** 리뷰 모델이 기록된 **모든** 구현 모델과 다른 계열(`vendor`)이고, 구현 모델 중 가장 높은 등급(`tier`) 이상일 때만 통과합니다.
@@ -263,7 +264,7 @@ cat review.md | steward review format                               # 꼭 고칠
   | `claude-haiku-5-5` | anthropic | 1 |
 
   agy는 실제 모델명이 정해지지 않아(`agy-run`은 실행 래퍼 이름) 넣지 않았습니다. 설정 `modelGrades`로 추가하세요.
-- **`review format`:** stdin이나 `--file`로 받은 리뷰 결과를 정리합니다. 입력은 `## 꼭 고칠 것`·`## 개선할 것` 표제어(단계 무관)가 있는 Markdown이거나, `{"mustFix": [...], "improve": [...]}` JSON입니다. 다른 표제어 아래 내용과 "없음" 항목은 버리고, 출력을 다시 넣어도 결과는 같습니다. 모델을 호출하지 않습니다.
+- **`review format`:** stdin이나 `--file`로 받은 리뷰 결과를 정리합니다. 입력은 `## 꼭 고칠 것`·`## 개선할 것` 표제어(단계 무관)가 있는 Markdown이거나, `{"mustFix": [...], "improve": [...]}` JSON입니다. 다른 표제어 아래 내용과 "없음" 항목은 버리고, 출력을 다시 넣어도 결과는 같습니다. 모델을 호출하지 않습니다. `--slug <slug>`를 주면 같은 결과를 상태 폴더 `notes/<slug>-review.md`에 덮어써 저장하고 `review_saved` 이벤트를 남깁니다. 새 관리 세션이 이 파일로 리뷰 결과를 이어받습니다.
 
 ### worker (상태 추적)
 

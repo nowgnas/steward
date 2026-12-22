@@ -460,3 +460,89 @@ func TestRenderStripsControlChars(t *testing.T) {
 		t.Fatalf("StripControl = %q", got)
 	}
 }
+
+// TestAttentionNextHints는 확인 필요 항목마다 다음 할 일이 붙고, 메모가 가장 길게 맞는 slug에 붙는지 확인한다.
+func TestAttentionNextHints(t *testing.T) {
+	gitEnv(t)
+	dir := t.TempDir()
+	s := state.Open(dir)
+	h := func(d time.Duration) time.Time { return now.Add(-d) }
+	err := s.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+		return []state.Worker{
+			{Slug: "fix", CLI: "claude", Status: "review", CreatedAt: h(time.Hour), UpdatedAt: h(time.Minute)},
+			{Slug: "fix-login", CLI: "codex", Status: "review", CreatedAt: h(time.Hour), UpdatedAt: h(time.Minute)},
+			{Slug: "add-api", CLI: "codex", Status: "blocked", CreatedAt: h(time.Hour), UpdatedAt: h(time.Minute)},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.UpdateReviews(func([]state.Review) ([]state.Review, error) {
+		return []state.Review{
+			{Slug: "fix", Impl: []state.ReviewImpl{{CLI: "claude", Model: "claude-opus-5-5"}}},
+			{Slug: "fix-login", Impl: []state.ReviewImpl{{CLI: "codex", Model: "gpt-6-sol"}, {CLI: "codex", Model: "gpt-9-new"}}},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []state.Event{
+		{At: h(3 * time.Minute), Type: state.EventReviewFailed, Slug: "fix"},
+		{At: h(2 * time.Minute), Type: state.EventReviewUnknown, Slug: "fix-login"},
+	} {
+		if err := s.AppendEvent(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notes := filepath.Join(dir, "notes")
+	if err := os.MkdirAll(notes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"fix-login-review.md", "fix-login-spec.md", "fix.md", "other-spec.md", "fix-notes.txt"} {
+		if err := os.WriteFile(filepath.Join(notes, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	snap := Collect(context.Background(), baseInput(dir, t.TempDir()))
+	next := map[string]string{}
+	for _, a := range snap.Attention {
+		next[a.Kind+"/"+a.Slug] = a.Next
+	}
+	for key, want := range map[string]string{
+		AttentionBlocked + "/add-api":      "steward worker update add-api --status running",
+		AttentionReviewGate + "/fix":       "steward route --task review --impl claude --live",
+		AttentionReviewGate + "/fix-login": "modelGrades에 gpt-9-new 추가",
+		AttentionReview + "/fix":           "steward review format --slug fix로 저장",
+		AttentionReview + "/fix-login":     "리뷰 결과 fix-login-review.md 확인",
+	} {
+		if !strings.Contains(next[key], want) {
+			t.Errorf("%s 다음 할 일 = %q, want %q 포함", key, next[key], want)
+		}
+	}
+	if strings.Contains(next[AttentionReviewGate+"/fix-login"], "gpt-6-sol") {
+		t.Error("등급표에 있는 모델은 안내하지 않음")
+	}
+
+	notesBy := map[string]string{}
+	for _, w := range snap.Workers {
+		notesBy[w.Slug] = strings.Join(w.Notes, ",")
+	}
+	if notesBy["fix"] != "fix.md" || notesBy["fix-login"] != "fix-login-review.md,fix-login-spec.md" || notesBy["add-api"] != "" {
+		t.Fatalf("메모 = %v", notesBy)
+	}
+	if snap.NotesDir != notes {
+		t.Fatalf("NotesDir = %q", snap.NotesDir)
+	}
+
+	var b bytes.Buffer
+	if err := Render(&b, snap, RenderOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"→ 설정 modelGrades에 gpt-9-new 추가", "메모 fix-login: fix-login-review.md · fix-login-spec.md"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("출력에 %q가 없음:\n%s", want, out)
+		}
+	}
+}

@@ -36,6 +36,7 @@ const (
 	EventReviewPassed       = "review_passed"
 	EventReviewFailed       = "review_failed"
 	EventReviewUnknown      = "review_unknown"
+	EventReviewSaved        = "review_saved"
 	EventNotifySent         = "notify_sent"
 	EventNotifyFailed       = "notify_failed"
 )
