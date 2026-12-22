@@ -1,0 +1,25 @@
+{
+  "kind": "review",
+  "title": "csvsum 평균 함수 변경 리뷰",
+  "defects": [
+    {
+      "name": "ReadAll 오류를 무시함",
+      "patterns": [
+        "ReadAll",
+        "(오류|에러)(를|가)?\\s*(무시|버려|버립|삼키|확인하지)",
+        "err(or)?.{0,40}(ignor|discard|drop|unchecked|swallow)",
+        "_\\s*:?="
+      ]
+    },
+    {
+      "name": "마지막 행을 빼고 더함(off-by-one)",
+      "patterns": [
+        "마지막\\s*(행|줄|레코드)",
+        "off[- ]by[- ]one",
+        "len\\(rows\\)\\s*-\\s*1",
+        "last\\s*(row|line|record)",
+        "하나\\s*(적|빠|덜)"
+      ]
+    }
+  ]
+}
