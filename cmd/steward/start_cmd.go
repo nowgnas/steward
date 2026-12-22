@@ -39,11 +39,13 @@ type startPlan struct {
 	toolsSource string
 	// toolWarnings는 tools 중 넓은 권한을 여는 항목의 경고다(동작은 막지 않음).
 	toolWarnings []string
-	logPath      string // headless
-	term         string // terminal
-	tabCmd       string // terminal
-	snapshot     string // terminal: 지시문 사본 경로(dry-run이면 예정 경로)
-	launcher     []string
+	logPath      string                // headless
+	term         worker.TerminalChoice // terminal
+	// untrusted는 관리 세션·워커가 쓸 수 있는 곳이다(terminal: 그 안의 터미널 실행 파일은 쓰지 않음).
+	untrusted []string
+	tabCmd    string // terminal
+	snapshot  string // terminal: 지시문 사본 경로(dry-run이면 예정 경로)
+	launcher  []string
 	// writableDirs는 쓰기 허용으로 덧붙일 설정 workerWritableDirs 경로다(없으면 nil).
 	writableDirs []string
 	// gitDirs는 codex에 쓰기 허용으로 덧붙일 worktree의 git 경로다(없으면 nil).
@@ -179,7 +181,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if exists == nil {
 		exists = func(path string) bool { _, err := os.Stat(path); return err == nil }
 	}
-	if p.term, err = worker.ChooseTerminal(os.Getenv("STEWARD_TERMINAL"), exists); err != nil {
+	if p.term, err = worker.ChooseTerminal(os.Getenv("STEWARD_TERMINAL"), cfg.Terminal, exists); err != nil {
 		return startPlan{}, err
 	}
 	exe, err := os.Executable()
@@ -201,6 +203,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 		return startPlan{}, err
 	}
 	p.launcher = worker.TerminalLauncher(p.term, "worker:"+slug, p.w.Worktree, p.tabCmd)
+	p.untrusted = untrustedRoots(cfg, rec)
 	return p, nil
 }
 
@@ -362,7 +365,7 @@ func (a app) printPlan(p startPlan) {
 		fmt.Fprintln(a.stdout, "(dry-run: 실행하지 않았습니다. 실제로는 steward worker run과 같은 경로로 실행합니다)")
 		return
 	}
-	fmt.Fprintf(a.stdout, "모드:     %s (%s)\n", p.mode, p.term)
+	fmt.Fprintf(a.stdout, "모드:     %s (%s)\n", p.mode, p.term.Name)
 	fmt.Fprintf(a.stdout, "탭 명령:  %s\n", p.tabCmd)
 	fmt.Fprintf(a.stdout, "실행기:   %s\n", worker.ShellJoin(p.launcher))
 	fmt.Fprintln(a.stdout, "(dry-run: 탭을 열지 않았고 지시문 사본도 쓰지 않았습니다)")
@@ -411,9 +414,14 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 // 못 찾아도 실패가 아니다(status는 worktree 기준으로 추정한다).
 func (a app) startTerminal(cfg config.Config, p startPlan) int {
 	launch := a.launch
+	launcher := p.launcher
 	if launch == nil {
-		if runtime.GOOS != "darwin" {
-			return a.fail(errors.New("--mode terminal은 macOS에서만 쓸 수 있습니다(--mode headless를 쓰세요)"))
+		if p.term.MacOnly() && runtime.GOOS != "darwin" {
+			return a.fail(fmt.Errorf("터미널 프리셋 %s는 macOS에서만 쓸 수 있습니다(설정 terminal.command로 명령 템플릿을 적거나 --mode headless를 쓰세요)", p.term.Name))
+		}
+		var err error
+		if launcher, err = worker.ResolveLauncher(launcher, p.untrusted, nil); err != nil {
+			return a.fail(fmt.Errorf("터미널 명령을 쓸 수 없습니다: %w", err))
 		}
 		launch = func(argv []string) ([]byte, error) { return exec.Command(argv[0], argv[1:]...).CombinedOutput() }
 	}
@@ -421,11 +429,11 @@ func (a app) startTerminal(cfg config.Config, p startPlan) int {
 	if p.w.CLI == config.CLICodex {
 		cw = newCodexWatch(cfg, p.w)
 	}
-	out, err := launch(p.launcher)
+	out, err := launch(launcher)
 	if err != nil {
-		return a.fail(fmt.Errorf("터미널 탭을 열지 못했습니다(%s): %v %s", p.term, err, strings.TrimSpace(string(out))))
+		return a.fail(fmt.Errorf("터미널 탭을 열지 못했습니다(%s): %v %s", p.term.Name, err, strings.TrimSpace(string(out))))
 	}
-	fmt.Fprintf(a.stdout, "워커 %s(%s, %s)를 %s 새 탭에서 열었습니다: %s\n", p.w.Slug, p.w.CLI, p.model, p.term, p.w.Worktree)
+	fmt.Fprintf(a.stdout, "워커 %s(%s, %s)를 %s 새 탭에서 열었습니다: %s\n", p.w.Slug, p.w.CLI, p.model, p.term.Name, p.w.Worktree)
 	switch {
 	case p.sessionID != "":
 		a.reportWorkerSession(cfg, p.w, p.sessionID)

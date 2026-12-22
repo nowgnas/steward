@@ -3,6 +3,8 @@
 # 설치 위치: ${STEWARD_INSTALL_DIR:-$HOME/.local/bin}/steward, .../steward-open
 #            ${STEWARD_SKILL_DIR:-$HOME/.claude/skills/cos}/SKILL.md (내용이 다른 기존 파일은 <파일>.bak.<시각>[.<번호>]로 백업 후 덮어씀)
 #            설치 대상이 디렉터리·디렉터리 링크 등 일반 파일이 아니면 아무것도 바꾸지 않고 멈춘다.
+#            설정 폴더(STEWARD_CONFIG의 폴더 → $XDG_CONFIG_HOME/steward → ~/.config/steward)에 cos.local.md가 있으면
+#            설치하는 SKILL.md 끝에 덧붙인다(사용자별 규칙. 저장소의 스킬 원본은 바꾸지 않음).
 # 사용법: install.sh [--dry-run]   --dry-run이면 아무것도 빌드·쓰지 않고 설치 대상 경로만 출력한다.
 set -eu
 
@@ -34,6 +36,30 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 install_dir=${STEWARD_INSTALL_DIR:-"$HOME/.local/bin"}
 skill_src="$root/skills/cos"
 skill_dir=${STEWARD_SKILL_DIR:-"$HOME/.claude/skills/cos"}
+
+# 사용자별 규칙 파일. steward 설정 파일과 같은 폴더를 쓴다(steward의 설정 경로 규칙과 같음).
+if [ -n "${STEWARD_CONFIG:-}" ]; then
+  config_dir=$(dirname "$STEWARD_CONFIG")
+else
+  case "${XDG_CONFIG_HOME:-}" in
+    /*) config_dir="$XDG_CONFIG_HOME/steward" ;;
+    *) config_dir="$HOME/.config/steward" ;;
+  esac
+fi
+local_rules="$config_dir/cos.local.md"
+if [ -e "$local_rules" ] && [ ! -f "$local_rules" ]; then
+  echo "steward 설치: 로컬 규칙이 일반 파일이 아닙니다: $local_rules" >&2
+  exit 1
+fi
+
+# skill_content는 설치할 스킬 파일 내용을 출력한다. SKILL.md면 로컬 규칙(cos.local.md)이 있을 때 끝에 덧붙인다.
+skill_content() {
+  cat "$1"
+  if [ "$(basename "$1")" = SKILL.md ] && [ -f "$local_rules" ]; then
+    printf '\n## 로컬 규칙\n\n<!-- 설정 폴더의 cos.local.md를 install.sh가 덧붙였습니다. 고치려면 그 파일을 고친 뒤 다시 설치하세요. -->\n\n'
+    cat "$local_rules"
+  fi
+}
 
 # check_target은 설치 대상이 일반 파일(또는 일반 파일을 가리키는 링크)이거나 없을 때만 통과시킨다.
 # 디렉터리·디렉터리를 가리키는 링크면 mv가 그 안으로 옮기고 성공으로 보고하므로 바꾸기 전에 멈춘다.
@@ -85,12 +111,15 @@ if [ "$dry_run" -eq 1 ]; then
   for f in "$skill_src"/*; do
     [ -f "$f" ] || continue
     dst="$skill_dir/$(basename "$f")"
-    if [ -f "$dst" ] && ! cmp -s "$f" "$dst"; then
+    if [ -f "$dst" ] && ! skill_content "$f" | cmp -s - "$dst"; then
       echo "  $dst (기존 파일 백업 후 덮어씀)"
     else
       echo "  $dst"
     fi
   done
+  if [ -f "$local_rules" ]; then
+    echo "  로컬 규칙 $local_rules 을(를) SKILL.md 끝에 덧붙임"
+  fi
   exit 0
 fi
 
@@ -130,7 +159,7 @@ for f in "$skill_src"/*; do
   dst="$skill_dir/$(basename "$f")"
   check_target "$dst"
   if [ -f "$dst" ]; then
-    if cmp -s "$f" "$dst"; then
+    if skill_content "$f" | cmp -s - "$dst"; then
       echo "변경 없음: $dst"
       continue
     fi
@@ -138,11 +167,14 @@ for f in "$skill_src"/*; do
     echo "백업했습니다: $bak"
   fi
   tmp_skill=$(mktemp "$skill_dir/.skill.XXXXXX")
-  cp "$f" "$tmp_skill"
+  skill_content "$f" >"$tmp_skill"
   chmod 0644 "$tmp_skill"
   mv -f "$tmp_skill" "$dst"
   echo "설치했습니다: $dst"
 done
+if [ -f "$local_rules" ]; then
+  echo "로컬 규칙을 덧붙였습니다: $local_rules"
+fi
 
 "$install_dir/steward" version
 if ! command -v zsh >/dev/null 2>&1; then

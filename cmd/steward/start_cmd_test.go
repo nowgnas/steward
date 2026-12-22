@@ -344,43 +344,61 @@ func TestWorkerStartDryRun(t *testing.T) {
 	stateDir := os.Getenv("STEWARD_STATE_DIR")
 	onlyGhostty := func(p string) bool { return strings.Contains(p, "Ghostty") }
 	all := func(string) bool { return true }
+	none := func(string) bool { return false }
 
 	cases := []struct {
 		name   string
+		env    string // STEWARD_TERMINAL
+		config string // 빈 값이면 설정 파일 없음
 		exists func(string) bool
 		args   []string
 		want   []string
 	}{
-		{"codex headless 모델 폴백", nil, []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
+		{"codex headless 모델 폴백", "", "", nil, []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
 			"모델:     gpt-6.1-sol (출처: route 추천(default))",
 			"명령:     codex exec --add-dir ",
 			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업\n'\\''인용'\\'' \"따옴표\" $(rm -rf /) 줄바꿈'",
 			"로그:     " + filepath.Join(stateDir, "logs", "job.log"),
 			"tools:    codex headless에는 허용 도구를 덧붙이지 않습니다\n",
 		}},
-		{"claude headless 기록 모델", nil, []string{"job2", "--prompt-file", prompt, "--mode", "headless", "--dry-run"}, []string{
+		{"claude headless 기록 모델", "", "", nil, []string{"job2", "--prompt-file", prompt, "--mode", "headless", "--dry-run"}, []string{
 			"모델:     claude-sonnet-5-5 (출처: 워커 기록)",
 			"tools:    " + strings.Join(worker.DefaultClaudeAllowedTools, ", ") + " (--allowedTools, 출처: 기본값)\n",
 			"명령:     claude -p '# 작업",
 			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools '" +
 				strings.Join(worker.DefaultClaudeAllowedTools, ",") + "'\n",
 		}},
-		{"codex terminal Rex", all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-			"모드:     terminal (rex)",
+		{"codex terminal 기본 Terminal.app", "", "", none, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
+			"모드:     terminal (terminal)",
 			"worker run --cli codex --dir ",
 			`-- codex -m gpt-6.1-sol "$(cat '` + filepath.Join(stateDir, "prompts", "job-<실행 시각>.md") + `')"`,
 			"실행기:   osascript -e ",
+			`tell application "Terminal"`,
+		}},
+		{"codex terminal 설정 rex", "", `{"terminal": "rex"}`, all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
+			"모드:     terminal (rex)",
+			"실행기:   osascript -e ",
 			"Rex Beta",
 		}},
-		{"claude terminal Ghostty 폴백", onlyGhostty, []string{"job2", "--dry-run", "--prompt-file", prompt, "--mode", "terminal"}, []string{
+		{"claude terminal STEWARD_TERMINAL=ghostty", "ghostty", `{"terminal": "rex"}`, onlyGhostty, []string{"job2", "--dry-run", "--prompt-file", prompt, "--mode", "terminal"}, []string{
 			"모드:     terminal (ghostty)",
 			"tools:    claude terminal에는 허용 도구를 덧붙이지 않습니다\n",
 			`-- claude --model claude-sonnet-5-5 "$(cat '`,
 			"실행기:   open -na /Applications/Ghostty.app --args --title=worker:job2",
 		}},
+		{"codex terminal 설정 명령 템플릿", "", `{"terminal": {"command": ["kitty", "--directory", "{dir}", "--title", "{title}", "/bin/zsh", "-lic", "{command}"]}}`, none,
+			[]string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
+				"모드:     terminal (command)",
+				"실행기:   kitty --directory ",
+				"--title worker:job /bin/zsh -lic ",
+			}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("STEWARD_TERMINAL", tc.env)
+			if tc.config != "" {
+				writeTestConfig(t, tc.config)
+			}
 			code, out, stderr := runStart(tc.exists, tc.args...)
 			if code != exitOK {
 				t.Fatalf("code=%d stderr=%q", code, stderr)

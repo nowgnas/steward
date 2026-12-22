@@ -158,7 +158,7 @@ next:
 }
 
 // hermeticPath는 가짜 CLI 폴더 → extra → git·sh가 있는 시스템 폴더 순의 PATH다.
-// 사용자 PATH의 실제 claude·codex·forge가 끼어들지 않게 사용자 PATH는 물려주지 않는다.
+// 사용자 PATH의 실제 claude·codex 같은 도구가 끼어들지 않게 사용자 PATH는 물려주지 않는다.
 func hermeticPath(fake string, extra []string) (string, error) {
 	dirs := append([]string{fake}, extra...)
 	for _, tool := range []string{"git", "sh", "sleep"} {

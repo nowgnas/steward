@@ -42,8 +42,8 @@
   - 전역 옵션은 `-C <dir>`, `--no-pager` 등 읽기용과 위 `-c` 값만 허용합니다. 경로 인자에 glob(`*?[...]`)이나 `~user`가 있으면 셸 확장과 검사 경로가 달라질 수 있어 차단합니다.
   - `git`·`steward git`의 `cwd`·`-C` 대상이 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다.
 - `gh`: `issue view|list`, `pr view|list|diff|checks|status`, `repo view`, `run view|list`
-- `steward`(모든 하위 명령, `steward status`·`steward git` 포함. `steward git`의 인자 검사는 명령 자신이 합니다)
-- 설정 `managerCommands`로 추가한 명령: 첫 인자가 그 항목의 `subcommands` 중 하나일 때만 허용합니다. 기본값은 없습니다(예전 버전의 `forge` 내장 허용은 이 설정으로 옮겼습니다. README의 [forge에서 옮기기](../README.md#forge에서-옮기기) 참고).
+- `steward`(모든 하위 명령, `steward status`·`steward git` 포함. `steward git`의 인자 검사는 명령 자신이 합니다). 그래서 새 탭에서 임의 명령을 실행하는 하위 명령은 두지 않습니다. `steward terminal launcher`는 새 탭을 열 명령을 출력할 뿐 실행하지 않고, 실행은 hook이 허용하지 않는 `steward-open`이 합니다
+- 설정 `managerCommands`로 추가한 명령: 첫 인자가 그 항목의 `subcommands` 중 하나일 때만 허용합니다. 기본값은 없습니다(예전 버전에서 내장 허용하던 도구 명령은 이 설정으로 옮겼습니다. 옮기는 예시는 README의 [경로와 설정](../README.md#경로와-설정)에 있습니다).
   - `cwd`와 경로 인자가 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다. 경로 인자는 경로 옵션(`--repo`·`--dir`·`--path`처럼 이름에 repo·dir·path·root·file·cwd·state·vault·out·config가 든 긴 옵션과 `-C`)의 값과, `/`·`~`가 들었거나 `.`으로 시작하는 인자(`k=v`의 `v` 포함)입니다. 이 값에 glob(`*?[...]`)이나 `~user`가 있거나, 인자 전체가 glob(`*`, `?`, `[ab]*`)이면 차단하고, 제목 같은 다른 인자(`tool task add 'why?'`)는 보지 않습니다.
   - 이 검사는 같은 명령을 `allowedBashPrefixes`로 허용할 때도 그대로 받습니다.
   - 셸·간접 실행 명령과 `git`·`gh`·`steward`는 이 설정에 넣을 수 없습니다(설정 오류).

@@ -39,6 +39,8 @@ func installEnv(t *testing.T) (run func(args ...string) (string, error), install
 			"HOME="+home,
 			"STEWARD_INSTALL_DIR="+installDir,
 			"STEWARD_SKILL_DIR=",
+			"STEWARD_CONFIG=",
+			"XDG_CONFIG_HOME=",
 			"PATH="+fake+string(os.PathListSeparator)+os.Getenv("PATH"),
 		)
 		cmd.Env = append(cmd.Env, goEnvKeep()...)
@@ -239,5 +241,60 @@ func mustMkdir(t *testing.T, p string) {
 	t.Helper()
 	if err := os.MkdirAll(p, 0o700); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestInstallScriptLocalRules는 설정 폴더의 cos.local.md가 있으면 설치하는 SKILL.md 끝에 덧붙이고(저장소 원본은
+// 그대로), 내용이 같으면 '변경 없음'이며, 로컬 규칙이 바뀌면 백업 후 다시 덧붙이는지 확인한다.
+func TestInstallScriptLocalRules(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: install.sh 빌드 생략")
+	}
+	run, _, skillDir := installEnv(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(skillDir)))
+	rules := filepath.Join(home, ".config", "steward", "cos.local.md")
+	mustMkdir(t, filepath.Dir(rules))
+	if err := os.WriteFile(rules, []byte("- 보고는 영어로 한다.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join("..", "..", "skills", "cos", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := run("--dry-run")
+	if err != nil || !strings.Contains(out, "로컬 규칙 "+rules) {
+		t.Fatalf("dry-run: %v\n%s", err, out)
+	}
+	if out, err := run(); err != nil || !strings.Contains(out, "로컬 규칙을 덧붙였습니다: "+rules) {
+		t.Fatalf("설치: %v\n%s", err, out)
+	}
+	skill := filepath.Join(skillDir, "SKILL.md")
+	got, err := os.ReadFile(skill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(got), string(src)) || !strings.HasSuffix(string(got), "\n\n- 보고는 영어로 한다.\n") ||
+		!strings.Contains(string(got), "## 로컬 규칙") {
+		t.Fatalf("덧붙인 SKILL.md 끝:\n%s", string(got)[len(src)-20:])
+	}
+	if out, err := run(); err != nil || !strings.Contains(out, "변경 없음: "+skill) {
+		t.Fatalf("재설치는 변경 없음이어야 함: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(rules, []byte("- 보고는 한국어로 한다.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(); err != nil || !strings.Contains(out, "백업했습니다: ") {
+		t.Fatalf("로컬 규칙 변경 후 재설치: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(skill); !strings.HasSuffix(string(got), "- 보고는 한국어로 한다.\n") {
+		t.Fatalf("바뀐 로컬 규칙이 반영되지 않았습니다")
+	}
+	// 로컬 규칙이 디렉터리면 아무것도 바꾸지 않고 멈춘다.
+	if err := os.Remove(rules); err != nil {
+		t.Fatal(err)
+	}
+	mustMkdir(t, rules)
+	if out, err := run(); err == nil || strings.Contains(out, "설치했습니다") {
+		t.Fatalf("로컬 규칙이 디렉터리면 실패해야 함: %v\n%s", err, out)
 	}
 }
