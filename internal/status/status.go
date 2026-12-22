@@ -118,8 +118,8 @@ type Worker struct {
 	// Alive는 PID가 있을 때만 채운다.
 	Alive *bool `json:"alive,omitempty"`
 	Stale bool  `json:"stale"`
-	// SilentSeconds는 PID가 살아 있는 활성 워커의 마지막 활동(headless 로그·updatedAt·세션 기록 중 가장 최근) 뒤 지난 시간이다.
-	// 이번 실행의 headless 로그(worker start)가 없으면(worker run·terminal) 0이다. Silent는 그 시간이 유휴 기준을 넘었는지다.
+	// SilentSeconds는 PID가 살아 있는 활성 워커의 마지막 활동(headless 로그·이 워커의 세션 기록 중 최근) 뒤 지난 시간이다.
+	// 실행 중인 headless 로그(worker start)가 없으면(worker run·terminal) 0이다. Silent는 그 시간이 유휴 기준을 넘었는지다.
 	SilentSeconds int64 `json:"silentSeconds,omitempty"`
 	Silent        bool  `json:"silent,omitempty"`
 	// Notes는 이 slug의 메모 파일 이름이다(notes/<slug>.md, notes/<slug>-*.md).
@@ -315,30 +315,31 @@ func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive fu
 	return v
 }
 
-// logStartSlack은 worker start가 로그 헤더를 쓴 뒤 PID·UpdatedAt을 기록하기까지 허용하는 간격이다.
-const logStartSlack = 5 * time.Second
-
 // markSilent는 PID가 살아 있는 활성 워커의 headless 로그가 staleIdle 넘게 바뀌지 않았으면 멈춤 의심으로 표시한다.
 // 살아 있는 워커는 갱신 시각으로 유휴 초과를 판단하지 않으므로(오래 걸리는 작업), 출력이 멈춘 것만 따로 본다.
-// 로그는 worker start(headless)만 남기므로 worker run·terminal 워커는 판단하지 않는다.
-// 같은 slug로 다시 띄운 worker run·terminal 워커가 이전 실행의 로그를 물려받지 않도록,
-// 로그가 UpdatedAt보다 logStartSlack 넘게 오래되었으면 이번 실행의 로그가 아닌 것으로 본다.
-// claude -p·cursor는 텍스트를 끝에 몰아 쓰므로 마지막 활동은 로그·UpdatedAt·세션 기록(lastActive) 중 가장 최근이다.
+// 로그는 worker start(headless)만 남긴다. 같은 slug로 다시 띄운 worker run·terminal 워커가 이전 실행의 로그를
+// 물려받지 않도록, 마지막 시작 줄 뒤에 종료 줄이 있거나(끝난 실행) 시작 줄이 이 워커 기록보다 먼저 쓰였으면
+// (지웠다 다시 만든 기록) 이번 실행의 로그가 아닌 것으로 본다.
+// UpdatedAt은 실행 중에도 상태·모델 변경, 세션 id 기록으로 바뀌므로 판단에 쓰지 않는다. 마지막 활동은
+// 로그 mtime과 이 워커의 세션 기록(sessionActive, claude -p·cursor는 텍스트를 끝에 몰아 씀) 중 최근 것이다.
 func markSilent(v *Worker, stateDir string, now time.Time, staleIdle time.Duration, sessionActive *time.Time) {
 	if v.Alive == nil || !*v.Alive || !worker.Active(v.Status) || stateDir == "" || staleIdle <= 0 {
 		return
 	}
-	info, err := os.Stat(config.WorkerLogPath(stateDir, v.Slug))
+	path := config.WorkerLogPath(stateDir, v.Slug)
+	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
-	last := info.ModTime()
-	if last.Before(v.UpdatedAt.Add(-logStartSlack)) {
+	run, err := worker.ReadLogRun(path, v.Slug)
+	if err != nil || !run.Running {
 		return
 	}
-	if v.UpdatedAt.After(last) {
-		last = v.UpdatedAt
+	// 시작 줄 시각은 분 단위라 같은 분에 만든 기록과 비교할 수 있게 기록 시각도 분 단위로 내린다.
+	if !run.StartedAt.IsZero() && run.StartedAt.Before(v.CreatedAt.Truncate(time.Minute)) {
+		return
 	}
+	last := info.ModTime()
 	if sessionActive != nil && sessionActive.After(last) {
 		last = *sessionActive
 	}
@@ -347,10 +348,11 @@ func markSilent(v *Worker, stateDir string, now time.Time, staleIdle time.Durati
 	v.Silent = silent > staleIdle
 }
 
-// workerLastActive는 slug 워커의 세션 기록 마지막 활동 시각이다. 기록을 찾지 못했으면 nil.
+// workerLastActive는 slug 워커의 세션 기록 마지막 활동 시각이다. 워커에 기록된 세션 id의 기록을 읽은 경우만
+// 돌려준다(worktree 기준으로 추정한 다른 기록의 활동으로 무출력을 가리지 않게). 아니면 nil.
 func (s *Snapshot) workerLastActive(slug string) *time.Time {
 	for _, v := range s.Sessions {
-		if v.Role == RoleWorker && v.Slug == slug {
+		if v.Role == RoleWorker && v.Slug == slug && v.recordMatched {
 			return v.LastActive
 		}
 	}
@@ -441,8 +443,11 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 	}
 	for _, w := range s.Workers {
 		if w.Silent {
-			add(AttentionNoOutput, w.Slug, fmt.Sprintf("PID %d alive but no output for %s (headless log)", w.PID, worker.FormatIdle(time.Duration(w.SilentSeconds)*time.Second)),
-				fmt.Sprintf("Check logs/%s.log; if hung, stop PID %d, then run: steward worker update %s --status blocked", w.Slug, w.PID, w.Slug))
+			next := fmt.Sprintf("Check logs/%s.log; if hung, stop PID %d, then run: steward worker update %s --status blocked", w.Slug, w.PID, w.Slug)
+			if w.Status == worker.StatusBlocked {
+				next = fmt.Sprintf("Check logs/%s.log; if hung, stop PID %d (already blocked)", w.Slug, w.PID)
+			}
+			add(AttentionNoOutput, w.Slug, fmt.Sprintf("PID %d alive but no output for %s (headless log)", w.PID, worker.FormatIdle(time.Duration(w.SilentSeconds)*time.Second)), next)
 		}
 	}
 	for _, w := range s.Workers {

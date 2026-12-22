@@ -363,7 +363,7 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 		return a.fail(err)
 	}
 	defer logf.Close()
-	fmt.Fprintf(logf, "=== %s worker start %s (%s, %s) ===\n", route.FormatKST(a.clock()), p.w.Slug, p.w.CLI, p.model)
+	fmt.Fprint(logf, worker.LogStartLine(a.clock(), p.w.Slug, p.w.CLI, p.model))
 	fmt.Fprintf(a.stdout, "워커 %s(%s, %s)를 헤드리스로 실행합니다. 로그: %s\n", p.w.Slug, p.w.CLI, p.model, p.logPath)
 	// 세션 id: claude는 워커가 시작되면 미리 정한 id를, codex는 워커가 도는 동안 새 rollout에서 찾은 id를 기록한다.
 	// codex 스냅샷은 실행 직전에 찍어 실행 전에 있던 rollout을 고르지 않고, 찾기·기록은 워커 프로세스가 시작된
@@ -386,7 +386,7 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 	if stopCodex != nil {
 		a.reportCodexSession(p.w, stopCodex())
 	}
-	fmt.Fprintf(logf, "=== 종료 코드 %d ===\n", code)
+	fmt.Fprint(logf, worker.LogExitLine(code))
 	fmt.Fprintf(a.stdout, "워커 %s 종료 코드 %d (로그: %s)\n", p.w.Slug, code, p.logPath)
 	return code
 }
