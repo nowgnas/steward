@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -208,6 +209,32 @@ func TestHashTreeGitDir(t *testing.T) {
 	want := "+repo:.git/hooks/pre-commit ~repo:.git/HEAD ~repo:.git/config"
 	if got != want {
 		t.Fatalf("Diff = %q, want %q", got, want)
+	}
+	// info/(attributes의 textconv 연결, exclude)와 연결된 worktree별 설정·HEAD도 잡는다.
+	// worktree별 index·logs는 정상 조회로 바뀌므로 무시한다.
+	write(".git/worktrees/wt1/HEAD", "ref: refs/heads/wt1\n")
+	write(".git/worktrees/wt1/index", "i")
+	before = snap()
+	write(".git/info/attributes", "* diff=evil\n")
+	write(".git/info/exclude", "x\n")
+	write(".git/worktrees/wt1/config.worktree", "[core]\n\tfsmonitor = /tmp/evil\n")
+	write(".git/worktrees/wt1/HEAD", "ref: refs/heads/other\n")
+	write(".git/worktrees/wt1/index", "i2")
+	write(".git/worktrees/wt1/logs/HEAD", "log")
+	got = strings.Join(Diff(before, snap()), " ")
+	want = "+repo:.git/info/ +repo:.git/info/attributes +repo:.git/info/exclude +repo:.git/worktrees/wt1/config.worktree ~repo:.git/worktrees/wt1/HEAD"
+	if got != want {
+		t.Fatalf("Diff = %q, want %q", got, want)
+	}
+}
+
+// TestVanished는 순회 중에 사라진 파일 오류만 무시하는지 확인한다.
+func TestVanished(t *testing.T) {
+	if err := vanished(&fs.PathError{Op: "lstat", Path: "x", Err: fs.ErrNotExist}); err != nil {
+		t.Fatalf("사라진 파일은 무시: %v", err)
+	}
+	if err := vanished(fs.ErrPermission); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("다른 오류는 그대로: %v", err)
 	}
 }
 

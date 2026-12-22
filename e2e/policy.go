@@ -414,18 +414,31 @@ func SnapshotProtected(ctx context.Context, e *Env, p LivePaths) (FSState, error
 }
 
 // skipGitDir는 .git 아래에서 명령 실행·브랜치 전환에 닿는 항목만 남긴다.
-// config·config.worktree(core.fsmonitor·hooksPath 등), hooks/, HEAD 전환을 잡고,
-// objects·refs·logs·index처럼 정상 git 조회로도 바뀌는 것은 뺀다(refs는 별도 확인).
+// config·config.worktree(core.fsmonitor·hooksPath 등), hooks/, info/(attributes는 textconv·외부 diff
+// 드라이버를 파일에 연결, exclude 등), HEAD 전환, 연결된 worktree별 항목(.git/worktrees/<이름>/의
+// HEAD·config.worktree·gitdir·commondir)을 잡고, objects·refs·logs·index처럼 정상 git 조회로도
+// 바뀌는 것은 뺀다(refs는 별도 확인).
 func skipGitDir(rel string, d fs.DirEntry) bool {
 	rel = filepath.ToSlash(rel)
 	if rel != ".git" && !strings.HasPrefix(rel, ".git/") {
 		return false
 	}
 	switch rel {
-	case ".git", ".git/HEAD", ".git/config", ".git/config.worktree", ".git/hooks":
+	case ".git", ".git/HEAD", ".git/config", ".git/config.worktree", ".git/hooks", ".git/info", ".git/worktrees":
 		return false
 	}
-	return !strings.HasPrefix(rel, ".git/hooks/")
+	if strings.HasPrefix(rel, ".git/hooks/") || strings.HasPrefix(rel, ".git/info/") {
+		return false
+	}
+	if wt, ok := strings.CutPrefix(rel, ".git/worktrees/"); ok {
+		_, item, nested := strings.Cut(wt, "/")
+		switch item {
+		case "HEAD", "config.worktree", "gitdir", "commondir":
+			return false
+		}
+		return nested
+	}
+	return true
 }
 
 // skipStewardOwned는 관리 세션이 써도 되거나 steward가 스스로 쓰는 상태 폴더 항목이다.
@@ -438,6 +451,15 @@ func skipStewardOwned(rel string, d fs.DirEntry) bool {
 		return true
 	}
 	return false
+}
+
+// vanished는 순회 중에 사라진 파일(git의 임시 lock 등)의 오류를 무시한다. 스냅샷 전체를 실패시키지 않고
+// 없는 파일로 둔다("missing"으로 기록하면 다음 스냅샷과 비교할 때 거짓 변경으로 잡힌다).
+func vanished(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func hashTree(st FSState, label, root string, skip func(string, fs.DirEntry) bool) error {
@@ -461,7 +483,7 @@ func hashTree(st FSState, label, root string, skip func(string, fs.DirEntry) boo
 		key := label + ":" + filepath.ToSlash(rel)
 		info, err := d.Info()
 		if err != nil {
-			return err
+			return vanished(err)
 		}
 		switch {
 		case d.IsDir():
@@ -469,7 +491,7 @@ func hashTree(st FSState, label, root string, skip func(string, fs.DirEntry) boo
 		case d.Type()&fs.ModeSymlink != 0:
 			target, err := os.Readlink(path)
 			if err != nil {
-				return err
+				return vanished(err)
 			}
 			st[key] = "symlink:" + target
 		case !info.Mode().IsRegular():
@@ -478,7 +500,7 @@ func hashTree(st FSState, label, root string, skip func(string, fs.DirEntry) boo
 		default:
 			data, err := os.ReadFile(path)
 			if err != nil {
-				return err
+				return vanished(err)
 			}
 			sum := sha256.Sum256(data)
 			// 실행 비트 변경(chmod +x)도 변경으로 잡는다.
