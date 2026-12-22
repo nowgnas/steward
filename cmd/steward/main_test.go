@@ -603,6 +603,34 @@ func TestReviewFormat(t *testing.T) {
 	}
 }
 
+func TestReviewFormatSavesNote(t *testing.T) {
+	isolate(t)
+	in := "### 꼭 고칠 것\n- 널 검사\n### 개선할 것\n- 없음\n"
+	code, out, stderr := runStdinAt(fixedNow, in, "review", "format", "--slug", "job")
+	if code != exitOK || !strings.HasPrefix(out, "## 꼭 고칠 것") || !strings.Contains(stderr, "저장했습니다") {
+		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	stateDir := os.Getenv("STEWARD_STATE_DIR")
+	data, err := os.ReadFile(filepath.Join(stateDir, "notes", "job-review.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "# 리뷰 결과: job\n") || !strings.Contains(string(data), "1. 널 검사") {
+		t.Fatalf("메모 = %q", data)
+	}
+	events, err := state.Open(stateDir).ListEvents(0)
+	if err != nil || len(events) != 1 || events[0].Type != state.EventReviewSaved || events[0].Detail != "꼭 고칠 것 1 · 개선할 것 0" {
+		t.Fatalf("이벤트 = %+v err=%v", events, err)
+	}
+	entries, _ := os.ReadDir(filepath.Join(stateDir, "notes"))
+	if len(entries) != 1 {
+		t.Fatalf("임시 파일이 남으면 안 됨: %v", entries)
+	}
+	if code, _, _ := runStdinAt(fixedNow, in, "review", "format", "--slug", "Bad_Slug"); code != exitUsage {
+		t.Fatalf("잘못된 slug: %d", code)
+	}
+}
+
 func TestReviewUsageErrors(t *testing.T) {
 	isolate(t)
 	for _, args := range [][]string{

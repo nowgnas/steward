@@ -153,6 +153,27 @@ func (a app) reviewCheck(args []string) int {
 	return code
 }
 
+// writeNote는 메모를 같은 폴더의 임시 파일에 쓴 뒤 rename으로 바꿔, 읽는 쪽이 반쯤 쓴 파일을 보지 않게 한다.
+func writeNote(path, body string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("메모 폴더를 만들 수 없습니다: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".review-*.tmp")
+	if err != nil {
+		return fmt.Errorf("메모를 쓸 수 없습니다: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(body); err != nil {
+		tmp.Close()
+		return fmt.Errorf("메모를 쓸 수 없습니다: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("메모를 쓸 수 없습니다: %w", err)
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 // unknownModelDetail은 등급표에 없는 모델을 이벤트에 남길 때 쓰는 일반화된 이름이다.
 const unknownModelDetail = "등급표에 없는 모델"
 
@@ -176,12 +197,16 @@ func (a app) reviewFormat(args []string) int {
 	fs := newFlagSet("review format")
 	file := fs.String("file", "", "")
 	asJSON := fs.Bool("json", false, "")
+	slug := fs.String("slug", "", "")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
 		return a.usage("%s", flagError(err))
 	}
 	if len(rest) > 0 {
 		return a.usage("review format은 위치 인자를 받지 않습니다(입력은 stdin 또는 --file): %s", strings.Join(rest, " "))
+	}
+	if *slug != "" && !worktree.ValidSlug(*slug) {
+		return a.usage("--slug가 올바르지 않습니다(%v)", worktree.ErrInvalidSlug)
 	}
 	var in io.Reader = a.stdin
 	if *file != "" {
@@ -205,6 +230,21 @@ func (a app) reviewFormat(args []string) int {
 	f, err := review.Parse(data)
 	if err != nil {
 		return a.fail(err)
+	}
+	if *slug != "" {
+		cfg, err := config.Load()
+		if err != nil {
+			return a.fail(err)
+		}
+		path := config.ReviewNotePath(cfg.StateDir, *slug)
+		body := fmt.Sprintf("# 리뷰 결과: %s\n\n저장 시각: %s\n\n%s", *slug,
+			a.clock().In(route.KST).Format("2006-01-02 15:04 KST"), review.Markdown(f))
+		if err := writeNote(path, body); err != nil {
+			return a.fail(err)
+		}
+		a.recordEvent(cfg, state.Event{Type: state.EventReviewSaved, Slug: *slug,
+			Detail: fmt.Sprintf("꼭 고칠 것 %d · 개선할 것 %d", len(f.MustFix), len(f.Improve))})
+		fmt.Fprintf(a.stderr, "steward: 저장했습니다: %s\n", path)
 	}
 	if *asJSON {
 		return a.writeJSON(struct {

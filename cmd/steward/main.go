@@ -58,7 +58,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             구현에 쓴 CLI·모델 기록(폴백하면 누적, --new는 이전 기록 보관 후 새로 시작)
   steward review check --slug <slug> --cli <cli> --model <model> [--json]
                                             리뷰 모델이 다른 계열·동급 이상인지 확인(통과 0, 판단 불가 4, 불통과 5)
-  steward review format [--file <경로>] [--json]
+  steward review format [--file <경로>] [--slug <slug>] [--json]
                                             리뷰 결과(Markdown·JSON)를 '꼭 고칠 것'·'개선할 것'으로 정리(stdin)
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]

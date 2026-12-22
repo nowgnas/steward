@@ -103,7 +103,12 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 		label, c := attentionLabel(a.Kind)
 		rows = append(rows, []cell{{label, c}, {orDash(a.Slug), colorBold}, {a.Message, ""}})
 	}
-	writeTable(b, p, nil, rows)
+	for i, line := range tableLines(p, nil, rows) {
+		b.WriteString(line)
+		if next := s.Attention[i].Next; next != "" {
+			b.WriteString("      " + p.paint(colorDim, "→ "+StripControl(next)) + "\n")
+		}
+	}
 }
 
 func attentionLabel(kind string) (string, string) {
@@ -164,6 +169,11 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot) {
 		})
 	}
 	writeTable(b, p, header, rows)
+	for _, w := range s.Workers {
+		if len(w.Notes) > 0 {
+			note(b, p, fmt.Sprintf("메모 %s: %s", w.Slug, strings.Join(w.Notes, " · ")))
+		}
+	}
 }
 
 func statusColor(status string) string {
@@ -259,7 +269,7 @@ func eventColor(t string) string {
 	switch t {
 	case state.EventWorkerRunFailed, state.EventCLILimited, state.EventReviewFailed, state.EventReviewUnknown, state.EventNotifyFailed:
 		return colorRed
-	case state.EventWorkerRunCompleted, state.EventCLIRecovered, state.EventReviewPassed, state.EventNotifySent:
+	case state.EventWorkerRunCompleted, state.EventCLIRecovered, state.EventReviewPassed, state.EventReviewSaved, state.EventNotifySent:
 		return colorGreen
 	}
 	return ""
@@ -370,6 +380,13 @@ type cell struct {
 // writeTable은 표시 폭 기준으로 열을 맞춘다. 색상 코드는 폭 계산 뒤에 붙여 정렬이 깨지지 않게 한다.
 // 칸의 글자는 상태 파일·설정·git에서 온 값이라 제어 문자를 지운 뒤 쓴다.
 func writeTable(b *strings.Builder, p painter, header []string, rows [][]cell) {
+	for _, line := range tableLines(p, header, rows) {
+		b.WriteString(line)
+	}
+}
+
+// tableLines는 writeTable과 같은 표를 줄(줄바꿈 포함) 단위로 돌려준다. header가 있으면 첫 줄이 머리글이다.
+func tableLines(p painter, header []string, rows [][]cell) []string {
 	all := make([][]cell, 0, len(rows)+1)
 	if header != nil {
 		hs := make([]cell, len(header))
@@ -393,7 +410,9 @@ func writeTable(b *strings.Builder, p painter, header []string, rows [][]cell) {
 			}
 		}
 	}
+	lines := make([]string, 0, len(all))
 	for _, r := range all {
+		var b strings.Builder
 		b.WriteString("  ")
 		for i, c := range r {
 			b.WriteString(p.paint(c.color, c.text))
@@ -402,7 +421,9 @@ func writeTable(b *strings.Builder, p painter, header []string, rows [][]cell) {
 			}
 		}
 		b.WriteString("\n")
+		lines = append(lines, b.String())
 	}
+	return lines
 }
 
 // StripControl은 C0(0x00~0x1F)·DEL(0x7F)·C1(U+0080~U+009F) 제어 문자를 지운다.

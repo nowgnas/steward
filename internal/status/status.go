@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/nowgnas/steward/internal/config"
+	"github.com/nowgnas/steward/internal/review"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worker"
@@ -52,7 +55,9 @@ type Input struct {
 	Models      map[string]string
 	StaleIdle   time.Duration
 	MaxWorkers  int
-	Now         time.Time
+	// Grades는 리뷰 게이트 등급표다. 비면 기본 등급표를 쓴다(다음 할 일 안내에만 쓴다).
+	Grades []config.ModelGrade
+	Now    time.Time
 	// Alive는 PID가 살아 있는지 본다. 비면 ProcessAlive.
 	Alive func(pid int) bool
 }
@@ -62,6 +67,7 @@ type Snapshot struct {
 	Version     int           `json:"version"`
 	GeneratedAt time.Time     `json:"generatedAt"`
 	MaxWorkers  int           `json:"maxWorkers"`
+	NotesDir    string        `json:"notesDir,omitempty"`
 	Attention   []Attention   `json:"attention"`
 	Workers     []Worker      `json:"workers"`
 	CLIs        []CLI         `json:"clis"`
@@ -76,6 +82,8 @@ type Attention struct {
 	Kind    string `json:"kind"`
 	Slug    string `json:"slug,omitempty"`
 	Message string `json:"message"`
+	// Next는 이 항목을 풀기 위한 다음 할 일(명령) 안내다.
+	Next string `json:"next,omitempty"`
 }
 
 // Worker는 워커 기록 하나의 표시용 값이다.
@@ -94,6 +102,8 @@ type Worker struct {
 	// Alive는 PID가 있을 때만 채운다.
 	Alive *bool `json:"alive,omitempty"`
 	Stale bool  `json:"stale"`
+	// Notes는 이 slug의 메모 파일 이름이다(notes/<slug>.md, notes/<slug>-*.md).
+	Notes []string `json:"notes,omitempty"`
 }
 
 // CLI는 CLI 하나의 가용 여부다.
@@ -189,9 +199,70 @@ func Collect(ctx context.Context, in Input) Snapshot {
 		}
 	}
 
+	s.NotesDir = config.NotesDir(in.StateDir)
+	s.attachNotes(s.NotesDir)
+
+	reviews, err := store.ListReviews()
+	if err != nil {
+		s.addError("리뷰 기록", err)
+	}
+	grades := in.Grades
+	if grades == nil {
+		grades = config.DefaultModelGrades()
+	}
+
 	s.collectWorktrees(ctx, in)
-	s.buildAttention(events, now)
+	s.buildAttention(events, now, hintInput{
+		stateDir: in.StateDir, reviews: activeReviews(reviews), table: review.NewTable(grades),
+	})
 	return s
+}
+
+// attachNotes는 notes/의 .md 파일을 이름이 가장 길게 맞는 워커 slug에 붙인다.
+// fix와 fix-login이 함께 있으면 fix-login-spec.md는 fix-login의 메모다.
+func (s *Snapshot) attachNotes(dir string) {
+	if dir == "" || len(s.Workers) == 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			s.addError("메모 폴더", err)
+		}
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !e.Type().IsRegular() || filepath.Ext(name) != ".md" {
+			continue
+		}
+		best := -1
+		for i, w := range s.Workers {
+			if name != w.Slug+".md" && !strings.HasPrefix(name, w.Slug+"-") {
+				continue
+			}
+			if best < 0 || len(w.Slug) > len(s.Workers[best].Slug) {
+				best = i
+			}
+		}
+		if best >= 0 {
+			s.Workers[best].Notes = append(s.Workers[best].Notes, name)
+		}
+	}
+	for i := range s.Workers {
+		sort.Strings(s.Workers[i].Notes)
+	}
+}
+
+// activeReviews는 slug별 보관되지 않은 리뷰 기록이다.
+func activeReviews(list []state.Review) map[string]state.Review {
+	out := map[string]state.Review{}
+	for _, r := range list {
+		if !r.Archived {
+			out[r.Slug] = r
+		}
+	}
+	return out
 }
 
 func (s *Snapshot) addError(what string, err error) {
@@ -257,40 +328,85 @@ func (s *Snapshot) collectWorktrees(ctx context.Context, in Input) {
 	}
 }
 
-func (s *Snapshot) buildAttention(events []state.Event, now time.Time) {
-	add := func(kind, slug, msg string) {
-		s.Attention = append(s.Attention, Attention{Kind: kind, Slug: slug, Message: msg})
+// hintInput은 확인 필요 항목의 다음 할 일을 만들 때 쓰는 값이다.
+type hintInput struct {
+	stateDir string
+	reviews  map[string]state.Review
+	table    *review.Table
+}
+
+func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInput) {
+	add := func(kind, slug, msg, next string) {
+		s.Attention = append(s.Attention, Attention{Kind: kind, Slug: slug, Message: msg, Next: next})
 	}
 	for _, e := range s.Errors {
-		add(AttentionStateError, "", e)
+		add(AttentionStateError, "", e, "")
 	}
 	for _, w := range s.Workers {
 		if w.Status == worker.StatusBlocked {
-			add(AttentionBlocked, w.Slug, "막힘: 사람의 판단이 필요합니다")
+			add(AttentionBlocked, w.Slug, "막힘: 사람의 판단이 필요합니다",
+				fmt.Sprintf("막힌 이유를 정해 워커에 전한 뒤 steward worker update %s --status running", w.Slug))
 		}
 	}
 	for _, e := range lastGateResults(events, now) {
-		msg := "리뷰 게이트 불통과(같은 계열·등급 미달)"
 		if e.Type == state.EventReviewUnknown {
-			msg = "리뷰 게이트 판단 불가(등급표에 없는 모델)"
+			add(AttentionReviewGate, e.Slug, "리뷰 게이트 판단 불가(등급표에 없는 모델)", unknownGateHint(e.Slug, h))
+			continue
 		}
-		add(AttentionReviewGate, e.Slug, msg)
+		add(AttentionReviewGate, e.Slug, "리뷰 게이트 불통과(같은 계열·등급 미달)", failedGateHint(e.Slug, h))
 	}
 	for _, w := range s.Workers {
 		if w.Alive != nil && !*w.Alive && w.Status != worker.StatusDone {
-			add(AttentionProcessGone, w.Slug, fmt.Sprintf("PID %d 프로세스가 없습니다(worker run이 비정상 종료됐을 수 있음)", w.PID))
+			add(AttentionProcessGone, w.Slug, fmt.Sprintf("PID %d 프로세스가 없습니다(worker run이 비정상 종료됐을 수 있음)", w.PID),
+				fmt.Sprintf("worktree 변경을 확인하고 다시 실행하거나 steward worker update %s --status blocked", w.Slug))
 		}
 	}
 	for _, w := range s.Workers {
 		if w.Stale {
-			add(AttentionStale, w.Slug, fmt.Sprintf("%s 상태로 %s 동안 갱신 없음", worker.StatusLabel(w.Status), worker.FormatIdle(time.Duration(w.IdleSeconds)*time.Second)))
+			add(AttentionStale, w.Slug, fmt.Sprintf("%s 상태로 %s 동안 갱신 없음", worker.StatusLabel(w.Status), worker.FormatIdle(time.Duration(w.IdleSeconds)*time.Second)),
+				fmt.Sprintf("워커 세션 상태를 확인하고 steward worker update %s --status <running|review|blocked|done>", w.Slug))
 		}
 	}
 	for _, w := range s.Workers {
 		if w.Status == worker.StatusReview {
-			add(AttentionReview, w.Slug, "리뷰 대기: 결과를 확인하세요")
+			add(AttentionReview, w.Slug, "리뷰 대기: 결과를 확인하세요", reviewHint(w.Slug, h))
 		}
 	}
+}
+
+// unknownGateHint는 등급표에 없는 구현 모델을 짚어 준다. 리뷰 모델 이름은 이벤트에 남기지 않으므로 일반 안내만 한다.
+func unknownGateHint(slug string, h hintInput) string {
+	var missing []string
+	seen := map[string]bool{}
+	for _, im := range h.reviews[slug].Impl {
+		if _, ok := h.table.Lookup(im.Model); !ok && !seen[im.Model] {
+			seen[im.Model] = true
+			missing = append(missing, im.Model)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Sprintf("설정 modelGrades에 %s 추가 후 steward review check --slug %s 다시 실행", strings.Join(missing, ", "), slug)
+	}
+	return fmt.Sprintf("리뷰 모델을 설정 modelGrades에 추가하거나 등급표에 있는 모델로 steward review check --slug %s 다시 실행", slug)
+}
+
+func failedGateHint(slug string, h hintInput) string {
+	impl := h.reviews[slug].Impl
+	if len(impl) == 0 {
+		return fmt.Sprintf("다른 계열 리뷰어를 골라 steward review check --slug %s 다시 실행", slug)
+	}
+	return fmt.Sprintf("steward route --task review --impl %s --live로 리뷰어를 다시 고른 뒤 steward review check --slug %s",
+		impl[len(impl)-1].CLI, slug)
+}
+
+func reviewHint(slug string, h hintInput) string {
+	if h.stateDir != "" {
+		p := config.ReviewNotePath(h.stateDir, slug)
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+			return fmt.Sprintf("리뷰 결과 %s 확인 → 반영되면 steward worker update %s --status done", filepath.Base(p), slug)
+		}
+	}
+	return fmt.Sprintf("리뷰 결과를 steward review format --slug %s로 저장한 뒤 확인", slug)
 }
 
 // lastGateResults는 slug별 마지막 게이트 판정이 최근 불통과·판단 불가인 이벤트를 돌려준다.

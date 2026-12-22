@@ -27,6 +27,11 @@ func NotesDir(stateDir string) string {
 	return filepath.Join(stateDir, NotesDirName)
 }
 
+// ReviewNotePath는 review format --slug가 리뷰 결과를 저장하는 메모 경로다.
+func ReviewNotePath(stateDir, slug string) string {
+	return filepath.Join(NotesDir(stateDir), slug+"-review.md")
+}
+
 // CLI 식별자. #1 규약으로 claude·codex·agy 세 개로 고정한다.
 // route 등 다른 패키지도 이 값을 쓴다(config가 route를 가져오면 순환이 생기므로 여기에 둔다).
 const (
