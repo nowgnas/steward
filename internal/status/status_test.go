@@ -320,7 +320,7 @@ func TestColor(t *testing.T) {
 	}
 	// 색상 코드는 정렬 폭에 들어가지 않는다: 색을 지우면 같은 출력이어야 한다.
 	stripped := on.String()
-	for _, c := range []string{colorReset, colorBold, colorDim, colorRed, colorGreen, colorYellow, colorCyan} {
+	for _, c := range []string{colorReset, colorBold, colorDim, colorRed, colorGreen, colorYellow, colorBlue, colorCyan} {
 		stripped = strings.ReplaceAll(stripped, c, "")
 	}
 	if stripped != off.String() {

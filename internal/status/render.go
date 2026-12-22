@@ -30,6 +30,7 @@ const (
 	colorRed    = "\x1b[31m"
 	colorGreen  = "\x1b[32m"
 	colorYellow = "\x1b[33m"
+	colorBlue   = "\x1b[34m"
 	colorCyan   = "\x1b[36m"
 )
 
@@ -300,7 +301,7 @@ func renderEvents(b *strings.Builder, p painter, s Snapshot) {
 	for _, e := range s.Events {
 		rows = append(rows, []cell{
 			{e.At.In(route.KST).Format("01-02 15:04:05"), colorDim},
-			{e.Type, eventColor(e.Type)},
+			{e.Type, eventColor(e)},
 			{orDash(e.Slug), colorBold},
 			{eventSummary(e), ""},
 		})
@@ -308,14 +309,29 @@ func renderEvents(b *strings.Builder, p painter, s Snapshot) {
 	writeTable(b, p, header, rows)
 }
 
-func eventColor(t string) string {
-	switch t {
+func eventColor(e state.Event) string {
+	switch e.Type {
 	case state.EventWorkerRunFailed, state.EventCLILimited, state.EventReviewFailed, state.EventReviewUnknown, state.EventNotifyFailed:
 		return colorRed
 	case state.EventWorkerRunCompleted, state.EventCLIRecovered, state.EventReviewPassed, state.EventReviewSaved, state.EventNotifySent:
 		return colorGreen
+	case state.EventWorkerRunStarted, state.EventWorkerAdded:
+		return colorBlue
+	case state.EventWorkerUpdated:
+		switch e.Status {
+		case worker.StatusRunning:
+			return colorBlue
+		case worker.StatusReviewing, worker.StatusReview:
+			return colorYellow
+		case worker.StatusBlocked:
+			return colorRed
+		case worker.StatusDone:
+			return colorGreen
+		}
+	case state.EventReviewRecorded, state.EventWorkerRemoved:
+		return colorDim
 	}
-	return ""
+	return colorDim
 }
 
 func eventSummary(e state.Event) string {
