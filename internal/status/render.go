@@ -439,11 +439,17 @@ func displayPath(p string) string {
 	if err != nil || home == "" {
 		return p
 	}
-	if p == home {
-		return "~"
+	candidates := []string{home}
+	if realHome, err := filepath.EvalSymlinks(home); err == nil && realHome != "" && realHome != home {
+		candidates = append(candidates, realHome)
 	}
-	if rel, err := filepath.Rel(home, p); err == nil && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
-		return "~/" + rel
+	for _, h := range candidates {
+		if p == h {
+			return "~"
+		}
+		if rel, err := filepath.Rel(h, p); err == nil && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+			return "~/" + rel
+		}
 	}
 	return p
 }
