@@ -7,7 +7,7 @@ Go 표준 라이브러리만 쓰는 단일 바이너리 `steward`와 Claude Code
 
 ```mermaid
 flowchart TD
-    me([sangwon]) --> slack[Slack 봇 / 터미널]
+    me([사용자]) --> slack[Slack 봇 / 터미널]
     slack --> cos[steward 세션<br/>접수 · 의도 확인 · 스펙 · 배정 · 보고 취합]
     cos --> a[워커 A<br/>worktree]
     cos --> b[워커 B<br/>worktree]
@@ -20,7 +20,6 @@ flowchart TD
 | --- | --- |
 | `steward` 세션 | 요청 접수, 복잡한 요청의 의도 확인, 스펙 정리, CLI 배정, 워커 관리, 보고 취합. 코드는 고치지 않음 |
 | 워커 세션 | 작업마다 git worktree로 격리해 구현·테스트·PR 생성 |
-| `forge` | 작업 단계·게이트·상태·증거·vault 게시. `steward`는 호출만 함 |
 | `steward status` | 단일 터미널 상태 뷰. 확인 필요 항목·워커·세션 컨텍스트 사용량·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시(별도 앱 불필요) |
 
 ## 기능
@@ -33,7 +32,7 @@ flowchart TD
 | `steward wt` | 워커용 worktree 생성·목록·안전한 정리 |
 | `steward worker start` | 워커 기록의 CLI·모델·worktree와 `notes/` 아래 지시문 파일로 워커를 띄움(헤드리스 또는 터미널 새 탭). 관리 세션이 사람 손 없이 쓰는 기본 경로 |
 | `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류·모델 미지원 오류를 감지 |
-| `steward-open` | (macOS, zsh) 관리 세션·대시보드·워커를 Rex Beta 또는 Ghostty 탭으로 여는 도우미. `install.sh`가 함께 설치 |
+| `steward-open` | (zsh) 관리 세션·대시보드·워커를 새 터미널 탭으로 여는 도우미. 터미널은 설정 `terminal`(기본 macOS Terminal.app)을 따름. `install.sh`가 함께 설치 |
 | `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·에이전트 리뷰·사람 리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 | `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
@@ -56,6 +55,7 @@ cd steward
 - 스킬 `skills/cos/`는 `~/.claude/skills/cos/`에 설치합니다(`STEWARD_SKILL_DIR`로 변경). 내용이 다른 기존 파일은 같은 폴더에 `<파일>.bak.<시각>`으로 백업한 뒤 덮어씁니다.
 - `./scripts/install.sh --dry-run`은 빌드도 쓰기도 하지 않고 설치 대상 경로만 출력합니다.
 - 스킬과 `steward-open`의 원본은 이 저장소입니다. 설치된 사본을 고치지 말고 저장소를 고쳐 다시 설치합니다.
+- 사용자별 규칙(보고 언어, 쓰는 도구 안내 등)은 설정 폴더(아래 설정 파일과 같은 폴더, 기본 `~/.config/steward/`)의 `cos.local.md`에 적습니다. 파일이 있으면 `install.sh`가 설치하는 `SKILL.md` 끝에 `## 로컬 규칙`으로 덧붙이고, 저장소의 스킬 원본은 바꾸지 않습니다. 이 파일을 고친 뒤에는 다시 설치합니다.
 - 설치 위치가 PATH에 없으면 스크립트가 추가할 줄을 안내합니다.
 - macOS에 Go가 없다면 `brew install go`로 설치합니다.
 
@@ -92,10 +92,10 @@ cd steward
 | `managerCommands` | 없음 | hook이 추가로 허용할 명령과 하위 명령. `{"command", "subcommands"}` 목록이며 첫 인자가 `subcommands` 중 하나일 때만 허용합니다. `allowedBashPrefixes`와 달리 `cwd`와 경로 인자가 쓰기 허용 폴더 밖인지, 인자에 glob·`~user`가 없는지를 함께 검사합니다. 셸·간접 실행 명령(`bash`, `sudo`, `xargs` 등)과 hook이 따로 판정하는 `git`·`gh`·`steward`, 빈 `subcommands`는 설정 오류. 아래 [forge에서 옮기기](#forge에서-옮기기) 참고 |
 | `workerWritableDirs` | 없음 | `worker start`가 codex·claude 워커에 `--add-dir`로 덧붙일 쓰기 허용 폴더. 항목마다 고정 경로 `{"path": "~/x"}`나 worktree에서 실행해 stdout 마지막 줄을 경로로 쓰는 명령 `{"command": ["도구", "인자"]}` 중 하나만 적습니다. 상태 폴더·설정 폴더와 겹치는 고정 경로는 설정 오류이고, 실행 때 찾은 경로가 겹치거나 저장소·worktree를 덮으면 경고 후 뺍니다. 아래 [worker start](#worker-start-관리-세션의-워커-띄우기) 참고 |
 | `cooldownMinutes` | `30` | 리셋 시각을 모르는 한도 기록의 쿨다운(분, 1 이상) |
-| `models` | 없음 | `route --live`의 CLI별 모델 덮어쓰기. 예: `{"codex": "gpt-x"}` |
+| `models` | 없음 | `route --live`의 CLI별 모델 덮어쓰기. 예: `{"codex": "gpt-x"}`. 배정표의 기본 모델 이름은 예시라 계정에서 쓸 수 있는 모델로 바꿔 쓰세요 |
 | `limitPatterns` | 아래 기본값 | `worker run`이 한도 오류로 볼 CLI별 정규식(Go RE2) 목록. 있으면 그 CLI의 기본값을 통째로 바꿈 |
 | `staleIdleMinutes` | `120` | `worker stale`이 활성 워커를 오래된 것으로 보는 유휴 시간(분, 1 이상). `status`의 유휴 초과와 `no_output`(PID가 살아 있는 워커의 마지막 활동이 이 시간을 넘음) 기준이기도 합니다 |
-| `modelGrades` | 아래 기본 등급표 | `review check` 등급표. `{"name", "vendor", "tier", "aliases"}` 목록이며 같은 이름은 덮어쓰고 새 이름은 더함 |
+| `modelGrades` | 아래 기본 등급표(예시) | `review check` 등급표. `{"name", "vendor", "tier", "aliases"}` 목록이며 같은 이름은 덮어쓰고 새 이름은 더함 |
 | `cliCommands` | 없음 | `worker run`이 그 CLI로 인정할 실행 파일 이름(경로 아님). 예: `{"agy": "agy-run"}`. cursor는 설정이 없어도 `cursor-agent`를 씁니다 |
 | `workerAllowedTools` | 아래 기본 목록 | `worker start`(headless)가 워커 CLI에 `--allowedTools`로 넘길 CLI별 목록. 지금은 `claude`만 받고, 있으면 기본 목록을 통째로 바꿈. 예: `{"claude": ["Bash(npm test)", "Bash(git commit -m:*)"]}`. 형식이 깨진 항목(빈 항목·앞뒤 공백·`-`로 시작·쉼표·줄바꿈·제어 문자, 괄호가 맞지 않거나(`Bash(make test`) 닫는 괄호 뒤에 글자가 더 있는 항목(`Bash(ls)x`), 빈 목록, 모르거나 아직 지원하지 않는 CLI 키)만 설정 오류이고, 넓은 항목(셸 전체·git push·셸·인터프리터·네트워크 명령·앞이나 중간 와일드카드)은 허용하되 `worker start`가 경고합니다(아래 [worker start](#worker-start-관리-세션의-워커-띄우기)의 허용 도구 참고). 관리 세션 hook과는 관계없음 |
 | `notify` | 꺼짐 | 선택적 Slack 알림. 아래 [Slack 알림](#slack-알림-선택) 참고 |
@@ -103,6 +103,22 @@ cd steward
 | `contextWindows` | 없음 | 모델 이름(정확 일치)별 컨텍스트 창 크기(토큰, 양수). 기본 표·기록 값보다 우선합니다. 예: `{"claude-opus-5-5": 200000}` |
 | `contextWarnPercent` | `60` | 이 사용률(%) 이상이면 `status`의 context를 노랑으로 표시(1~100) |
 | `contextAttentionPercent` | `80` | 이 사용률(%) 이상이면 빨강으로 표시하고, 관리 세션은 Attention `context_high`로 올림(1~100, `contextWarnPercent` 이상이어야 함) |
+| `terminal` | `"terminal"` | `worker start --mode terminal`과 `steward-open`이 새 탭을 여는 터미널. 프리셋 이름(`"terminal"`: macOS Terminal.app, `"ghostty"`, `"rex"`: Rex Beta)이나 명령 템플릿 `{"command": [...]}`. 환경 변수 `STEWARD_TERMINAL`(프리셋 이름)이 이 값보다 우선합니다. 아래 [터미널 설정](#터미널-설정) 참고 |
+
+### 터미널 설정
+
+`worker start --mode terminal`과 `steward-open`은 설정 `terminal`로 새 탭(창)을 엽니다. 설정이 없으면 macOS 기본 Terminal.app을 씁니다.
+
+- **프리셋(macOS):** `"terminal"`(Terminal.app, 기본값), `"ghostty"`(`/Applications/Ghostty.app`), `"rex"`(`/Applications/Rex Beta.app`). 고른 앱이 설치되어 있지 않으면 다른 앱으로 바꾸지 않고 오류로 끝납니다. `STEWARD_TERMINAL=ghostty`처럼 환경 변수로 이번 실행만 바꿀 수 있습니다.
+- **명령 템플릿(모든 OS):** `{"command": ["실행 파일", "인자", ...]}`. 각 인자 안의 `{dir}`(작업 폴더), `{title}`(탭 제목), `{command}`(실행할 셸 명령 한 줄)를 값으로 바꾼 뒤 셸 없이 실행합니다. `{command}`는 셸 명령이므로 템플릿이 셸로 넘겨야 합니다. `{command}`가 없거나, 모르는 자리표시자(`{cmd}` 등)·줄바꿈이 있거나, 첫 인자가 이름·절대 경로가 아니면 설정 오류입니다. 실행 파일은 PATH에서 찾되 상태 폴더·`allowedWritePaths`·저장소·worktree 폴더 안에 있으면 쓰지 않습니다.
+
+```json
+{ "terminal": { "command": ["/Applications/kitty.app/Contents/MacOS/kitty", "--directory", "{dir}", "--title", "{title}", "/bin/zsh", "-lic", "{command}"] } }
+```
+
+`steward-open`은 `steward terminal launcher --title <제목> --dir <폴더> -- <셸 명령>`으로 같은 설정의 명령을 받아 실행합니다(이 하위 명령은 명령을 출력할 뿐 실행하지 않습니다).
+
+**예전 버전에서 옮기기:** 예전에는 설정 없이 Rex Beta를 먼저 찾고 없으면 Ghostty를 썼습니다. 이제 기본값은 Terminal.app이므로, 계속 Rex Beta나 Ghostty를 쓰려면 설정에 `"terminal": "rex"`나 `"terminal": "ghostty"`를 넣습니다. `steward-open`으로 관리 세션을 열면 관리 세션과 대시보드가 각각 새 탭(창)으로 열립니다(예전 Rex Beta에서는 한 세션의 탭 두 개).
 
 ### forge에서 옮기기
 
@@ -122,7 +138,7 @@ cd steward
 `worker run --forge-state`는 `--writable-dirs`의 이전 이름으로 계속 받지만, 안내 한 줄을 남기고 위 `workerWritableDirs` 설정을 따릅니다.
 
 경로 값은 절대 경로나 `~/`로 시작해야 합니다. 상태 파일에는 브랜치·경로·커밋 SHA 같은 메타데이터만 기록하고 코드 본문은 저장하지 않습니다.
-상태 파일에는 저장소의 절대 경로가 들어가 회사 프로젝트 이름이 남을 수 있으므로, 상태 폴더는 백업·클라우드 동기화 대상에 넣지 마세요.
+상태 파일에는 저장소의 절대 경로가 들어가 비공개 프로젝트 이름이 남을 수 있으므로, 상태 폴더는 백업·클라우드 동기화 대상에 넣지 마세요.
 
 ## 사용법
 
@@ -264,7 +280,7 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 | `slackChannel` | 보낼 채널 |
 | `allowedRepos` | 외부로 보내도 되는 저장소. remote 패턴(`github.com/owner/*`, `https://…`, `git@…:owner/repo.git`은 `host/owner/repo`로 바꿔 비교)이나 경로 패턴(`/`·`~/`로 시작, `*` glob, `/**`는 하위 전체) |
 
-- **회사 작업 차단:** `enabled`가 `true`여도 워커 저장소(경로 또는 `origin` URL)가 `allowedRepos`에 명시적으로 맞을 때만 보냅니다. 목록이 비었거나 맞지 않으면 외부로 보내지 않고 로컬 `events.jsonl`에만 남습니다.
+- **비공개 저장소 차단:** `enabled`가 `true`여도 워커 저장소(경로 또는 `origin` URL)가 `allowedRepos`에 명시적으로 맞을 때만 보냅니다. 목록이 비었거나 맞지 않으면 외부로 보내지 않고 로컬 `events.jsonl`에만 남습니다.
 - **본문:** slug와 상태만 보냅니다(예: `[steward] fix-login: 사람 리뷰 대기`). 코드·경로·브랜치는 넣지 않습니다.
 - **중복 방지:** slug + 상태 + 전이 시각으로 키를 만들어 상태 폴더 `notified.json`에 남기고, 같은 키는 다시 보내지 않습니다.
 - **토큰:** 환경 변수에서 읽기만 하고 파일·로그·오류 메시지에 쓰지 않습니다. 변수가 비어 있으면 변수 이름만 경고합니다.
@@ -295,7 +311,7 @@ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-lo
   - **보안 경계가 아닙니다.** 허용 목록은 `-p` 모드의 승인 질문을 줄이는 장치일 뿐 격리 경계가 아닙니다. `make test`·`go test ./...`를 허용하면 워커가 쓴 코드(테스트·Makefile)가 실행되므로, 그 코드가 worktree 밖에 쓰거나 `git push`를 하는 것을 막지 못합니다. `Bash(git commit -m:*)`도 뒤에 `--no-verify`를 붙이는 것을 막지 못합니다(반대로 `git -c k=v commit -m ...`처럼 전역 옵션이 앞에 오면 매칭되지 않아 승인 대기가 됩니다). 격리가 필요하면 샌드박스가 있는 CLI(예: codex `--sandbox workspace-write`)를 씁니다.
 - **추가 쓰기 경로(설정 `workerWritableDirs`):** 워커가 worktree 밖의 도구 상태 폴더 등에 써야 하면 설정 `workerWritableDirs`에 적습니다. 설정이 없으면 아무 명령도 실행하지 않고 덧붙이지 않습니다. 항목 순서대로 고정 경로(`path`)는 그대로, 명령(`command`)은 worktree에서 실행해(10초 제한, stdin 비움, stderr 버림) stdout 마지막 줄의 경로를 `--add-dir <경로>`로 덧붙입니다(codex는 `exec` 바로 뒤·지시문 앞, claude는 명령 맨 끝). 명령의 실행 파일은 PATH에서 찾되 관리 세션·워커가 쓸 수 있는 곳(상태 폴더, `allowedWritePaths`, 저장소, worktree 폴더)에 있으면 쓰지 않습니다. 명령이 없거나 실패하거나, 경로가 절대 경로가 아니거나 아직 없거나(만들지 않음), worktree를 포함하거나, 상태 폴더·설정 폴더·저장소와 겹치면 그 항목만 stderr에 경고 한 줄을 남기고 빼고 띄웁니다. cursor는 `--add-dir`가 샌드박스 쓰기 허용까지 넓히는지 확인하지 못해 덧붙이지 않습니다. terminal은 탭의 `worker run --writable-dirs`가 실행할 때 다시 찾습니다.
 - **git 쓰기 경로(codex만):** codex(`--sandbox workspace-write`)가 worktree에서 `git add`·`git commit`을 할 수 있도록, worktree 밖에 있는 git 메타데이터 중 worktree 전용 gitdir(`git rev-parse --absolute-git-dir`)과 공통 디렉터리(`--git-common-dir`)의 `objects`·`refs`·`logs`(있는 것만)를 `workerWritableDirs` 경로 다음에 `--add-dir`로 덧붙입니다. 공통 디렉터리 자체·`hooks`·`config`·`info`는 넣지 않습니다(워커가 메인 저장소 훅·설정을 바꿔 샌드박스 밖 실행으로 이어지지 않게). 메인 체크아웃처럼 gitdir이 worktree 안이면 덧붙이지 않고, git이 실패하면 경고 한 줄만 남깁니다. claude는 Bash에 파일 샌드박스가 없어, cursor는 추가 쓰기 경로와 같은 이유로 덧붙이지 않습니다. terminal은 탭의 `worker run --git-dirs`가 실행할 때 다시 찾습니다.
-- **terminal(macOS):** Rex Beta(없으면 Ghostty, `STEWARD_TERMINAL=rex|ghostty`로 고름) 새 탭을 worktree에서 열고 `steward worker run --cli <cli> --dir <worktree> -- codex -m <모델> "$(cat <사본>)"`(claude는 `claude --model <모델> "$(cat <사본>)" --session-id <uuid>`)을 실행합니다. 지시문은 셸·AppleScript 문자열에 넣지 않고, 확인한 내용을 상태 폴더 `prompts/<slug>-*.md`(관리 세션은 쓸 수 없는 곳)에 사본으로 쓴 뒤 탭에서 읽습니다. 탭이 열리면 바로 돌아옵니다.
+- **terminal:** 설정 `terminal`의 터미널(기본 macOS Terminal.app, `STEWARD_TERMINAL`로 프리셋을 덮어씀. [터미널 설정](#터미널-설정) 참고) 새 탭을 worktree에서 열고 `steward worker run --cli <cli> --dir <worktree> -- codex -m <모델> "$(cat <사본>)"`(claude는 `claude --model <모델> "$(cat <사본>)" --session-id <uuid>`)을 실행합니다. 지시문은 셸·AppleScript 문자열에 넣지 않고, 확인한 내용을 상태 폴더 `prompts/<slug>-*.md`(관리 세션은 쓸 수 없는 곳)에 사본으로 쓴 뒤 탭에서 읽습니다. 탭이 열리면 바로 돌아옵니다.
 - **세션 id(claude·codex):** `workers.json`의 워커 `session`에 세션 id를 자동으로 남겨 `status` Sessions가 추정 없이 그 세션의 컨텍스트 사용량을 읽게 합니다. 바꾸는 값은 그 워커의 `session`과 갱신 시각뿐이고(상태·PID 등은 그대로), 그 사이 워커 기록이 지워졌으면 쓰지 않습니다. 기록 실패는 경고만 남기고 워커 실행·종료 코드에 영향을 주지 않습니다.
   - claude: 실행할 때마다 새 UUID v4를 만들어 `--session-id <uuid>`로 넘기고, headless는 워커 프로세스가 시작된 직후, terminal은 탭을 연 직후 기록합니다. `worker run`은 claude의 `--session-id` 값이 UUID가 아니면(경로·옵션 등) 사용법 오류(2)로 거부합니다.
   - codex: id를 지정하는 옵션이 없어, 실행 직전에 codex 세션 기록 루트의 rollout 목록을 찍어 두고 그 뒤에 생긴(수정 시각도 실행 시작 이후인) rollout 중 첫 줄 `session_meta.cwd`가 worktree인 파일의 `session_meta.id`를 기록합니다. 실행 전부터 있던 같은 worktree의 이전 rollout은 고르지 않습니다. headless는 워커가 도는 동안 0.5초마다 찾고 워커가 끝난 직후 한 번 더 확인합니다. terminal은 탭을 연 뒤 최대 8초만 찾고, 못 찾아도 실패가 아닙니다(`status`가 worktree 기준으로 추정).
@@ -575,14 +591,14 @@ e2e/                장애 주입(make e2e)·정책 우회(make e2e-live) 시나
 skills/cos/         Chief of Staff 스킬(설치 이름 cos)
 routing.md          배정표(사람이 읽는 기준)
 scripts/install.sh  macOS·Linux 설치(steward + steward-open + cos 스킬, --dry-run 지원)
-scripts/steward-open  관리 세션·대시보드·워커를 Rex Beta/Ghostty 탭으로 여는 zsh 도우미
+scripts/steward-open  관리 세션·대시보드·워커를 새 터미널 탭으로 여는 zsh 도우미(설정 terminal)
 docs/               설정 문서
 ```
 
 ## 원칙
 
 - 외부 의존성을 추가하지 않습니다.
-- 회사 코드·비밀값은 맥 로컬 밖으로 옮기지 않습니다.
+- 비공개 코드·비밀값은 로컬 밖으로 옮기지 않습니다.
 - 변경은 PR과 merge commit으로만 반영합니다.
 
 ## 계획
