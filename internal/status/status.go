@@ -163,7 +163,7 @@ func Collect(ctx context.Context, in Input) Snapshot {
 
 	workers, err := store.ListWorkers()
 	if err != nil {
-		s.addError("워커 기록", err)
+		s.addError("worker records", err)
 	}
 	for _, w := range workers {
 		s.Workers = append(s.Workers, workerView(w, now, in.StaleIdle, alive))
@@ -171,7 +171,7 @@ func Collect(ctx context.Context, in Input) Snapshot {
 
 	limits, err := store.ListLimits()
 	if err != nil {
-		s.addError("쿨다운 기록", err)
+		s.addError("cooldown records", err)
 	}
 	active := route.Active(limits, now)
 	for _, cli := range displayCLIs {
@@ -188,7 +188,7 @@ func Collect(ctx context.Context, in Input) Snapshot {
 
 	events, err := store.ListEvents(0)
 	if err != nil {
-		s.addError("이벤트 로그", err)
+		s.addError("event log", err)
 	}
 	if in.Events > 0 {
 		start := len(events) - in.Events
@@ -205,7 +205,7 @@ func Collect(ctx context.Context, in Input) Snapshot {
 
 	reviews, err := store.ListReviews()
 	if err != nil {
-		s.addError("리뷰 기록", err)
+		s.addError("review records", err)
 	}
 	grades := in.Grades
 	if grades == nil {
@@ -228,7 +228,7 @@ func (s *Snapshot) attachNotes(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			s.addError("메모 폴더", err)
+			s.addError("notes folder", err)
 		}
 		return
 	}
@@ -267,7 +267,7 @@ func activeReviews(list []state.Review) map[string]state.Review {
 }
 
 func (s *Snapshot) addError(what string, err error) {
-	s.Errors = append(s.Errors, fmt.Sprintf("%s를 읽지 못했습니다: %v", what, err))
+	s.Errors = append(s.Errors, fmt.Sprintf("could not read %s: %v", what, err))
 }
 
 func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive func(int) bool) Worker {
@@ -298,7 +298,7 @@ func (s *Snapshot) collectWorktrees(ctx context.Context, in Input) {
 	if repo == "" {
 		wd, err := os.Getwd()
 		if err != nil {
-			s.Repo.Error = "현재 폴더를 알 수 없습니다: " + err.Error()
+			s.Repo.Error = "cannot determine current folder: " + err.Error()
 			return
 		}
 		repo = wd
@@ -345,33 +345,33 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 	}
 	for _, w := range s.Workers {
 		if w.Status == worker.StatusBlocked {
-			add(AttentionBlocked, w.Slug, "막힘: 사람의 판단이 필요합니다",
-				fmt.Sprintf("막힌 이유를 정해 워커에 전한 뒤 steward worker update %s --status running", w.Slug))
+			add(AttentionBlocked, w.Slug, "Blocked: needs a human decision",
+				fmt.Sprintf("Decide the cause, tell the worker, then run: steward worker update %s --status running", w.Slug))
 		}
 	}
 	for _, e := range lastGateResults(events, now) {
 		if e.Type == state.EventReviewUnknown {
-			add(AttentionReviewGate, e.Slug, "리뷰 게이트 판단 불가(등급표에 없는 모델)", unknownGateHint(e.Slug, h))
+			add(AttentionReviewGate, e.Slug, "review gate undecided (model not in grade table)", unknownGateHint(e.Slug, h))
 			continue
 		}
-		add(AttentionReviewGate, e.Slug, "리뷰 게이트 불통과(같은 계열·등급 미달)", failedGateHint(e.Slug, h))
+		add(AttentionReviewGate, e.Slug, "review gate failed (same family or grade too low)", failedGateHint(e.Slug, h))
 	}
 	for _, w := range s.Workers {
 		if w.Alive != nil && !*w.Alive && w.Status != worker.StatusDone {
-			add(AttentionProcessGone, w.Slug, fmt.Sprintf("PID %d 프로세스가 없습니다(worker run이 비정상 종료됐을 수 있음)", w.PID),
-				fmt.Sprintf("worktree 변경을 확인하고 다시 실행하거나 steward worker update %s --status blocked", w.Slug))
+			add(AttentionProcessGone, w.Slug, fmt.Sprintf("PID %d process not found (worker run may have exited abnormally)", w.PID),
+				fmt.Sprintf("Check worktree changes, then rerun or run: steward worker update %s --status blocked", w.Slug))
 		}
 	}
 	for _, w := range s.Workers {
 		if w.Stale {
-			add(AttentionStale, w.Slug, fmt.Sprintf("%s 상태로 %s 동안 갱신 없음", worker.StatusLabel(w.Status), worker.FormatIdle(time.Duration(w.IdleSeconds)*time.Second)),
-				fmt.Sprintf("워커 세션 상태를 확인하고 steward worker update %s --status <running|reviewing|review|blocked|done>", w.Slug))
+			add(AttentionStale, w.Slug, fmt.Sprintf("%s for %s without update", worker.StatusLabel(w.Status), worker.FormatIdle(time.Duration(w.IdleSeconds)*time.Second)),
+				fmt.Sprintf("Check the worker session, then run: steward worker update %s --status <running|reviewing|review|blocked|done>", w.Slug))
 		}
 	}
 	for _, w := range s.Workers {
 		// 에이전트 리뷰(reviewing)는 에이전트가 일하는 중이므로 사람 리뷰(review)만 올린다.
 		if w.Status == worker.StatusReview {
-			add(AttentionReview, w.Slug, "사람 리뷰 대기: 결과를 확인하세요", reviewHint(w.Slug, h))
+			add(AttentionReview, w.Slug, "Waiting for human review: check the results", reviewHint(w.Slug, h))
 		}
 	}
 }
@@ -387,17 +387,17 @@ func unknownGateHint(slug string, h hintInput) string {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("설정 modelGrades에 %s 추가 후 steward review check --slug %s 다시 실행", strings.Join(missing, ", "), slug)
+		return fmt.Sprintf("Add %s to modelGrades in config, then rerun: steward review check --slug %s", strings.Join(missing, ", "), slug)
 	}
-	return fmt.Sprintf("리뷰 모델을 설정 modelGrades에 추가하거나 등급표에 있는 모델로 steward review check --slug %s 다시 실행", slug)
+	return fmt.Sprintf("Add the review model to modelGrades or pick a model from the table, then rerun: steward review check --slug %s", slug)
 }
 
 func failedGateHint(slug string, h hintInput) string {
 	impl := h.reviews[slug].Impl
 	if len(impl) == 0 {
-		return fmt.Sprintf("다른 계열 리뷰어를 골라 steward review check --slug %s 다시 실행", slug)
+		return fmt.Sprintf("Pick a reviewer from another family, then rerun: steward review check --slug %s", slug)
 	}
-	return fmt.Sprintf("steward route --task review --impl %s --live로 리뷰어를 다시 고른 뒤 steward review check --slug %s",
+	return fmt.Sprintf("Re-pick a reviewer with: steward route --task review --impl %s --live, then run: steward review check --slug %s",
 		impl[len(impl)-1].CLI, slug)
 }
 
@@ -405,10 +405,10 @@ func reviewHint(slug string, h hintInput) string {
 	if h.stateDir != "" {
 		p := config.ReviewNotePath(h.stateDir, slug)
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-			return fmt.Sprintf("리뷰 결과 %s 확인 → 반영되면 steward worker update %s --status done", filepath.Base(p), slug)
+			return fmt.Sprintf("Check review %s, then when applied run: steward worker update %s --status done", filepath.Base(p), slug)
 		}
 	}
-	return fmt.Sprintf("리뷰 결과를 steward review format --slug %s로 저장한 뒤 확인", slug)
+	return fmt.Sprintf("Save the review with: steward review format --slug %s, then check it", slug)
 }
 
 // lastGateResults는 slug별 마지막 게이트 판정이 최근 불통과·판단 불가인 이벤트를 돌려준다.

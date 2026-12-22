@@ -94,7 +94,7 @@ func (a app) reviewRecord(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	a.recordEvent(cfg, state.Event{Type: state.EventReviewRecorded, Slug: slug, CLI: cli, Detail: "구현 모델 " + reviewEventModel(table, model)})
+	a.recordEvent(cfg, state.Event{Type: state.EventReviewRecorded, Slug: slug, CLI: cli, Detail: "impl model " + reviewEventModel(table, model)})
 	if _, ok := table.Lookup(model); !ok {
 		fmt.Fprintf(a.stderr, "steward: 경고: %s는 등급표에 없습니다. review check는 판단 불가(종료 코드 4)가 됩니다. 설정 modelGrades에 추가하세요\n", table.Normalize(model))
 	}
@@ -135,7 +135,7 @@ func (a app) reviewCheck(args []string) int {
 	case review.VerdictUnknown:
 		code, typ = exitUnknownModel, state.EventReviewUnknown
 	}
-	a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: cli, Detail: "리뷰 모델 " + reviewEventModel(table, model)})
+	a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: cli, Detail: "review model " + reviewEventModel(table, model)})
 	if asJSON {
 		if c := a.writeJSON(reviewCheckOutput{Version: route.OutputVersion, Result: res}); c != exitOK {
 			return c
@@ -243,7 +243,7 @@ func (a app) reviewFormat(args []string) int {
 			return a.fail(err)
 		}
 		a.recordEvent(cfg, state.Event{Type: state.EventReviewSaved, Slug: *slug,
-			Detail: fmt.Sprintf("꼭 고칠 것 %d · 개선할 것 %d", len(f.MustFix), len(f.Improve))})
+			Detail: fmt.Sprintf("must fix %d · improve %d", len(f.MustFix), len(f.Improve))})
 		fmt.Fprintf(a.stderr, "steward: 저장했습니다: %s\n", path)
 	}
 	if *asJSON {

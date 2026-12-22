@@ -107,7 +107,7 @@ func mainWorktreeRoot(ctx context.Context, repo string) (string, error) {
 		if strings.Contains(err.Error(), "not a git repository") {
 			return "", fmt.Errorf("%w(%s): %v", ErrNotRepo, repo, err)
 		}
-		return "", fmt.Errorf("git 저장소를 확인하지 못했습니다(%s): %w", repo, err)
+		return "", fmt.Errorf("could not inspect git repo (%s): %w", repo, err)
 	}
 	common := out
 	if !filepath.IsAbs(common) {
@@ -118,7 +118,7 @@ func mainWorktreeRoot(ctx context.Context, repo string) (string, error) {
 		return "", err
 	}
 	if filepath.Base(common) != ".git" {
-		return "", fmt.Errorf("bare 저장소나 별도 git 폴더 구성은 지원하지 않습니다: %s", common)
+		return "", fmt.Errorf("bare repos and separate git dirs are not supported: %s", common)
 	}
 	return filepath.Dir(common), nil
 }
@@ -127,7 +127,7 @@ func mainWorktreeRoot(ctx context.Context, repo string) (string, error) {
 func (m *Manager) detectBase(ctx context.Context, explicit string) (string, error) {
 	if explicit != "" {
 		if !m.branchExists(ctx, explicit) {
-			return "", fmt.Errorf("기본 브랜치 %q를 찾을 수 없습니다(로컬·origin 모두 없음)", explicit)
+			return "", fmt.Errorf("base branch %q not found (neither local nor origin)", explicit)
 		}
 		return explicit, nil
 	}
@@ -141,7 +141,7 @@ func (m *Manager) detectBase(ctx context.Context, explicit string) (string, erro
 			return b, nil
 		}
 	}
-	return "", errors.New("기본 브랜치를 찾지 못했습니다. --base로 지정해 주세요")
+	return "", errors.New("could not find the base branch; pass --base")
 }
 
 func (m *Manager) branchExists(ctx context.Context, b string) bool {
@@ -329,7 +329,7 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 		if errors.Is(err, fs.ErrNotExist) {
 			w.Missing = true
 		} else {
-			w.Error = "경로 확인 실패: " + err.Error()
+			w.Error = "path check failed: " + err.Error()
 		}
 	}
 	w.Orphan = w.Prunable || w.Missing
@@ -339,7 +339,7 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 		if err != nil {
 			// 상태를 알 수 없으면 변경이 있는 것으로 보고 지우지 않는다.
 			w.Dirty = true
-			w.Error = "변경 사항 확인 실패: " + err.Error()
+			w.Error = "change check failed: " + err.Error()
 		} else {
 			w.Dirty = out != ""
 		}
@@ -447,7 +447,7 @@ func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport
 		for i := range rep.Items {
 			if rep.Items[i].Action == ActionPrune {
 				rep.Items[i].Action = ActionSkip
-				rep.Items[i].Reason = "steward/가 아닌 고아 worktree가 함께 prune되므로 건너뜀(그 항목을 직접 정리한 뒤 다시 실행)"
+				rep.Items[i].Reason = "skipped: git worktree prune would also remove a non-steward orphan (clean that one manually, then rerun)"
 			}
 		}
 	}
@@ -506,28 +506,28 @@ func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport
 func (m *Manager) decide(ctx context.Context, w Info, includeFresh bool) (string, string) {
 	if !w.Steward {
 		if w.Orphan {
-			return ActionSkip, "steward/ 브랜치가 아닌 고아 worktree(직접 확인 후 정리)"
+			return ActionSkip, "orphan worktree not on a steward/ branch (check and clean manually)"
 		}
-		return ActionSkip, "steward/ 브랜치가 아님"
+		return ActionSkip, "not a steward/ branch"
 	}
 	if w.Orphan {
 		switch {
 		case w.Locked:
-			return ActionSkip, "고아 worktree지만 잠겨 있음(git worktree unlock 후 prune)"
+			return ActionSkip, "orphan worktree is locked (git worktree unlock, then prune)"
 		case !w.Prunable:
-			return ActionSkip, "폴더가 없지만 git이 prunable로 보지 않음(직접 확인)"
+			return ActionSkip, "folder missing but git does not mark it prunable (check manually)"
 		}
-		return ActionPrune, "고아 worktree(폴더 없음 또는 prunable): git worktree prune 대상"
+		return ActionPrune, "orphan worktree (folder missing or prunable): will git worktree prune"
 	}
 	switch {
 	case w.Locked:
-		return ActionSkip, "잠긴 worktree"
+		return ActionSkip, "locked worktree"
 	case w.Error != "":
 		return ActionSkip, w.Error
 	case w.Dirty:
-		return ActionSkip, "커밋하지 않은 변경 있음(추적 안 된 파일 포함)"
+		return ActionSkip, "uncommitted changes (including untracked files)"
 	case !w.Merged:
-		return ActionSkip, fmt.Sprintf("%s에 머지되지 않음", m.base)
+		return ActionSkip, fmt.Sprintf("not merged into %s", m.base)
 	}
 	freshReason := ""
 	if fresh, why, certain := m.isFresh(ctx, w); fresh {
@@ -537,22 +537,22 @@ func (m *Manager) decide(ctx context.Context, w Info, includeFresh bool) (string
 		if busy := m.activeWorker(w); busy != "" {
 			return ActionSkip, why + " — " + busy
 		}
-		freshReason = why + " — --include-fresh로 정리"
+		freshReason = why + " — cleaned via --include-fresh"
 	}
 	// git branch -d는 메인 worktree의 HEAD 기준으로 머지 여부를 본다. dry-run과 apply의
 	// 결과가 같도록 판단 단계에서 같은 조건을 확인한다.
 	if !m.isAncestor(ctx, w.Head, "HEAD") {
-		return ActionSkip, "origin에는 머지됐지만 메인 worktree의 HEAD에 없어 git branch -d가 거부함(로컬 기본 브랜치를 최신으로 맞춘 뒤 다시 실행)"
+		return ActionSkip, "merged on origin but not in the main worktree HEAD, so git branch -d would refuse (update the local base branch, then rerun)"
 	}
-	reason := fmt.Sprintf("%s에 머지됨(%s)", m.base, strings.Join(w.MergedInto, ", "))
+	reason := fmt.Sprintf("merged into %s (%s)", m.base, strings.Join(w.MergedInto, ", "))
 	if freshReason != "" {
 		reason = freshReason
 	}
 	switch {
 	case w.Ignored > 0:
-		reason += fmt.Sprintf(" — ignored 파일 %d개도 함께 지워짐", w.Ignored)
+		reason += fmt.Sprintf(" — %d ignored file(s) will also be deleted", w.Ignored)
 	case w.Ignored < 0:
-		reason += " — ignored 파일 수를 확인하지 못함"
+		reason += " — could not count ignored files"
 	}
 	return ActionRemove, reason
 }
@@ -565,7 +565,7 @@ func (m *Manager) activeWorker(w Info) string {
 	}
 	workers, err := m.store.ListWorkers()
 	if err != nil {
-		return "워커 기록을 읽을 수 없어 건너뜀: " + err.Error()
+		return "skipped: cannot read worker records: " + err.Error()
 	}
 	path := w.Path
 	if real, err := filepath.EvalSymlinks(path); err == nil {
@@ -580,7 +580,7 @@ func (m *Manager) activeWorker(w Info) string {
 			recPath = real
 		}
 		if (recPath != "" && recPath == path) || (rec.RepoRoot == m.mainRoot && rec.Branch == w.Branch) {
-			return fmt.Sprintf("워커 %s가 %s 상태라 건너뜀", rec.Slug, rec.Status)
+			return fmt.Sprintf("skipped: worker %s is %s", rec.Slug, rec.Status)
 		}
 	}
 	return ""
@@ -593,11 +593,11 @@ func (m *Manager) isFresh(ctx context.Context, w Info) (fresh bool, why string, 
 	if m.store != nil {
 		rec, ok, err := m.store.GetWorktree(m.mainRoot, w.Branch)
 		if err != nil {
-			return true, "상태 파일을 읽을 수 없어 판단 보류: " + err.Error(), false
+			return true, "undecided: cannot read state file: " + err.Error(), false
 		}
 		if ok {
 			if rec.BaseCommit == w.Head {
-				return true, "새 worktree(생성 후 커밋 없음)", true
+				return true, "fresh worktree (no commits since creation)", true
 			}
 			return false, "", true
 		}
@@ -608,10 +608,10 @@ func (m *Manager) isFresh(ctx context.Context, w Info) (fresh bool, why string, 
 	for _, ref := range m.baseRefs {
 		onFirstParent, err := m.onFirstParent(ctx, w.Head, ref)
 		if err != nil {
-			return true, "기본 브랜치 이력을 확인할 수 없어 판단 보류: " + err.Error(), false
+			return true, "undecided: cannot read base branch history: " + err.Error(), false
 		}
 		if onFirstParent {
-			return true, "새 worktree로 추정(생성 기록 없음, 브랜치 HEAD가 기본 브랜치 직계 커밋)", false
+			return true, "likely fresh worktree (no creation record; branch HEAD is on the base branch first-parent line)", false
 		}
 	}
 	return false, "", true

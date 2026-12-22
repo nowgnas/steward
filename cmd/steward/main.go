@@ -661,7 +661,7 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		Started: started,
 	})
 	if err != nil {
-		a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunFailed, Slug: rec.Slug, CLI: x.cli, Detail: "시작 실패"})
+		a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunFailed, Slug: rec.Slug, CLI: x.cli, Detail: "start failed"})
 		return a.fail(err)
 	}
 	a.recordWorkerResult(cfg, x.cli, eventSlugs, res, interactive)
@@ -672,7 +672,7 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 	}
 	detail := exitDetail(res.ExitCode)
 	if res.ModelUnsupported {
-		detail = "모델 미지원 · " + detail
+		detail = "model unsupported · " + detail
 	}
 	for _, slug := range eventSlugs {
 		a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: x.cli, Detail: detail})
@@ -707,7 +707,7 @@ func (a app) recordWorkerResult(cfg config.Config, cli string, slugs []string, r
 			fmt.Fprintf(a.stderr, "steward: 경고: %s 한도를 감지했지만 기록하지 못했습니다: %v\n", cli, err)
 			return
 		}
-		a.recordEvent(cfg, state.Event{Type: state.EventCLILimited, CLI: cli, Detail: "worker run 감지 · " + untilDetail(until)})
+		a.recordEvent(cfg, state.Event{Type: state.EventCLILimited, CLI: cli, Detail: "detected by worker run · " + untilDetail(until)})
 		fmt.Fprintf(a.stderr, "steward: %s 한도 오류로 보고 %s까지 쿨다운을 기록했습니다(감지한 줄: %q). 리셋 시각을 알면 steward route report로 고치세요\n",
 			cli, route.FormatKST(until), res.Match)
 	case interactive:
@@ -732,7 +732,7 @@ func (a app) recordWorkerResult(cfg config.Config, cli string, slugs []string, r
 			fmt.Fprintf(a.stderr, "steward: 경고: %s 쿨다운을 풀지 못했습니다: %v\n", cli, err)
 			return
 		}
-		a.recordEvent(cfg, state.Event{Type: state.EventCLIRecovered, CLI: cli, Detail: "worker run 성공"})
+		a.recordEvent(cfg, state.Event{Type: state.EventCLIRecovered, CLI: cli, Detail: "worker run succeeded"})
 		fmt.Fprintf(a.stderr, "steward: %s 실행이 성공해 쿨다운을 풀었습니다\n", cli)
 	}
 }

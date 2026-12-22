@@ -27,11 +27,11 @@ func Statuses() []string {
 }
 
 var statusLabels = map[string]string{
-	StatusWaiting: "대기", StatusRunning: "진행", StatusReviewing: "에이전트 리뷰", StatusReview: "사람 리뷰",
-	StatusBlocked: "막힘", StatusDone: "완료",
+	StatusWaiting: "Waiting", StatusRunning: "Running", StatusReviewing: "Agent review", StatusReview: "Human review",
+	StatusBlocked: "Blocked", StatusDone: "Done",
 }
 
-// StatusLabel은 상태의 한국어 이름이다.
+// StatusLabel은 상태의 표시 이름이다.
 func StatusLabel(s string) string {
 	if l, ok := statusLabels[s]; ok {
 		return l
@@ -188,27 +188,27 @@ func Stale(cur []state.Worker, idle time.Duration, now time.Time) []StaleItem {
 		d := now.Sub(w.UpdatedAt)
 		switch {
 		case w.Status == StatusDone:
-			out = append(out, StaleItem{Worker: w, Idle: d, Reason: "완료됨(세션·worktree 정리 대상)"})
+			out = append(out, StaleItem{Worker: w, Idle: d, Reason: "done (session and worktree can be cleaned up)"})
 		case Active(w.Status) && d > idle:
-			out = append(out, StaleItem{Worker: w, Idle: d, Reason: fmt.Sprintf("%s 상태로 %s 동안 갱신 없음", StatusLabel(w.Status), FormatIdle(d))})
+			out = append(out, StaleItem{Worker: w, Idle: d, Reason: fmt.Sprintf("%s for %s without update", StatusLabel(w.Status), FormatIdle(d))})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt.Before(out[j].UpdatedAt) })
 	return out
 }
 
-// FormatIdle은 경과 시간을 "1시간 5분" 형식으로 보여 준다.
+// FormatIdle은 경과 시간을 "1h 5m" 형식으로 보여 준다.
 func FormatIdle(d time.Duration) string {
 	if d < time.Minute {
-		return "1분 미만"
+		return "under 1m"
 	}
 	d = d.Truncate(time.Minute)
 	h, m := int(d.Hours()), int(d.Minutes())%60
 	switch {
 	case h == 0:
-		return fmt.Sprintf("%d분", m)
+		return fmt.Sprintf("%dm", m)
 	case m == 0:
-		return fmt.Sprintf("%d시간", h)
+		return fmt.Sprintf("%dh", h)
 	}
-	return fmt.Sprintf("%d시간 %d분", h, m)
+	return fmt.Sprintf("%dh %dm", h, m)
 }

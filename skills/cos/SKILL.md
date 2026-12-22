@@ -59,7 +59,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 - 워커 상태가 바뀌면 `steward worker update <slug> --status <running|reviewing|review|blocked|done>`로 고친다. `reviewing`은 에이전트 교차 리뷰 중, `review`는 사람 리뷰 대기다. 완료·사람 리뷰·막힘은 설정 `notify`가 켜져 있고 저장소가 `notify.allowedRepos`에 있을 때만 Slack으로 알려진다(회사 저장소는 넣지 않는다). 알림이 없어도 이벤트 로그에는 남는다. 완료된 기록을 되돌리거나 상한을 넘겨 올릴 때는 `--force`가 필요하다. 이건 sangwon 확인 뒤에만 쓴다.
 - 워커 하나가 끝나면 대기 워커를 `worker update <slug> --status running`으로 올리고 띄운다. 자동으로 올라가지 않는다.
 - 현황은 `steward status`로 한 번에 본다(별도 앱 없음). 이 세션에서는 `steward status --compact`(한 줄)나 `--json`을 쓰고, 계속 켜 두는 대시보드 `steward status --watch`는 사람이 다른 터미널 창에서 띄운다(이 세션에서 실행하면 끝나지 않는다). 세부는 `steward worker list`, `steward wt list`.
-- `steward status`의 **확인 필요**(막힘, 리뷰 게이트 불통과, 프로세스 없음, 유휴 초과, 사람 리뷰 대기)를 먼저 처리한다. 에이전트 리뷰(`reviewing`) 워커는 확인 필요에 오르지 않는다. 항목마다 붙은 `→ 다음 할 일`(`--json`의 `attention[].next`)을 따른다. 최근 흐름은 같은 화면의 이벤트(`events.jsonl`)로 확인한다.
+- `steward status`의 **Attention**(확인 필요: 막힘, 리뷰 게이트 불통과, 프로세스 없음, 유휴 초과, 사람 리뷰 대기)를 먼저 처리한다. 에이전트 리뷰(`reviewing`) 워커는 확인 필요에 오르지 않는다. 항목마다 붙은 `→ 다음 할 일`(`--json`의 `attention[].next`)을 따른다. 최근 흐름은 같은 화면의 이벤트(`events.jsonl`)로 확인한다.
 - 워커를 기록할 때 모델을 알면 `steward worker add <slug> --cli <cli> --model <model>`로 남긴다. 상태 표시에만 쓴다.
 - 주기적으로 `steward worker stale`을 확인한다. 이 명령은 완료됐거나 오래 갱신되지 않은 워커를 보여 줄 뿐 아무것도 종료하지 않는다. 목록에 오른 워커는 사람에게 상태 확인을 요청한다. 완료된 기록은 worktree를 정리한 뒤 `steward worker remove <slug>`로 지운다.
 
