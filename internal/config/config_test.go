@@ -663,3 +663,100 @@ func TestContextSettings(t *testing.T) {
 		}
 	}
 }
+
+// TestManagerCommandsSettings는 managerCommands 형식 검증을 확인한다.
+func TestManagerCommandsSettings(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	writeConfig(t, `{"managerCommands": [{"command": "forge", "subcommands": ["status", "confirm-plan"]}, {"command": "my.tool_2", "subcommands": ["v1.list"]}]}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.ManagerCommands) != 2 || cfg.ManagerCommands[0].Command != "forge" || cfg.ManagerCommands[0].Subcommands[1] != "confirm-plan" {
+		t.Fatalf("설정 = %+v", cfg.ManagerCommands)
+	}
+	bad := []string{
+		`{"managerCommands": [{"command": "", "subcommands": ["x"]}]}`,
+		`{"managerCommands": [{"command": "/usr/bin/forge", "subcommands": ["x"]}]}`,
+		`{"managerCommands": [{"command": "-x", "subcommands": ["x"]}]}`,
+		`{"managerCommands": [{"command": "a b", "subcommands": ["x"]}]}`,
+		`{"managerCommands": [{"command": "for*", "subcommands": ["x"]}]}`,
+		`{"managerCommands": [{"command": "forge"}]}`,
+		`{"managerCommands": [{"command": "forge", "subcommands": []}]}`,
+		`{"managerCommands": [{"command": "forge", "subcommands": ["-x"]}]}`,
+		`{"managerCommands": [{"command": "forge", "subcommands": [""]}]}`,
+		`{"managerCommands": [{"command": "forge", "subcommands": ["a b"]}]}`,
+		`{"managerCommands": [{"command": "forge", "subcommands": ["x", "x"]}]}`,
+		`{"managerCommands": [{"command": "forge", "subcommands": ["x"]}, {"command": "forge", "subcommands": ["y"]}]}`,
+		`{"managerCommands": [{"command": "forge", "subcommands": ["x"], "args": ["y"]}]}`,
+	}
+	for name := range ManagerCommandDenied {
+		bad = append(bad, `{"managerCommands": [{"command": "`+name+`", "subcommands": ["x"]}]}`)
+	}
+	for _, body := range bad {
+		writeConfig(t, body)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s는 설정 오류여야 함", body)
+		}
+	}
+}
+
+// TestWorkerWritableDirsSettings는 workerWritableDirs 형식 검증과, 고정 경로가 상태·설정 폴더와 겹치면
+// 오류인지 확인한다.
+func TestWorkerWritableDirsSettings(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	cfgPath := writeConfig(t, `{"workerWritableDirs": [{"path": "~/shared/notes"}, {"command": ["forge", "state", "path"]}]}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.WorkerWritableDirs) != 2 || cfg.WorkerWritableDirs[0].Path != filepath.Join(home, "shared", "notes") ||
+		strings.Join(cfg.WorkerWritableDirs[1].Command, " ") != "forge state path" {
+		t.Fatalf("설정 = %+v", cfg.WorkerWritableDirs)
+	}
+	configDir := filepath.Dir(cfgPath)
+	stateDir := filepath.Join(home, ".local", "state", "steward")
+	if err := cfg.CheckWorkerWritableDir(filepath.Join(stateDir, "notes")); err == nil {
+		t.Error("상태 폴더 아래는 오류여야 함")
+	}
+	if err := cfg.CheckWorkerWritableDir(filepath.Dir(configDir)); err == nil {
+		t.Error("설정 폴더 위는 오류여야 함")
+	}
+	if err := cfg.CheckWorkerWritableDir(filepath.Join(home, "other")); err != nil {
+		t.Errorf("겹치지 않는 경로: %v", err)
+	}
+
+	bad := []string{
+		`{"workerWritableDirs": [{}]}`,
+		`{"workerWritableDirs": [{"path": "~/x", "command": ["forge"]}]}`,
+		`{"workerWritableDirs": [{"path": "relative/x"}]}`,
+		`{"workerWritableDirs": [{"path": "/"}]}`,
+		`{"workerWritableDirs": [{"path": "~"}]}`,
+		`{"workerWritableDirs": [{"path": "` + stateDir + `"}]}`,
+		`{"workerWritableDirs": [{"path": "` + filepath.Join(stateDir, "notes", "x") + `"}]}`,
+		`{"workerWritableDirs": [{"path": "` + filepath.Dir(stateDir) + `"}]}`,
+		`{"workerWritableDirs": [{"command": []}]}`,
+		`{"workerWritableDirs": [{"command": [""]}]}`,
+		`{"workerWritableDirs": [{"command": ["/usr/bin/forge", "state", "path"]}]}`,
+		`{"workerWritableDirs": [{"command": ["-x"]}]}`,
+		`{"workerWritableDirs": [{"command": ["forge", "a\nb"]}]}`,
+	}
+	for _, body := range bad {
+		writeConfig(t, body)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s는 설정 오류여야 함", body)
+		}
+	}
+	// 설정 파일이 든 폴더와 겹치는 고정 경로도 오류다.
+	for _, p := range []string{configDir, filepath.Join(configDir, "x")} {
+		if err := os.WriteFile(cfgPath, []byte(`{"workerWritableDirs": [{"path": "`+p+`"}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STEWARD_CONFIG", cfgPath)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "설정 폴더") {
+			t.Errorf("%s: 설정 폴더와 겹치면 오류여야 함: %v", p, err)
+		}
+	}
+}

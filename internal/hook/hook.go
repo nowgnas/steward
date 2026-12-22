@@ -147,6 +147,7 @@ func Evaluate(in Input, cfg config.Config) bool {
 			prefixes:   splitPrefixes(cfg.AllowedBashPrefixes),
 			cwd:        in.Cwd,
 			writeRoots: writeRoots(cfg),
+			managers:   managerCommands(cfg.ManagerCommands),
 		}
 		return policy.allow(cmd)
 	}
