@@ -197,7 +197,7 @@ func TestChooseTerminal(t *testing.T) {
 
 func TestStartArgvCursor(t *testing.T) {
 	argv, idx, err := StartArgv("cursor", ModeHeadless, "gpt-6.2-sol-high", "do it")
-	want := "cursor-agent -p do it --model gpt-6.2-sol-high --force --sandbox enabled --trust --output-format text"
+	want := "cursor-agent -p do it --model gpt-6.2-sol-high --sandbox enabled --trust --output-format text"
 	if err != nil || strings.Join(argv, " ") != want || argv[idx] != "do it" {
 		t.Fatalf("headless = %q %d %v", argv, idx, err)
 	}

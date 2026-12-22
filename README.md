@@ -325,7 +325,8 @@ steward worker start fix-x --prompt-file <notes/ 아래 지시문>
 cursor-agent --list-models   # 쓸 수 있는 모델 이름
 ```
 
-- **헤드리스 실행:** `cursor-agent -p <지시문> --model <모델> --force --sandbox enabled --trust --output-format text`. `-p`만으로는 셸 명령(테스트 등)이 승인을 기다리다 멈추므로 `--force`로 실행하고, 샌드박스로 worktree 밖 쓰기를 막습니다. 터미널 모드는 `cursor-agent --model <모델> <지시문>`입니다.
+- **헤드리스 실행:** `cursor-agent -p <지시문> --model <모델> --sandbox enabled --trust --output-format text`. 샌드박스 안에서는 셸 명령(테스트 등)이 승인 없이 실행되고, worktree 밖 쓰기는 실행 전에 거부됩니다. `--force`는 샌드박스 제한까지 풀어 홈 폴더에도 쓰게 하므로 쓰지 않습니다. 터미널 모드는 `cursor-agent --model <모델> <지시문>`입니다.
+- **응답 없이 멈추면:** 사내 프록시·VPN에서 HTTP/2 스트리밍이 끊기는 경우입니다. `~/.cursor/cli-config.json`의 `network.useHttp1ForAgent`를 `true`로 바꿉니다.
 - **막는 옵션:** `--workspace`, `--add-dir`, `-w`/`--worktree`(다른 폴더에서 일하게 됨).
 - **기본 모델:** `claude-opus-5-5-high`(설정 `models.cursor`로 바꿈). 모델마다 계열이 달라 배정표(`steward route`)의 추천에는 넣지 않고 명시적으로 고를 때만 씁니다. 리뷰 게이트는 CLI가 아니라 모델 계열로 판단하므로, Cursor의 GPT 모델로 구현하고 Claude로 리뷰해도 통과합니다.
 - **쿨다운:** CLI 단위입니다. Cursor 한도에 걸리면 그 안의 모든 모델이 함께 쿨다운입니다.

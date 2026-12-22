@@ -124,10 +124,11 @@ func StartArgv(cli, mode, model, prompt string) ([]string, int, error) {
 		return []string{cli, "-m", model, prompt}, 3, nil
 	case cli == config.CLIClaude && mode == ModeTerminal:
 		return []string{cli, "--model", model, prompt}, 3, nil
-	// -p만으로는 셸 명령이 승인을 기다리다 멈추므로 --force로 실행하고, 샌드박스로 worktree 밖 쓰기를 막는다.
+	// 샌드박스 안에서는 셸 명령이 승인 없이 실행되고 worktree 밖 쓰기는 실행 전에 거부된다.
+	// --force(전부 실행)는 샌드박스 제한까지 풀어 홈 폴더에도 쓰므로 쓰지 않는다(cursor-agent 2026.09 확인).
 	// --trust는 처음 보는 worktree의 신뢰 확인 질문을 건너뛴다(steward가 만든 worktree만 연다).
 	case cli == config.CLICursor && mode == ModeHeadless:
-		return []string{config.Command(cli, nil), "-p", prompt, "--model", model, "--force", "--sandbox", "enabled", "--trust", "--output-format", "text"}, 2, nil
+		return []string{config.Command(cli, nil), "-p", prompt, "--model", model, "--sandbox", "enabled", "--trust", "--output-format", "text"}, 2, nil
 	case cli == config.CLICursor && mode == ModeTerminal:
 		return []string{config.Command(cli, nil), "--model", model, prompt}, 3, nil
 	case mode != ModeHeadless && mode != ModeTerminal:
