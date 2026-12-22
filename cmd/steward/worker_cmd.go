@@ -253,8 +253,8 @@ func (a app) workerList(args []string) int {
 			active++
 		}
 	}
-	fmt.Fprintf(a.stdout, "활성 %d/%d개 (진행·에이전트 리뷰·사람 리뷰·막힘)\n\n", active, cfg.MaxWorkers)
-	rows := [][]string{{"slug", "상태", "CLI", "갱신", "worktree"}}
+	fmt.Fprintf(a.stdout, "Active %d/%d (running · agent review · human review · blocked)\n\n", active, cfg.MaxWorkers)
+	rows := [][]string{{"slug", "status", "CLI", "updated", "worktree"}}
 	for _, w := range list {
 		rows = append(rows, []string{w.Slug, worker.StatusLabel(w.Status), w.CLI, route.FormatKST(w.UpdatedAt), w.Worktree})
 	}

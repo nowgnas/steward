@@ -53,7 +53,7 @@ func TestStatusesAndActive(t *testing.T) {
 			t.Fatalf("Active(%s) = %v", s, Active(s))
 		}
 	}
-	if StatusLabel(StatusReviewing) != "에이전트 리뷰" || StatusLabel(StatusReview) != "사람 리뷰" {
+	if StatusLabel(StatusReviewing) != "Agent review" || StatusLabel(StatusReview) != "Human review" {
 		t.Fatalf("라벨 = %s / %s", StatusLabel(StatusReviewing), StatusLabel(StatusReview))
 	}
 }
@@ -67,7 +67,7 @@ func TestAddCountsReviewing(t *testing.T) {
 
 func TestStaleIncludesReviewing(t *testing.T) {
 	items := Stale(ws("a", StatusReviewing), time.Hour, t0.Add(2*time.Hour))
-	if len(items) != 1 || !strings.Contains(items[0].Reason, "에이전트 리뷰") {
+	if len(items) != 1 || !strings.Contains(items[0].Reason, "Agent review") {
 		t.Fatalf("에이전트 리뷰도 유휴 대상: %+v", items)
 	}
 }
@@ -181,14 +181,14 @@ func TestStale(t *testing.T) {
 	if strings.Join(slugs, ",") != "old-block,old-run,done" {
 		t.Fatalf("stale = %v", slugs)
 	}
-	if !strings.Contains(got[1].Reason, "2시간 30분") {
+	if !strings.Contains(got[1].Reason, "2h 30m") {
 		t.Fatalf("이유 = %q", got[1].Reason)
 	}
 }
 
 func TestFormatIdle(t *testing.T) {
 	for d, want := range map[time.Duration]string{
-		10 * time.Second: "1분 미만", 5 * time.Minute: "5분", 2 * time.Hour: "2시간", 125 * time.Minute: "2시간 5분",
+		10 * time.Second: "under 1m", 5 * time.Minute: "5m", 2 * time.Hour: "2h", 125 * time.Minute: "2h 5m",
 	} {
 		if got := FormatIdle(d); got != want {
 			t.Errorf("FormatIdle(%v) = %q, want %q", d, got, want)

@@ -139,7 +139,7 @@ steward status                      # 한 번 출력
 steward status --watch              # 실시간 대시보드(2초마다 갱신, Ctrl+C로 종료)
 steward status -w --interval 5s     # 갱신 주기 변경
 steward status --compact            # 한 줄 요약(프롬프트·tmux 상태줄·터미널 상단용)
-# steward | 확인필요 1 | 워커 3(진행1 에이전트리뷰1 사람리뷰1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
+# steward | attention 1 | workers 3(Running1 Agent-review1 Human-review1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
 steward status --json               # 기계용 스냅샷
 steward status --repo ~/src/app --events 20
 ```
@@ -152,21 +152,21 @@ steward status --repo ~/src/app --events 20
 | `--json` | `version`(1), `generatedAt`(UTC RFC3339), `attention`, `workers`, `clis`, `repo`, `worktrees`, `events`, `errors`를 담은 스냅샷. 이벤트는 최신순입니다 |
 | `--no-color` | 색상 끔. stdout이 터미널이 아니거나 `NO_COLOR` 환경 변수가 있으면 자동으로 끕니다 |
 | `--width <칸>` | 화면 폭. 주지 않으면 터미널 열 수(`--watch`는 창 크기가 바뀌면 다음 프레임부터 따름), 터미널이 아니면 `COLUMNS`, 그것도 없으면 100. 60보다 좁게는 그리지 않습니다 |
-| `--repo <경로>` | worktree를 볼 저장소(기본 현재 폴더). git 저장소 밖이면 실패하지 않고 "git 저장소 밖"으로 표시합니다 |
+| `--repo <경로>` | worktree를 볼 저장소(기본 현재 폴더). git 저장소 밖이면 실패하지 않고 "Not inside a git repo"로 표시합니다 |
 | `--events <N>` | 최근 이벤트 수(기본 10, 0이면 표시 안 함, 음수는 사용법 오류) |
 
-화면 구성:
+화면 구성(화면 글자는 영어로 출력합니다):
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **확인 필요** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
-3. **워커** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
-4. **CLI 사용량·쿨다운** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
-5. **Git worktree** — 현재 저장소의 `steward/` worktree, 정리 가능 여부(`wt clean` dry-run과 같은 판단), 경로, 사유
+2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+3. **Workers(워커)** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
+4. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
+5. **Git worktrees** — 현재 저장소의 `steward/` worktree, 정리 가능 여부(`wt clean` dry-run과 같은 판단), 경로, 사유
 
 글자는 자르지 않습니다. 표의 마지막 열과 다음 할 일 줄이 화면 폭을 넘으면 공백이나 `/` 뒤에서 끊어 그 열 위치에 맞춰 다음 줄로 이어 씁니다.
-6. **최근 이벤트** — `events.jsonl`의 최근 N건(KST 시각, 종류, slug, 요약)
+6. **Recent events(최근 이벤트)** — `events.jsonl`의 최근 N건(KST 시각, 종류, slug, 요약)
 
-상태 파일 하나가 손상돼도 화면은 멈추지 않고 "확인 필요"에 상태 오류로 표시합니다(파일은 옮기지 않음).
+상태 파일 하나가 손상돼도 화면은 멈추지 않고 Attention에 `state error`로 표시합니다(파일은 옮기지 않음).
 
 tmux 상태줄 예시:
 

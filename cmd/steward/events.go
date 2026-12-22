@@ -48,7 +48,7 @@ func (a app) notifyTransition(cfg config.Config, w state.Worker) {
 	}
 }
 
-// statusEventDetail은 상태 전이 요약이다(예: "진행 → 에이전트 리뷰").
+// statusEventDetail은 상태 전이 요약이다(예: "Running → Agent review").
 func statusEventDetail(from, to string) string {
 	if from == "" || from == to {
 		return ""
@@ -57,9 +57,9 @@ func statusEventDetail(from, to string) string {
 }
 
 func exitDetail(code int) string {
-	return fmt.Sprintf("종료 코드 %d", code)
+	return fmt.Sprintf("exit code %d", code)
 }
 
 func untilDetail(until time.Time) string {
-	return "쿨다운 " + until.In(route.KST).Format("01-02 15:04 KST") + "까지"
+	return "cooldown until " + until.In(route.KST).Format("01-02 15:04 KST")
 }

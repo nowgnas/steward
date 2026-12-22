@@ -397,7 +397,7 @@ func TestCleanDryRunChangesNothing(t *testing.T) {
 			t.Errorf("%s: %+v, want action %s", branch, it, action)
 		}
 	}
-	if !strings.Contains(items["steward/fresh"].Reason, "새 worktree") || !strings.Contains(items["steward/manual"].Reason, "새 worktree") {
+	if !strings.Contains(items["steward/fresh"].Reason, "fresh worktree") || !strings.Contains(items["steward/manual"].Reason, "fresh worktree") {
 		t.Errorf("새 worktree 사유가 없음: %q / %q", items["steward/fresh"].Reason, items["steward/manual"].Reason)
 	}
 
@@ -594,7 +594,7 @@ func TestCleanReportsIgnoredFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove || !strings.Contains(rep.Items[0].Reason, "ignored 파일 1개") {
+	if len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove || !strings.Contains(rep.Items[0].Reason, "1 ignored file(s)") {
 		t.Fatalf("ignored 파일 수가 사유에 있어야 함: %+v", rep.Items)
 	}
 }
@@ -648,7 +648,7 @@ func TestUnrecordedWorktreeFromOldBaseIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip || !strings.Contains(rep.Items[0].Reason, "새 worktree") {
+	if len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip || !strings.Contains(rep.Items[0].Reason, "fresh worktree") {
 		t.Fatalf("기록 없는 오래된 base worktree는 건너뛰어야 함: %+v", rep.Items)
 	}
 	if _, err := os.Stat(manual); err != nil {
@@ -778,7 +778,7 @@ func TestCleanIncludeFresh(t *testing.T) {
 	if it := items["steward/fresh"]; it.Action != ActionRemove || !strings.Contains(it.Reason, "--include-fresh") {
 		t.Errorf("기록으로 확인한 새 worktree는 정리 대상: %+v", it)
 	}
-	if it := items["steward/manual"]; it.Action != ActionSkip || !strings.Contains(it.Reason, "추정") {
+	if it := items["steward/manual"]; it.Action != ActionSkip || !strings.Contains(it.Reason, "likely fresh") {
 		t.Errorf("기록 없는 추정은 --include-fresh로도 건너뜀: %+v", it)
 	}
 	for _, b := range []string{"steward/dirty-tracked", "steward/dirty-untracked", "steward/locked", "steward/unmerged", "feature/other"} {
@@ -792,7 +792,7 @@ func TestCleanIncludeFresh(t *testing.T) {
 
 	for _, status := range []string{"running", "review", "blocked", "waiting"} {
 		setWorker(status)
-		if it := decide(CleanOptions{IncludeFresh: true})["steward/fresh"]; it.Action != ActionSkip || !strings.Contains(it.Reason, "워커 fresh가 "+status) {
+		if it := decide(CleanOptions{IncludeFresh: true})["steward/fresh"]; it.Action != ActionSkip || !strings.Contains(it.Reason, "worker fresh is "+status) {
 			t.Errorf("%s 워커가 쓰는 worktree는 건너뜀: %+v", status, it)
 		}
 	}

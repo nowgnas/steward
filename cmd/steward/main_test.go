@@ -434,7 +434,7 @@ func TestWorkerTracking(t *testing.T) {
 	}
 
 	code, out, _ = runAt(fixedNow, "worker", "list")
-	if code != exitOK || !strings.Contains(out, "활성 1/1개") || !strings.Contains(out, "job2  진행  codex") {
+	if code != exitOK || !strings.Contains(out, "Active 1/1") || !strings.Contains(out, "job2  Running  codex") {
 		t.Fatalf("list: %q", out)
 	}
 
@@ -621,7 +621,7 @@ func TestReviewFormatSavesNote(t *testing.T) {
 		t.Fatalf("메모 = %q", data)
 	}
 	events, err := state.Open(stateDir).ListEvents(0)
-	if err != nil || len(events) != 1 || events[0].Type != state.EventReviewSaved || events[0].Detail != "꼭 고칠 것 1 · 개선할 것 0" {
+	if err != nil || len(events) != 1 || events[0].Type != state.EventReviewSaved || events[0].Detail != "must fix 1 · improve 0" {
 		t.Fatalf("이벤트 = %+v err=%v", events, err)
 	}
 	entries, _ := os.ReadDir(filepath.Join(stateDir, "notes"))
@@ -724,7 +724,7 @@ func TestStatusOutsideGitAndOutputs(t *testing.T) {
 	isolate(t)
 	outside := t.TempDir()
 	code, out, _ := runAt(fixedNow, "status", "--repo", outside)
-	if code != exitOK || !strings.Contains(out, "git 저장소 밖") || !strings.Contains(out, "2026-12-21 14:00:00 KST") {
+	if code != exitOK || !strings.Contains(out, "Not inside a git repo") || !strings.Contains(out, "2026-12-21 14:00:00 KST") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
 	if strings.Contains(out, "\x1b[") {
@@ -732,7 +732,7 @@ func TestStatusOutsideGitAndOutputs(t *testing.T) {
 	}
 
 	code, out, _ = runAt(fixedNow, "status", "--compact", "--repo", outside)
-	if code != exitOK || out != "steward | 확인필요 0 | 워커 0 | CLI: claude✓ codex✓ agy✓ cursor✓ | wt -\n" {
+	if code != exitOK || out != "steward | attention 0 | workers 0 | CLI: claude✓ codex✓ agy✓ cursor✓ | wt -\n" {
 		t.Fatalf("compact: code=%d out=%q", code, out)
 	}
 
@@ -800,7 +800,7 @@ func TestStatusWatchDumbTerminal(t *testing.T) {
 	a.tty = func(io.Writer) bool { return true }
 	done := make(chan int, 1)
 	go func() { done <- a.run([]string{"status", "--watch", "--interval", "20ms", "--repo", t.TempDir()}) }()
-	waitFor(t, func() bool { return strings.Count(stdout.String(), "steward 상태") >= 2 }, "두 번째 프레임")
+	waitFor(t, func() bool { return strings.Count(stdout.String(), "steward status") >= 2 }, "두 번째 프레임")
 	cancel()
 	if code := waitExit(t, done); code != exitOK {
 		t.Fatalf("취소되면 0으로 끝나야 함: %d %s", code, stderr.String())
@@ -857,7 +857,7 @@ func TestStatusWatchContextCancel(t *testing.T) {
 	if !strings.HasPrefix(out, termEnter) || !strings.HasSuffix(out, termRestore) {
 		t.Fatalf("터미널을 되돌려야 함: %q…%q", out[:min(len(out), 20)], out[max(0, len(out)-20):])
 	}
-	if !strings.Contains(out, "20ms마다 갱신 · Ctrl+C로 종료") {
+	if !strings.Contains(out, "refresh every 20ms · Ctrl+C to quit") {
 		t.Fatalf("갱신 안내가 있어야 함: %q", out)
 	}
 }
@@ -974,10 +974,10 @@ func TestCommandsRecordEvents(t *testing.T) {
 	if got := eventTypes(events); got != want {
 		t.Fatalf("이벤트 = %s\nwant     %s", got, want)
 	}
-	if e := events[1]; e.Slug != "job" || e.Status != "review" || e.Detail != "진행 → 사람 리뷰" {
+	if e := events[1]; e.Slug != "job" || e.Status != "review" || e.Detail != "Running → Human review" {
 		t.Fatalf("worker_updated = %+v", e)
 	}
-	if e := events[8]; e.Detail != "종료 코드 3" || e.CLI != "claude" {
+	if e := events[8]; e.Detail != "exit code 3" || e.CLI != "claude" {
 		t.Fatalf("worker_run_failed = %+v", e)
 	}
 	for _, leak := range []string{wt, filepath.Dir(wt), stateDir, os.Getenv("HOME")} {
@@ -1072,7 +1072,7 @@ func TestEventWriteFailureDoesNotFailCommand(t *testing.T) {
 		t.Fatalf("경고가 있어야 함: %q", stderr)
 	}
 	// 상태 뷰는 읽기 실패를 확인 필요로 보여 주고 멈추지 않는다.
-	if code, out, _ := runAt(fixedNow, "status", "--repo", t.TempDir()); code != exitOK || !strings.Contains(out, "상태 오류") {
+	if code, out, _ := runAt(fixedNow, "status", "--repo", t.TempDir()); code != exitOK || !strings.Contains(out, "state error") {
 		t.Fatalf("status: code=%d out=%q", code, out)
 	}
 }

@@ -176,7 +176,7 @@ echo "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT a
 	if limits, err := os.ReadFile(filepath.Join(stateDir, "limits.json")); err == nil && strings.Contains(string(limits), "codex") {
 		t.Fatalf("모델 미지원은 쿨다운으로 기록하지 않아야 함: %s", limits)
 	}
-	if ev, _ := readEvents(t); !strings.Contains(ev, "모델 미지원") {
+	if ev, _ := readEvents(t); !strings.Contains(ev, "model unsupported") {
 		t.Fatalf("이벤트에 모델 미지원이 없습니다: %s", ev)
 	}
 }

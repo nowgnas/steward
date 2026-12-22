@@ -94,8 +94,8 @@ func TestEmptyStateOutsideGit(t *testing.T) {
 	}
 	out := b.String()
 	for _, want := range []string{
-		"steward 상태", "2026-12-21 14:00:00 KST", "확인 필요 (0)", "확인할 항목이 없습니다",
-		"워커 기록이 없습니다", "CLI 사용량", "✓ 가능", "git 저장소 밖입니다", "이벤트가 없습니다",
+		"steward status", "2026-12-21 14:00:00 KST", "Attention (0)", "Nothing needs attention.",
+		"No workers recorded.", "CLI usage", "✓ ready", "Not inside a git repo.", "No events.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("출력에 %q가 없음:\n%s", want, out)
@@ -107,7 +107,7 @@ func TestEmptyStateOutsideGit(t *testing.T) {
 	if strings.Contains(out, "Ctrl+C") {
 		t.Fatal("watch가 아니면 종료 안내가 없어야 함")
 	}
-	if got := Compact(s, false); got != "steward | 확인필요 0 | 워커 0 | CLI: claude✓ codex✓ agy✓ cursor✓ | wt -" {
+	if got := Compact(s, false); got != "steward | attention 0 | workers 0 | CLI: claude✓ codex✓ agy✓ cursor✓ | wt -" {
 		t.Fatalf("compact = %q", got)
 	}
 }
@@ -206,12 +206,12 @@ func TestMixedStateRender(t *testing.T) {
 	out := b.String()
 	home := filepath.Dir(repo)
 	for _, want := range []string{
-		"2s마다 갱신 · Ctrl+C로 종료",
-		"확인 필요 (5)", "✖ 막힘", "✖ 리뷰 게이트", "✖ 프로세스 없음", "▲ 유휴 초과", "● 사람 리뷰 대기",
-		"워커 (활성 5/3)", "claude(opus)", "~/repo-wt/fix-login", "1h05m", "1111 실행 중", "2222 없음", "5h00m (유휴 3h00m)",
-		"✗ 쿨다운", "14m", "12-21 14:13 KST", "gpt-x",
-		"저장소 repo (기본 브랜치 main)", "유지",
-		"최근 이벤트 (3)", "12-21 13:59:00", "worker_updated", "review_passed", "codex · 쿨다운 14:14 KST까지",
+		"refresh every 2s · Ctrl+C to quit",
+		"Attention (5)", "✖ blocked", "✖ review gate", "✖ process gone", "▲ idle too long", "● waiting for human review",
+		"Workers (active 5/3)", "claude(opus)", "~/repo-wt/fix-login", "1h05m", "1111 running", "2222 missing", "5h00m (idle 3h00m)",
+		"✗ cooldown", "14m", "12-21 14:13 KST", "gpt-x",
+		"repo repo (base branch main)", "keep",
+		"Recent events (3)", "12-21 13:59:00", "worker_updated", "review_passed", "codex · 쿨다운 14:14 KST까지",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("출력에 %q가 없음", want)
@@ -228,7 +228,7 @@ func TestMixedStateRender(t *testing.T) {
 	}
 
 	got := Compact(s, false)
-	if got != "steward | 확인필요 5 | 워커 5(진행3 사람리뷰1 막힘1) | CLI: claude✓ codex✗(14m) agy✓ cursor✓ | wt 1" {
+	if got != "steward | attention 5 | workers 5(Running3 Human-review1 Blocked1) | CLI: claude✓ codex✗(14m) agy✓ cursor✓ | wt 1" {
 		t.Fatalf("compact = %q", got)
 	}
 }
@@ -253,7 +253,7 @@ func TestReviewingNotAttention(t *testing.T) {
 	if len(snap.Attention) != 1 || snap.Attention[0].Kind != AttentionReview || snap.Attention[0].Slug != "human-rev" {
 		t.Fatalf("확인 필요는 사람 리뷰만: %+v", snap.Attention)
 	}
-	if !strings.HasPrefix(snap.Attention[0].Message, "사람 리뷰 대기") {
+	if !strings.HasPrefix(snap.Attention[0].Message, "Waiting for human review") {
 		t.Fatalf("메시지 = %q", snap.Attention[0].Message)
 	}
 
@@ -262,12 +262,12 @@ func TestReviewingNotAttention(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	for _, want := range []string{"워커 (활성 2/3)", "에이전트 리뷰", "사람 리뷰", "● 사람 리뷰 대기"} {
+	for _, want := range []string{"Workers (active 2/3)", "Agent review", "Human review", "● waiting for human review"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("출력에 %q가 없음:\n%s", want, out)
 		}
 	}
-	if got := Compact(snap, false); !strings.Contains(got, "확인필요 1 | 워커 2(에이전트리뷰1 사람리뷰1)") {
+	if got := Compact(snap, false); !strings.Contains(got, "attention 1 | workers 2(Agent-review1 Human-review1)") {
 		t.Fatalf("compact = %q", got)
 	}
 }
@@ -553,9 +553,9 @@ func TestAttentionNextHints(t *testing.T) {
 	for key, want := range map[string]string{
 		AttentionBlocked + "/add-api":      "steward worker update add-api --status running",
 		AttentionReviewGate + "/fix":       "steward route --task review --impl claude --live",
-		AttentionReviewGate + "/fix-login": "modelGrades에 gpt-9-new 추가",
-		AttentionReview + "/fix":           "steward review format --slug fix로 저장",
-		AttentionReview + "/fix-login":     "리뷰 결과 fix-login-review.md 확인",
+		AttentionReviewGate + "/fix-login": "gpt-9-new to modelGrades in config",
+		AttentionReview + "/fix":           "steward review format --slug fix, then check it",
+		AttentionReview + "/fix-login":     "Check review fix-login-review.md",
 	} {
 		if !strings.Contains(next[key], want) {
 			t.Errorf("%s 다음 할 일 = %q, want %q 포함", key, next[key], want)
@@ -581,7 +581,7 @@ func TestAttentionNextHints(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	for _, want := range []string{"→ 설정 modelGrades에 gpt-9-new 추가", "메모 fix-login: fix-login-review.md · fix-login-spec.md"} {
+	for _, want := range []string{"→ Add gpt-9-new to modelGrades in config", "notes fix-login: fix-login-review.md · fix-login-spec.md"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("출력에 %q가 없음:\n%s", want, out)
 		}
@@ -618,7 +618,7 @@ func TestRenderWidthAndWrap(t *testing.T) {
 		if first := strings.SplitN(out, "\n", 2)[0]; DisplayWidth(first) != width {
 			t.Errorf("머리글 폭 = %d, want %d", DisplayWidth(first), width)
 		}
-		if strings.Contains(out, "브랜치") {
+		if strings.Contains(out, "branch") {
 			t.Error("브랜치가 모두 steward/<slug>면 브랜치 열을 빼야 함")
 		}
 	}
