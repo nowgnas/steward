@@ -1,6 +1,6 @@
 #!/bin/sh
-# steward를 로컬에서 빌드해 설치한다(macOS·Linux).
-# 설치 위치: ${STEWARD_INSTALL_DIR:-$HOME/.local/bin}/steward
+# steward를 로컬에서 빌드해 설치한다(macOS·Linux). 터미널 실행 도우미 steward-open(zsh)도 함께 설치한다.
+# 설치 위치: ${STEWARD_INSTALL_DIR:-$HOME/.local/bin}/steward, .../steward-open
 set -eu
 
 case "$(uname -s)" in
@@ -29,15 +29,23 @@ version=$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo de
 echo "steward 빌드: $os/$arch ($version)"
 mkdir -p "$install_dir"
 tmp=$(mktemp "$install_dir/.steward.XXXXXX")
-trap 'rm -f "$tmp"' EXIT INT TERM
+tmp_open=$(mktemp "$install_dir/.steward-open.XXXXXX")
+trap 'rm -f "$tmp" "$tmp_open"' EXIT INT TERM
 
 (cd "$root" && GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$tmp" ./cmd/steward)
 chmod 0755 "$tmp"
+cp "$root/scripts/steward-open" "$tmp_open"
+chmod 0755 "$tmp_open"
 mv -f "$tmp" "$install_dir/steward"
+mv -f "$tmp_open" "$install_dir/steward-open"
 trap - EXIT INT TERM
 
 echo "설치했습니다: $install_dir/steward"
+echo "설치했습니다: $install_dir/steward-open"
 "$install_dir/steward" version
+if ! command -v zsh >/dev/null 2>&1; then
+  echo "참고: steward-open은 zsh 스크립트입니다. zsh가 없으면 실행되지 않습니다(steward 본체는 상관없음)." >&2
+fi
 
 case ":$PATH:" in
   *":$install_dir:"*) ;;

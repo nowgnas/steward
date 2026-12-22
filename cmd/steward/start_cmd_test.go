@@ -87,6 +87,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 			if code != exitOK {
 				t.Fatalf("code=%d stderr=%q", code, stderr)
 			}
+			t.Logf("dry-run 출력:\n%s", out)
 			for _, w := range tc.want {
 				if !strings.Contains(out, w) {
 					t.Errorf("출력에 %q 없음:\n%s", w, out)
