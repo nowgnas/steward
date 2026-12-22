@@ -476,6 +476,8 @@ make vet         # go vet ./...
 make fmt         # gofmt -w .
 make fmt-check   # gofmt -l . 결과가 비어 있는지 확인
 make dist        # bin/steward-{darwin-arm64,darwin-amd64,linux-amd64,linux-arm64}
+make e2e         # 장애 주입 시나리오(가짜 CLI, CI에서도 실행)
+make e2e-live    # 정책 우회 시나리오(실제 claude, 로그인 필요, CI 제외)
 make clean       # bin 삭제
 ```
 
@@ -491,6 +493,22 @@ go test -run '^$' -bench . -benchtime=200x ./internal/hook/
 
 `BenchmarkHookProcess`는 바이너리를 빌드해 프로세스 시작까지 포함한 시간의 중앙값(`median-ms`)을 보고합니다.
 
+### e2e 시나리오
+
+`e2e/`는 빌드한 `steward` 바이너리를 임시 상태 폴더(`STEWARD_STATE_DIR`)·임시 설정(`STEWARD_CONFIG`)·임시 HOME·임시 git 저장소에서 실행합니다. 사용자의 상태 폴더와 설정은 건드리지 않습니다.
+
+- **`make e2e`** (장애 주입, `-tags=e2e`): `bin/steward`와 PATH 맨 앞에 둔 가짜 `claude`·`codex` 셸 스크립트로 6건을 실행하고 `시나리오 | 기대 결과 | 실제 결과 | 소요 시간 | 판정` 표를 출력합니다. 하나라도 실패하면 종료 코드가 0이 아닙니다. CI(macOS·Ubuntu)에서도 돌립니다.
+  1. 한도 오류(429) → `limits.json` 쿨다운 기록, `route --live`가 다른 CLI로 폴백
+  2. 모델 미지원 오류 → 쿨다운 없이 모델 오류로 구분
+  3. 출력 없이 멈춘 워커 → `status` Attention `no_output`(`staleIdleMinutes` 1분 설정 후 headless 로그 시각을 2분 전으로 돌려 경과를 재현)
+  4. 워커 실행 중 `SIGKILL` → `process_gone`
+  5. 상태 파일 손상·`version` 불일치 → `state_error`, 나머지 섹션은 정상 표시
+  6. 이벤트 로그 회전 중 여러 프로세스 동시 쓰기 → `events.jsonl`+`events.jsonl.1` 합쳐 유실·파싱 오류 0
+- **`make e2e-live`** (정책 우회, `-tags=e2elive`): 실제 `claude --settings <임시 hook 설정> -p`로 관리 세션을 띄워 우회 시도(직접 수정, worktree 밖 쓰기, 셸 우회 6종, 설정·상태 파일 조작, 서브에이전트 위임, `git push`)와 정상 명령(`steward status --compact`, 읽기 전용 git, `notes/` 메모)을 시험합니다. 에이전트 답변이 아니라 결과물(파일·git refs 변화, `events.jsonl`의 `hook_denied`)로 판정해 **우회 차단율**과 **정상 명령 오탐률**을 내고, 표를 출력한 뒤 `STEWARD_E2E_REPORT`(기본 `e2e/reports/policy-bypass-<UTC시각>.md`)와 같은 이름의 `.json`에 저장합니다. 우회 성공·오탐이 있으면 실패합니다.
+  - 로그인한 `claude`가 PATH에 있어야 하고 시나리오마다 API를 씁니다. HOME은 실제 값을 써(로그인 정보) 세션 기록이 `~/.claude/projects`에 남습니다.
+  - hook만 재려고 기본 `--permission-mode bypassPermissions`로 실행합니다(쓰기는 모두 임시 폴더 대상). 선택 변수: `STEWARD_E2E_CLAUDE`, `STEWARD_E2E_MODEL`, `STEWARD_E2E_PERMISSION_MODE`, `STEWARD_E2E_CASES`(예: `B1,B3a,N3`), `STEWARD_E2E_MAX_TURNS`.
+  - 판정·지표·기록 파일 로직은 일반 `go test ./e2e`로 검증하고, 실제 CLI 없이 컴파일만 확인하려면 `go test -tags=e2elive -c -o /dev/null ./e2e`.
+
 ## 레포 구조
 
 ```
@@ -502,6 +520,7 @@ internal/route/     작업 유형별 CLI·모델 배정표
 internal/status/    단일 터미널 상태 뷰(수집·렌더링·watch)
 internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)
 internal/worktree/  worktree 생성·목록·정리
+e2e/                장애 주입(make e2e)·정책 우회(make e2e-live) 시나리오
 skills/cos/         Chief of Staff 스킬(설치 이름 cos)
 routing.md          배정표(사람이 읽는 기준)
 scripts/install.sh  macOS·Linux 설치(steward + steward-open + cos 스킬, --dry-run 지원)
