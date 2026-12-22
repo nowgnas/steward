@@ -76,6 +76,10 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward repos [--limit <N>] [--json]
                                             확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
                                             --watch: 실시간 대시보드(기본 2s, Ctrl+C로 종료), --compact: 한 줄 요약
+  steward git [-C <경로>]... <status|diff|log|show|ls-files|rev-parse> [인자...]
+                                            저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·
+                                            gpg.program·pager·훅·원격 helper)을 끈 채로 git 조회를 실행
+                                            (종료 코드는 git의 값. 되돌리는 옵션·--output·status -v는 사용법 오류)
   steward version
   steward help
 
@@ -140,6 +144,8 @@ func (a app) run(args []string) int {
 		return a.runStatus(args[1:])
 	case "repos":
 		return a.runRepos(args[1:])
+	case "git":
+		return a.runGit(args[1:])
 	case "version", "--version":
 		fmt.Fprintf(a.stdout, "steward %s\n", version)
 		return exitOK
