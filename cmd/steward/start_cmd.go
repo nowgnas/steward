@@ -36,6 +36,9 @@ type startPlan struct {
 	mode        string
 	argv        []string // 명령 확인(CheckCommand)에 넘기는 명령
 	promptIdx   int
+	// tools는 argv에 --allowedTools로 붙인 워커 허용 도구다(claude headless만, 그 밖에는 nil).
+	tools       []string
+	toolsSource string
 	logPath     string // headless
 	term        string // terminal
 	tabCmd      string // terminal
@@ -129,7 +132,8 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if err != nil {
 		return startPlan{}, err
 	}
-	p.argv, p.promptIdx, err = worker.StartArgv(p.w.CLI, mode, p.model, p.prompt)
+	p.tools, p.toolsSource = worker.WorkerAllowedTools(p.w.CLI, mode, cfg.WorkerAllowedTools)
+	p.argv, p.promptIdx, err = worker.StartArgv(p.w.CLI, mode, p.model, p.prompt, p.tools)
 	if err != nil {
 		return startPlan{}, err
 	}
@@ -303,6 +307,11 @@ func (a app) printPlan(p startPlan) {
 		fmt.Fprintf(a.stdout, "git:      %s (--add-dir로 쓰기 허용)\n", strings.Join(p.gitDirs, ", "))
 	default:
 		fmt.Fprintln(a.stdout, "git:      없음(덧붙이지 않음)")
+	}
+	if len(p.tools) > 0 {
+		fmt.Fprintf(a.stdout, "tools:    %s (--allowedTools, 출처: %s)\n", strings.Join(p.tools, ", "), p.toolsSource)
+	} else {
+		fmt.Fprintf(a.stdout, "tools:    %s %s에는 허용 도구를 덧붙이지 않습니다\n", p.w.CLI, p.mode)
 	}
 	if p.mode == worker.ModeHeadless {
 		fmt.Fprintf(a.stdout, "모드:     %s\n", p.mode)

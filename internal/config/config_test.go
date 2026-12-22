@@ -177,6 +177,54 @@ func TestLoadInvalidFileFails(t *testing.T) {
 	}
 }
 
+// TestWorkerAllowedTools는 workerAllowedTools 정상값을 받고, 셸 전체·git push 허용·형식 오류·모르는 CLI 키를
+// 설정 오류로 거부하는지 확인한다.
+func TestWorkerAllowedTools(t *testing.T) {
+	setEnv(t, t.TempDir())
+	writeConfig(t, `{"workerAllowedTools": {"claude": ["Bash(make test)", "Bash(git commit:*)", "Read", "Bash(gofmt:*)"]}}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.WorkerAllowedTools["claude"]; len(got) != 4 || got[1] != "Bash(git commit:*)" {
+		t.Fatalf("workerAllowedTools = %q", got)
+	}
+	if len(cfg.AllowedTools) != 0 {
+		t.Fatalf("관리 세션용 allowedTools와 섞임: %q", cfg.AllowedTools)
+	}
+
+	bad := map[string]string{
+		"빈 목록":        `{"claude": []}`,
+		"빈 항목":        `{"claude": ["Bash(make test)", ""]}`,
+		"공백 항목":       `{"claude": ["  "]}`,
+		"Bash 전체":     `{"claude": ["Bash"]}`,
+		"Bash(*)":     `{"claude": ["Bash(*)"]}`,
+		"Bash(:*)":    `{"claude": ["Bash(:*)"]}`,
+		"Bash()":      `{"claude": ["Bash()"]}`,
+		"소문자 bash":    `{"claude": ["bash"]}`,
+		"git push":    `{"claude": ["Bash(git push:*)"]}`,
+		"git push 정확": `{"claude": ["Bash(git push)"]}`,
+		"git 옵션 push": `{"claude": ["Bash(git -C . push origin main)"]}`,
+		"git 전체":      `{"claude": ["Bash(git:*)"]}`,
+		"git 접두사":     `{"claude": ["Bash(git pu*)"]}`,
+		"쉼표":          `{"claude": ["Bash(make test),Bash"]}`,
+		"줄바꿈":         `{"claude": ["Bash(make test)\nBash"]}`,
+		"옵션 모양":       `{"claude": ["--dangerously-skip-permissions"]}`,
+		"codex 키":     `{"codex": ["Bash(make test)"]}`,
+		"모르는 키":       `{"gemini": ["Bash(make test)"]}`,
+	}
+	for name, body := range bad {
+		t.Run(name, func(t *testing.T) {
+			setEnv(t, t.TempDir())
+			writeConfig(t, `{"workerAllowedTools": `+body+`}`)
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), "workerAllowedTools") {
+				t.Fatalf("workerAllowedTools 오류가 나야 함: %s → %v", body, err)
+			}
+		})
+	}
+}
+
 func TestLoadUnreadableFileFails(t *testing.T) {
 	setEnv(t, t.TempDir())
 	dir := t.TempDir()

@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/nowgnas/steward/internal/config"
 )
 
 // TestStartArgv는 codex·claude × headless·terminal 명령 조립을 확인한다.
@@ -24,7 +26,7 @@ func TestStartArgv(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.cli+"/"+tc.mode, func(t *testing.T) {
-			argv, idx, err := StartArgv(tc.cli, tc.mode, "gpt-6.1-sol", prompt)
+			argv, idx, err := StartArgv(tc.cli, tc.mode, "gpt-6.1-sol", prompt, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -41,9 +43,18 @@ func TestStartArgv(t *testing.T) {
 		})
 	}
 	// claude headless는 지시문이 가변 인자 옵션 뒤에 오지 않도록 -p 바로 뒤에 있어야 한다.
-	argv, idx, _ := StartArgv("claude", ModeHeadless, "opus", "x")
+	argv, idx, _ := StartArgv("claude", ModeHeadless, "opus", "x", nil)
 	if idx != 2 || argv[1] != "-p" {
 		t.Fatalf("claude 지시문 위치: %q", argv)
+	}
+	// 다른 CLI·claude terminal에는 tools를 넘겨도 붙이지 않는다.
+	for _, tc := range []struct{ cli, mode string }{
+		{"codex", ModeHeadless}, {"codex", ModeTerminal}, {"claude", ModeTerminal}, {"cursor", ModeHeadless},
+	} {
+		argv, _, err := StartArgv(tc.cli, tc.mode, "m1", "x", []string{"Bash(make test)"})
+		if err != nil || strings.Contains(strings.Join(argv, " "), "--allowedTools") {
+			t.Errorf("%s/%s: %q %v", tc.cli, tc.mode, argv, err)
+		}
 	}
 	for _, bad := range []struct{ cli, mode, model string }{
 		{"agy", ModeHeadless, "agy-run"},
@@ -52,7 +63,7 @@ func TestStartArgv(t *testing.T) {
 		{"codex", ModeHeadless, "-m"},
 		{"codex", ModeHeadless, ""},
 	} {
-		if _, _, err := StartArgv(bad.cli, bad.mode, bad.model, "x"); !errors.Is(err, ErrStartUnsupported) {
+		if _, _, err := StartArgv(bad.cli, bad.mode, bad.model, "x", nil); !errors.Is(err, ErrStartUnsupported) {
 			t.Errorf("%+v: err = %v", bad, err)
 		}
 	}
@@ -135,7 +146,7 @@ func TestReadPrompt(t *testing.T) {
 
 // TestTabCommand는 탭 명령이 지시문을 인용하지 않고 파일에서 읽으며 worker run으로 감싸는지 확인한다.
 func TestTabCommand(t *testing.T) {
-	argv, idx, _ := StartArgv("codex", ModeTerminal, "gpt-6.1-sol", "지시문 '본문'\n둘째 줄")
+	argv, idx, _ := StartArgv("codex", ModeTerminal, "gpt-6.1-sol", "지시문 '본문'\n둘째 줄", nil)
 	got, err := TabCommand("/opt/bin/steward", "codex", "/wt/my job", argv, idx, "/state/prompts/job-1.md", false, false)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +163,7 @@ func TestTabCommand(t *testing.T) {
 	if want := `/opt/bin/steward worker run --cli codex --dir /wt --forge-state --git-dirs -- codex -m gpt-6.1-sol "$(cat /p.md)"`; got != want {
 		t.Fatalf("git-dirs 탭 명령:\ngot  %s\nwant %s", got, want)
 	}
-	argv, idx, _ = StartArgv("claude", ModeTerminal, "claude-opus-5-5", "x")
+	argv, idx, _ = StartArgv("claude", ModeTerminal, "claude-opus-5-5", "x", nil)
 	got, _ = TabCommand("/s", "claude", "/wt", argv, idx, "/p/it's.md", false, false)
 	if !strings.HasSuffix(got, `-- claude --model claude-opus-5-5 "$(cat '/p/it'\''s.md')"`) {
 		t.Fatalf("claude 탭 명령: %s", got)
@@ -205,17 +216,78 @@ func TestChooseTerminal(t *testing.T) {
 }
 
 func TestStartArgvCursor(t *testing.T) {
-	argv, idx, err := StartArgv("cursor", ModeHeadless, "gpt-6.2-sol-high", "do it")
+	argv, idx, err := StartArgv("cursor", ModeHeadless, "gpt-6.2-sol-high", "do it", DefaultClaudeAllowedTools)
 	want := "cursor-agent -p do it --model gpt-6.2-sol-high --sandbox enabled --trust --output-format text"
 	if err != nil || strings.Join(argv, " ") != want || argv[idx] != "do it" {
 		t.Fatalf("headless = %q %d %v", argv, idx, err)
 	}
-	argv, idx, err = StartArgv("cursor", ModeTerminal, "claude-opus-5-5-high", "do it")
+	argv, idx, err = StartArgv("cursor", ModeTerminal, "claude-opus-5-5-high", "do it", nil)
 	if err != nil || strings.Join(argv, " ") != "cursor-agent --model claude-opus-5-5-high do it" || argv[idx] != "do it" {
 		t.Fatalf("terminal = %q %d %v", argv, idx, err)
 	}
 	if err := CheckCommand("cursor", argv, nil); err != nil {
 		t.Fatalf("조립한 명령은 worker run 검사를 통과해야 함: %v", err)
+	}
+}
+
+// TestStartArgvClaudeAllowedTools는 claude headless에 --allowedTools가 지시문 뒤에 붙고(지시문은 인덱스 2),
+// 설정 목록이 기본값을 대체하며, forge --add-dir와 함께 써도 서로의 값을 먹지 않는 순서인지 확인한다.
+func TestStartArgvClaudeAllowedTools(t *testing.T) {
+	prompt := "여러 줄\n지시문"
+	defaults := strings.Join(DefaultClaudeAllowedTools, ",")
+
+	tools, src := WorkerAllowedTools("claude", ModeHeadless, nil)
+	if src != ToolsSourceDefault || !reflect.DeepEqual(tools, DefaultClaudeAllowedTools) {
+		t.Fatalf("기본값: %q %q", tools, src)
+	}
+	// 기본 목록도 설정 검증 규칙(셸 전체·git push 금지 등)을 통과해야 한다.
+	if err := config.ValidateWorkerAllowedTools(map[string][]string{"claude": DefaultClaudeAllowedTools}); err != nil {
+		t.Fatalf("기본 목록이 설정 검증을 통과하지 못함: %v", err)
+	}
+	argv, idx, err := StartArgv("claude", ModeHeadless, "m1", prompt, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"claude", "-p", prompt, "--model", "m1", "--permission-mode", "acceptEdits", "--allowedTools", defaults}
+	if !reflect.DeepEqual(argv, want) || idx != 2 || argv[idx] != prompt {
+		t.Fatalf("argv = %q (%d)\nwant  %q", argv, idx, want)
+	}
+	if err := CheckCommand("claude", argv, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 설정 목록은 기본값을 통째로 바꾼다.
+	custom := map[string][]string{"claude": {"Bash(make test)", "Bash(git commit:*)"}}
+	tools, src = WorkerAllowedTools("claude", ModeHeadless, custom)
+	if src != ToolsSourceConfig || !reflect.DeepEqual(tools, custom["claude"]) {
+		t.Fatalf("설정: %q %q", tools, src)
+	}
+	argv, idx, _ = StartArgv("claude", ModeHeadless, "m1", prompt, tools)
+	if got := argv[len(argv)-2:]; !reflect.DeepEqual(got, []string{"--allowedTools", "Bash(make test),Bash(git commit:*)"}) || idx != 2 {
+		t.Fatalf("설정 목록: %q", argv)
+	}
+	// 돌려준 목록을 고쳐도 설정·기본값은 바뀌지 않는다.
+	tools[0] = "X"
+	if custom["claude"][0] != "Bash(make test)" {
+		t.Fatal("설정 목록이 바뀜")
+	}
+
+	// forge --add-dir는 맨 끝에 붙어 --allowedTools 값 다음에 온다.
+	argv, idx, _ = StartArgv("claude", ModeHeadless, "m1", prompt, DefaultClaudeAllowedTools)
+	got, gotIdx := AddWritableDirs("claude", argv, idx, []string{"/state/forge"})
+	want = []string{"claude", "-p", prompt, "--model", "m1", "--permission-mode", "acceptEdits",
+		"--allowedTools", defaults, "--add-dir", "/state/forge"}
+	if !reflect.DeepEqual(got, want) || gotIdx != 2 || got[gotIdx] != prompt {
+		t.Fatalf("forge와 함께: %q (%d)", got, gotIdx)
+	}
+
+	// claude terminal·codex·cursor에는 덧붙이지 않는다.
+	for _, tc := range []struct{ cli, mode string }{
+		{"claude", ModeTerminal}, {"codex", ModeHeadless}, {"codex", ModeTerminal}, {"cursor", ModeHeadless},
+	} {
+		if tools, src := WorkerAllowedTools(tc.cli, tc.mode, custom); tools != nil || src != "" {
+			t.Errorf("%s/%s: %q %q", tc.cli, tc.mode, tools, src)
+		}
 	}
 }
 
@@ -235,7 +307,7 @@ func TestAddForgeStateDir(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.cli+"/"+tc.mode, func(t *testing.T) {
-			base, idx, err := StartArgv(tc.cli, tc.mode, "m1", prompt)
+			base, idx, err := StartArgv(tc.cli, tc.mode, "m1", prompt, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -273,11 +345,11 @@ func TestAddForgeStateDir(t *testing.T) {
 		})
 	}
 	// 경로가 비었거나 지원하지 않는 CLI면 그대로다.
-	base, idx, _ := StartArgv("codex", ModeHeadless, "m1", prompt)
+	base, idx, _ := StartArgv("codex", ModeHeadless, "m1", prompt, nil)
 	if got, gotIdx := AddForgeStateDir("codex", base, idx, ""); !reflect.DeepEqual(got, base) || gotIdx != idx {
 		t.Fatalf("빈 경로: %q %d", got, gotIdx)
 	}
-	base, idx, _ = StartArgv("cursor", ModeHeadless, "m1", prompt)
+	base, idx, _ = StartArgv("cursor", ModeHeadless, "m1", prompt, nil)
 	if got, gotIdx := AddForgeStateDir("cursor", base, idx, dir); !reflect.DeepEqual(got, base) || gotIdx != idx {
 		t.Fatalf("cursor: %q %d", got, gotIdx)
 	}
@@ -416,7 +488,7 @@ func TestGitWritableDirs(t *testing.T) {
 // TestAddWritableDirs는 같은 경로를 한 번만, 지시문 앞에 넣는지 확인한다.
 func TestAddWritableDirs(t *testing.T) {
 	prompt := "지시문"
-	base, idx, _ := StartArgv("codex", ModeHeadless, "m1", prompt)
+	base, idx, _ := StartArgv("codex", ModeHeadless, "m1", prompt, nil)
 	got, gotIdx := AddWritableDirs("codex", base, idx, []string{"/f", "", "/g", "/f", "/h"})
 	want := []string{"codex", "exec", "--add-dir", "/f", "--add-dir", "/g", "--add-dir", "/h",
 		"-m", "m1", "--sandbox", "workspace-write", prompt}

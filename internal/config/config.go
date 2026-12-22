@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // NotesDirName은 관리 세션이 메모를 쓸 수 있는 상태 폴더 하위 폴더 이름이다.
@@ -158,9 +159,10 @@ const DefaultCooldownMinutes = 30
 
 // Config는 steward 설정이다. 경로 값은 절대 경로이거나 `~/`로 시작해야 한다.
 type Config struct {
-	StateDir            string   `json:"stateDir,omitempty"`
-	WorktreeDir         string   `json:"worktreeDir,omitempty"`
-	MaxWorkers          int      `json:"maxWorkers,omitempty"`
+	StateDir    string `json:"stateDir,omitempty"`
+	WorktreeDir string `json:"worktreeDir,omitempty"`
+	MaxWorkers  int    `json:"maxWorkers,omitempty"`
+	// AllowedTools는 관리 세션 hook이 추가로 허용할 도구 이름이다(워커 CLI에 넘기는 WorkerAllowedTools와 별개).
 	AllowedTools        []string `json:"allowedTools,omitempty"`
 	AllowedWritePaths   []string `json:"allowedWritePaths,omitempty"`
 	AllowedBashPrefixes []string `json:"allowedBashPrefixes,omitempty"`
@@ -177,6 +179,9 @@ type Config struct {
 	// CLICommands는 `worker run`이 그 CLI로 인정하는 실행 파일 이름이다(기본은 CLI 이름 그대로).
 	// 예: {"agy": "agy-run"}
 	CLICommands map[string]string `json:"cliCommands,omitempty"`
+	// WorkerAllowedTools는 `worker start`(headless)가 워커 CLI에 `--allowedTools`로 넘길 목록이다(키: CLI 이름).
+	// 값이 있으면 기본 목록을 통째로 바꾼다. 지금은 claude만 받는다. 관리 세션 hook용 AllowedTools와 별개다.
+	WorkerAllowedTools map[string][]string `json:"workerAllowedTools,omitempty"`
 	// Notify는 선택적 Slack 알림 설정이다. 기본은 꺼짐이다.
 	Notify Notify `json:"notify,omitempty"`
 }
@@ -348,6 +353,10 @@ func (c *Config) normalize(configPath string) error {
 		}
 	}
 
+	if err := ValidateWorkerAllowedTools(c.WorkerAllowedTools); err != nil {
+		return err
+	}
+
 	if err := c.Notify.validate(); err != nil {
 		return err
 	}
@@ -472,6 +481,71 @@ func resolveExisting(p string) string {
 		rest = append(rest, filepath.Base(cur))
 		cur = parent
 	}
+}
+
+// ValidateWorkerAllowedTools는 설정 workerAllowedTools를 확인한다. 지금은 claude 키만 받는다.
+//
+// 항목은 쉼표로 이어 `--allowedTools` 값 하나로 넘기므로 쉼표·줄바꿈·제어 문자와 '-'로 시작하는 항목은
+// 받지 않는다(규칙이 쪼개지거나 옵션으로 읽힌다). 셸 명령 전체를 여는 규칙(`Bash`, `Bash(*)`, `Bash(:*)` 등)과
+// git push를 허용하게 되는 규칙(`Bash(git push:*)`, `Bash(git:*)` 등)도 받지 않는다.
+func ValidateWorkerAllowedTools(m map[string][]string) error {
+	for cli, tools := range m {
+		if cli != CLIClaude {
+			if IsKnownCLI(cli) {
+				return fmt.Errorf("workerAllowedTools: %s는 아직 지원하지 않습니다(가능한 값: %s)", cli, CLIClaude)
+			}
+			return fmt.Errorf("workerAllowedTools: 모르는 CLI %q (가능한 값: %s)", cli, CLIClaude)
+		}
+		if len(tools) == 0 {
+			return fmt.Errorf("workerAllowedTools.%s가 비어 있습니다(기본값을 쓰려면 키를 빼세요)", cli)
+		}
+		for _, t := range tools {
+			if err := checkWorkerTool(t); err != nil {
+				return fmt.Errorf("workerAllowedTools.%s의 %q: %w", cli, t, err)
+			}
+		}
+	}
+	return nil
+}
+
+// checkWorkerTool은 workerAllowedTools 항목 하나를 확인한다.
+func checkWorkerTool(t string) error {
+	if strings.TrimSpace(t) == "" {
+		return errors.New("빈 항목입니다")
+	}
+	if t != strings.TrimSpace(t) || strings.HasPrefix(t, "-") {
+		return errors.New("앞뒤 공백이 있거나 '-'로 시작합니다")
+	}
+	for _, r := range t {
+		if r == ',' || unicode.IsControl(r) {
+			return errors.New("쉼표·줄바꿈·제어 문자는 쓸 수 없습니다(항목마다 하나씩 적으세요)")
+		}
+	}
+	name, rest, hasArgs := strings.Cut(t, "(")
+	if !strings.EqualFold(strings.TrimSpace(name), "Bash") {
+		return nil
+	}
+	if !hasArgs {
+		return errors.New("셸 명령 전체를 허용합니다. Bash(make test)처럼 명령을 적으세요")
+	}
+	cmd := strings.Join(strings.Fields(strings.ToLower(strings.TrimSuffix(rest, ")"))), " ")
+	if f := strings.Fields(cmd); len(f) > 0 && f[0] == "git" && strings.Contains(cmd, "push") {
+		return errors.New("git push는 허용할 수 없습니다")
+	}
+	// 끝의 와일드카드(`:*`, `*`)를 떼어 낸 접두사가 비었거나 "git push"의 앞부분이면
+	// 모든 명령 또는 git push까지 허용하게 된다.
+	prefix, wild := strings.CutSuffix(cmd, ":*")
+	if !wild {
+		prefix, wild = strings.CutSuffix(cmd, "*")
+	}
+	prefix = strings.TrimSpace(prefix)
+	switch {
+	case cmd == "" || (wild && prefix == ""):
+		return errors.New("셸 명령 전체를 허용합니다. Bash(make test)처럼 명령을 적으세요")
+	case wild && strings.HasPrefix("git push", prefix):
+		return errors.New("git push까지 허용합니다. Bash(git commit:*)처럼 하위 명령을 적으세요")
+	}
+	return nil
 }
 
 // judgedTools는 hook이 입력을 직접 판정하는 도구다. allowedTools로 통째로 허용하면 판정이 우회된다.
