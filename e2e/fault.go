@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nowgnas/steward/internal/state"
 )
 
 // Scenario는 장애 주입 시나리오 하나다. Run은 실제 결과 요약과 감지까지 걸린 시간을 돌려주고,
@@ -116,32 +118,39 @@ type eventLine struct {
 // readEvents는 events.jsonl.1 → events.jsonl 순으로 모든 줄을 해석한다. 해석할 수 없는 줄은 bad에 센다.
 func (e *Env) readEvents() (events []eventLine, bad int, err error) {
 	for _, name := range []string{"events.jsonl.1", "events.jsonl"} {
-		data, err := os.ReadFile(filepath.Join(e.StateDir, name))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+		got, n, err := e.readEventFile(name)
 		if err != nil {
 			return nil, 0, err
 		}
-		sc := bufio.NewScanner(bytes.NewReader(data))
-		sc.Buffer(make([]byte, 64<<10), 1<<20)
-		for sc.Scan() {
-			line := bytes.TrimSpace(sc.Bytes())
-			if len(line) == 0 {
-				continue
-			}
-			var ev eventLine
-			if json.Unmarshal(line, &ev) != nil || ev.Version != 1 || ev.Type == "" {
-				bad++
-				continue
-			}
-			events = append(events, ev)
-		}
-		if err := sc.Err(); err != nil {
-			return nil, 0, err
-		}
+		events, bad = append(events, got...), bad+n
 	}
 	return events, bad, nil
+}
+
+// readEventFile은 상태 폴더의 이벤트 파일 하나를 해석한다. 파일이 없으면 빈 결과다.
+func (e *Env) readEventFile(name string) (events []eventLine, bad int, err error) {
+	data, err := os.ReadFile(filepath.Join(e.StateDir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var ev eventLine
+		if json.Unmarshal(line, &ev) != nil || ev.Version != 1 || ev.Type == "" {
+			bad++
+			continue
+		}
+		events = append(events, ev)
+	}
+	return events, bad, sc.Err()
 }
 
 func scenarioRateLimit(ctx context.Context, e *Env) (string, time.Duration, error) {
@@ -362,11 +371,16 @@ func scenarioSilentHang(ctx context.Context, e *Env) (string, time.Duration, err
 	if len(s.Attention) != 0 {
 		return "", 0, fmt.Errorf("방금 시작한 워커에 확인 필요 항목이 있음(오탐): %s", s.Kinds())
 	}
-	// 실제로 staleIdleMinutes(1분)를 기다리지 않고 headless 로그의 마지막 출력 시각을 2분 전으로 돌린다.
+	// 실제로 staleIdleMinutes(1분)를 기다리지 않고 headless 로그의 마지막 출력 시각과 workers.json의 updatedAt을
+	// 함께 2분 전으로 돌린다. status는 updatedAt보다 오래된 로그를 이전 실행의 것으로 보고, 마지막 활동을 둘 중
+	// 최근 것으로 잡으므로 둘을 함께 옮겨야 "그때 시작해 그 뒤로 출력이 없는" 워커가 된다.
 	logPath := filepath.Join(e.StateDir, "logs", "hung.log")
 	past := time.Now().Add(-2 * time.Minute)
 	if err := os.Chtimes(logPath, past, past); err != nil {
 		return "", 0, fmt.Errorf("headless 로그 시각을 바꾸지 못함: %w", err)
+	}
+	if err := e.backdateWorker("hung", past); err != nil {
+		return "", 0, fmt.Errorf("workers.json updatedAt을 바꾸지 못함: %w", err)
 	}
 	start := time.Now()
 	var last Snapshot
@@ -385,10 +399,26 @@ func scenarioSilentHang(ctx context.Context, e *Env) (string, time.Duration, err
 	return fmt.Sprintf("시작 직후 Attention 0건 → 로그 무출력 2분(staleIdleMinutes 1) 후 no_output(PID %d 생존) %s", sw.pid, last.Kinds()), elapsed, nil
 }
 
-func scenarioKilled(ctx context.Context, e *Env) (string, time.Duration, error) {
-	if err := BecomeSubreaper(); err != nil {
-		return "", 0, fmt.Errorf("하위 프로세스 수거자 설정 실패: %w", err)
+// backdateWorker는 slug 워커의 updatedAt을 at으로 바꾼다(steward와 같은 잠금으로 workers.json을 고침).
+func (e *Env) backdateWorker(slug string, at time.Time) error {
+	found := false
+	err := state.Open(e.StateDir).UpdateWorkers(func(list []state.Worker) ([]state.Worker, error) {
+		for i := range list {
+			if list[i].Slug == slug {
+				list[i].UpdatedAt, found = at.UTC(), true
+			}
+		}
+		return list, nil
+	})
+	if err == nil && !found {
+		err = fmt.Errorf("워커 %s 기록이 없음", slug)
 	}
+	return err
+}
+
+// scenarioKilled는 하위 프로세스 수거자(BecomeSubreaper, TestFaultInjection 시작 시 설정)가 있어야
+// 죽은 워커를 거둬 alive=false로 볼 수 있다.
+func scenarioKilled(ctx context.Context, e *Env) (string, time.Duration, error) {
 	if err := e.FakeCLI("claude", `echo "started"
 exec sleep 300`); err != nil {
 		return "", 0, err
@@ -575,6 +605,20 @@ func scenarioRotation(ctx context.Context, e *Env) (string, time.Duration, error
 	if err != nil {
 		return "", elapsed, fmt.Errorf("회전이 일어나지 않음(events.jsonl.1 없음): %w", err)
 	}
+	// .1에 동시 쓰기 중 기록된 이벤트가 있어야 회전이 미리 채운 이벤트 뒤·동시 쓰기 도중에 일어난 것이다.
+	old, _, err := e.readEventFile("events.jsonl.1")
+	if err != nil {
+		return "", elapsed, err
+	}
+	rotatedConcurrent := 0
+	for _, ev := range old {
+		if strings.HasPrefix(ev.Slug, "rot-") {
+			rotatedConcurrent++
+		}
+	}
+	if rotatedConcurrent == 0 {
+		return "", elapsed, errors.New("events.jsonl.1에 동시 쓰기 이벤트가 없음(회전이 동시 쓰기 도중에 일어나지 않음)")
+	}
 	cur, err := os.Stat(path)
 	if err != nil {
 		return "", elapsed, err
@@ -611,8 +655,8 @@ func scenarioRotation(ctx context.Context, e *Env) (string, time.Duration, error
 	if len(s.Errors) != 0 {
 		return "", elapsed, fmt.Errorf("회전 뒤 status 오류: %q", s.Errors)
 	}
-	return fmt.Sprintf("%d개 프로세스×%d건 동시 기록 중 회전 1회(.1 %dKB, 현재 %dKB), %d/%d건 보존, 유실·파싱 오류 0",
-		writers, perWriter, rotated.Size()>>10, cur.Size()>>10, len(events), want), elapsed, nil
+	return fmt.Sprintf("%d개 프로세스×%d건 동시 기록 중 회전 1회(.1 %dKB에 동시 기록 %d건, 현재 %dKB), %d/%d건 보존, 유실·파싱 오류 0",
+		writers, perWriter, rotated.Size()>>10, rotatedConcurrent, cur.Size()>>10, len(events), want), elapsed, nil
 }
 
 func check(seen map[string]int, slug string, missing, dup *[]string) {

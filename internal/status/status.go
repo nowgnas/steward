@@ -118,8 +118,8 @@ type Worker struct {
 	// Alive는 PID가 있을 때만 채운다.
 	Alive *bool `json:"alive,omitempty"`
 	Stale bool  `json:"stale"`
-	// SilentSeconds는 PID가 살아 있는 활성 워커의 headless 로그(worker start)가 마지막으로 바뀐 뒤 지난 시간이다.
-	// 로그가 없으면(worker run·terminal) 0이다. Silent는 그 시간이 유휴 기준을 넘었는지다.
+	// SilentSeconds는 PID가 살아 있는 활성 워커의 마지막 활동(headless 로그·updatedAt·세션 기록 중 가장 최근) 뒤 지난 시간이다.
+	// 이번 실행의 headless 로그(worker start)가 없으면(worker run·terminal) 0이다. Silent는 그 시간이 유휴 기준을 넘었는지다.
 	SilentSeconds int64 `json:"silentSeconds,omitempty"`
 	Silent        bool  `json:"silent,omitempty"`
 	// Notes는 이 slug의 메모 파일 이름이다(notes/<slug>.md, notes/<slug>-*.md).
@@ -185,11 +185,12 @@ func Collect(ctx context.Context, in Input) Snapshot {
 		s.addError("worker records", err)
 	}
 	for _, w := range workers {
-		v := workerView(w, now, in.StaleIdle, alive)
-		markSilent(&v, in.StateDir, now, in.StaleIdle)
-		s.Workers = append(s.Workers, v)
+		s.Workers = append(s.Workers, workerView(w, now, in.StaleIdle, alive))
 	}
 	s.collectSessions(in, store, workers, now)
+	for i := range s.Workers {
+		markSilent(&s.Workers[i], in.StateDir, now, in.StaleIdle, s.workerLastActive(s.Workers[i].Slug))
+	}
 
 	limits, err := store.ListLimits()
 	if err != nil {
@@ -314,10 +315,16 @@ func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive fu
 	return v
 }
 
+// logStartSlack은 worker start가 로그 헤더를 쓴 뒤 PID·UpdatedAt을 기록하기까지 허용하는 간격이다.
+const logStartSlack = 5 * time.Second
+
 // markSilent는 PID가 살아 있는 활성 워커의 headless 로그가 staleIdle 넘게 바뀌지 않았으면 멈춤 의심으로 표시한다.
 // 살아 있는 워커는 갱신 시각으로 유휴 초과를 판단하지 않으므로(오래 걸리는 작업), 출력이 멈춘 것만 따로 본다.
 // 로그는 worker start(headless)만 남기므로 worker run·terminal 워커는 판단하지 않는다.
-func markSilent(v *Worker, stateDir string, now time.Time, staleIdle time.Duration) {
+// 같은 slug로 다시 띄운 worker run·terminal 워커가 이전 실행의 로그를 물려받지 않도록,
+// 로그가 UpdatedAt보다 logStartSlack 넘게 오래되었으면 이번 실행의 로그가 아닌 것으로 본다.
+// claude -p·cursor는 텍스트를 끝에 몰아 쓰므로 마지막 활동은 로그·UpdatedAt·세션 기록(lastActive) 중 가장 최근이다.
+func markSilent(v *Worker, stateDir string, now time.Time, staleIdle time.Duration, sessionActive *time.Time) {
 	if v.Alive == nil || !*v.Alive || !worker.Active(v.Status) || stateDir == "" || staleIdle <= 0 {
 		return
 	}
@@ -325,9 +332,29 @@ func markSilent(v *Worker, stateDir string, now time.Time, staleIdle time.Durati
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
-	silent := now.Sub(info.ModTime())
+	last := info.ModTime()
+	if last.Before(v.UpdatedAt.Add(-logStartSlack)) {
+		return
+	}
+	if v.UpdatedAt.After(last) {
+		last = v.UpdatedAt
+	}
+	if sessionActive != nil && sessionActive.After(last) {
+		last = *sessionActive
+	}
+	silent := now.Sub(last)
 	v.SilentSeconds = nonNegative(silent)
 	v.Silent = silent > staleIdle
+}
+
+// workerLastActive는 slug 워커의 세션 기록 마지막 활동 시각이다. 기록을 찾지 못했으면 nil.
+func (s *Snapshot) workerLastActive(slug string) *time.Time {
+	for _, v := range s.Sessions {
+		if v.Role == RoleWorker && v.Slug == slug {
+			return v.LastActive
+		}
+	}
+	return nil
 }
 
 func nonNegative(d time.Duration) int64 {

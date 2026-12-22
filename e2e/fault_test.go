@@ -15,6 +15,10 @@ import (
 func TestFaultInjection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	// 시나리오 3·4에서 부모(steward)보다 늦게 죽은 워커를 거두려면 이 프로세스가 수거자여야 한다(한 번만 설정).
+	if err := BecomeSubreaper(); err != nil {
+		t.Fatalf("하위 프로세스 수거자 설정 실패: %v", err)
+	}
 	bin, err := BuildSteward(ctx, t.TempDir())
 	if err != nil {
 		t.Fatal(err)

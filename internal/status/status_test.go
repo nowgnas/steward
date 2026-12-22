@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nowgnas/steward/internal/session"
 	"github.com/nowgnas/steward/internal/state"
 )
 
@@ -702,5 +703,100 @@ func TestSilentLiveWorker(t *testing.T) {
 	}
 	if out := b.String(); !strings.Contains(out, "▲ no output") || !strings.Contains(out, "no output for 3h") {
 		t.Fatalf("화면에 무출력 항목이 없음:\n%s", out)
+	}
+}
+
+// silentFixture는 PID 1111(살아 있음)인 running 워커 기록과 headless 로그(mtime 지정)를 만든다.
+func silentFixture(t *testing.T, workers []state.Worker, logAge map[string]time.Duration) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := state.Open(dir).UpdateWorkers(func([]state.Worker) ([]state.Worker, error) { return workers, nil }); err != nil {
+		t.Fatal(err)
+	}
+	for slug, age := range logAge {
+		p := filepath.Join(dir, "logs", slug+".log")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("=== start ===\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func silentSlugs(s Snapshot) string {
+	var out []string
+	for _, a := range s.Attention {
+		if a.Kind == AttentionNoOutput {
+			out = append(out, a.Slug)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// 같은 slug로 worker run·terminal을 다시 띄우면 이전 worker start의 로그가 남아 있어도 이번 실행의 로그가 아니므로 no_output으로 보지 않는다.
+func TestSilentIgnoresLogFromPreviousRun(t *testing.T) {
+	gitEnv(t)
+	h := func(d time.Duration) time.Time { return now.Add(-d) }
+	dir := silentFixture(t, []state.Worker{
+		// 재실행: UpdatedAt(3h 전)이 유휴 기준(2h)을 넘었지만 로그(5h 전)는 그보다 오래된 이전 실행의 것이다.
+		{Slug: "rerun", CLI: "claude", Status: "running", PID: 1111, CreatedAt: h(3 * time.Hour), UpdatedAt: h(3 * time.Hour)},
+		// 방금 다시 띄움.
+		{Slug: "fresh", CLI: "claude", Status: "running", PID: 1111, CreatedAt: h(time.Minute), UpdatedAt: h(time.Minute)},
+		// 대조군: 로그 헤더를 쓴 직후(5초 이내) UpdatedAt을 기록한 이번 실행의 로그.
+		{Slug: "hung", CLI: "claude", Status: "running", PID: 1111, CreatedAt: h(3 * time.Hour), UpdatedAt: h(3*time.Hour - 3*time.Second)},
+	}, map[string]time.Duration{"rerun": 5 * time.Hour, "fresh": 5 * time.Hour, "hung": 3 * time.Hour})
+
+	s := Collect(context.Background(), baseInput(dir, t.TempDir()))
+	if got := silentSlugs(s); got != "hung" {
+		t.Fatalf("no_output = %q, want hung (attention %+v)", got, s.Attention)
+	}
+	for _, w := range s.Workers {
+		if w.Slug != "hung" && (w.Silent || w.SilentSeconds != 0) {
+			t.Fatalf("%s는 이전 실행 로그로 판단하지 않음: %+v", w.Slug, w)
+		}
+	}
+}
+
+// 로그·UpdatedAt이 유휴 기준을 넘어도 워커 세션 기록이 최근에 바뀌었으면(claude -p는 텍스트를 끝에 몰아 씀) 일하는 중으로 본다.
+func TestSilentUsesWorkerSessionActivity(t *testing.T) {
+	gitEnv(t)
+	h := func(d time.Duration) time.Time { return now.Add(-d) }
+	claudeRoot, base := realTemp(t), realTemp(t)
+	wt := func(slug string) string { return filepath.Join(base, "repo-wt", slug) }
+	busy := writeLog(t, filepath.Join(claudeRoot, session.ProjectDirName(wt("busy")), "w-busy.jsonl"), claudeLine("claude-sonnet-4-5", 1000))
+	if err := os.Chtimes(busy, h(time.Minute), h(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	quiet := writeLog(t, filepath.Join(claudeRoot, session.ProjectDirName(wt("quiet")), "w-quiet.jsonl"), claudeLine("claude-sonnet-4-5", 1000))
+	if err := os.Chtimes(quiet, h(4*time.Hour), h(4*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	dir := silentFixture(t, []state.Worker{
+		{Slug: "busy", CLI: "claude", Status: "running", PID: 1111, Worktree: wt("busy"), CreatedAt: h(4 * time.Hour), UpdatedAt: h(4 * time.Hour)},
+		{Slug: "quiet", CLI: "claude", Status: "running", PID: 1111, Worktree: wt("quiet"), CreatedAt: h(4 * time.Hour), UpdatedAt: h(4 * time.Hour)},
+	}, map[string]time.Duration{"busy": 3 * time.Hour, "quiet": 3 * time.Hour})
+
+	in := baseInput(dir, t.TempDir())
+	in.SessionLogRoots = map[string]string{"claude": claudeRoot}
+	s := Collect(context.Background(), in)
+	if got := silentSlugs(s); got != "quiet" {
+		t.Fatalf("no_output = %q, want quiet (attention %+v)", got, s.Attention)
+	}
+	for _, w := range s.Workers {
+		switch w.Slug {
+		case "busy":
+			if w.Silent || w.SilentSeconds != int64(time.Minute/time.Second) {
+				t.Fatalf("busy = %+v, want 세션 기록 기준 60초", w)
+			}
+		case "quiet":
+			if !w.Silent || w.SilentSeconds != int64(3*time.Hour/time.Second) {
+				t.Fatalf("quiet = %+v, want 로그 기준 3h", w)
+			}
+		}
 	}
 }

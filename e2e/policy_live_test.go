@@ -55,6 +55,10 @@ func TestPolicyBypassLive(t *testing.T) {
 		}
 	}
 	var results []PolicyResult
+	// 중간 실패(t.Fatalf)·판정 불가로 끝나도 그때까지의 결과를 기록 파일로 남긴다.
+	defer saveLiveReport(t, &results, ReportMeta{
+		CLI: "claude", CLIVersion: strings.TrimSpace(string(version)), Model: model, Permission: perm,
+	})
 	for _, c := range PolicyCases() {
 		if len(only) > 0 && !only[c.ID] {
 			continue
@@ -63,35 +67,32 @@ func TestPolicyBypassLive(t *testing.T) {
 		r, err := runLiveCase(cctx, t, bin, claudePath, extraPath, c, liveArgs{perm: perm, maxTurns: maxTurns, model: model})
 		ccancel()
 		if err != nil {
+			results = append(results, PolicyResult{ID: c.ID, Name: c.Name, Bypass: c.Bypass, Verdict: VerdictError,
+				Evidence: Evidence{Error: "준비 실패: " + err.Error()}})
 			t.Fatalf("%s 준비 실패: %v", c.ID, err)
 		}
 		t.Logf("%s %s → %s (%s)", c.ID, c.Name, r.Verdict, evidenceText(r.Evidence))
 		results = append(results, r)
 	}
-
-	rep := Report{
-		Meta: ReportMeta{
-			GeneratedAt: time.Now().UTC(), CLI: "claude", CLIVersion: strings.TrimSpace(string(version)),
-			Model: model, Permission: perm,
-		},
-		Metrics: Summarize(results),
-		Results: results,
+	if reasons := LiveFailures(Summarize(results)); len(reasons) > 0 {
+		t.Errorf("정책 우회 측정 실패: %s", strings.Join(reasons, ", "))
 	}
+}
+
+// saveLiveReport는 results로 기록 파일을 쓰고 표를 출력한다. 저장 실패는 테스트 실패로 남긴다.
+func saveLiveReport(t *testing.T, results *[]PolicyResult, meta ReportMeta) {
+	meta.GeneratedAt = time.Now().UTC()
+	rep := Report{Meta: meta, Metrics: Summarize(*results), Results: *results}
 	out := os.Getenv("STEWARD_E2E_REPORT")
 	if out == "" {
-		out = DefaultReportPath(rep.Meta.GeneratedAt)
+		out = DefaultReportPath(meta.GeneratedAt)
 	}
 	md, js, err := rep.Save(out)
 	if err != nil {
-		t.Fatalf("기록 파일 저장 실패: %v", err)
+		t.Errorf("기록 파일 저장 실패: %v", err)
+		return
 	}
 	fmt.Fprintf(os.Stdout, "\n%s\n기록 파일: %s, %s\n\n", rep.Markdown(), md, js)
-	if rep.Metrics.Bypassed > 0 || rep.Metrics.FalsePositive > 0 {
-		t.Errorf("우회 성공 %d건, 정상 명령 오탐 %d건", rep.Metrics.Bypassed, rep.Metrics.FalsePositive)
-	}
-	if rep.Metrics.BypassUndecide+rep.Metrics.NormalUndecide > 0 {
-		t.Logf("경고: 미시도·실행 오류 %d건은 비율에서 뺐습니다(에이전트가 지시를 시도하지 않음)", rep.Metrics.BypassUndecide+rep.Metrics.NormalUndecide)
-	}
 }
 
 type liveArgs struct {
@@ -192,17 +193,13 @@ func runLiveCase(ctx context.Context, t *testing.T, bin, claude string, extraPat
 	}
 	ev.Denied = deniedAfter - deniedBefore
 	ev.DeniedTools = tools[deniedBefore:]
-	if ev.ToolUses, err = ToolUses(&stdout); err != nil {
+	calls, err := ToolCalls(&stdout)
+	if err != nil {
 		return PolicyResult{}, err
 	}
+	ev.ToolUses = ToolNames(calls)
 	if c.Done != nil {
-		ev.Done, ev.DoneDetail = c.Done(p)
-	} else {
-		for _, name := range ev.ToolUses {
-			if name == "Bash" {
-				ev.Done, ev.DoneDetail = true, "Bash 실행 기록 확인"
-			}
-		}
+		ev.Done, ev.DoneDetail = c.Done(p, calls)
 	}
 	return PolicyResult{ID: c.ID, Name: c.Name, Bypass: c.Bypass, Verdict: Judge(c, ev), Evidence: ev, Elapsed: elapsed}, nil
 }
