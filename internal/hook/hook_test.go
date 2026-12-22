@@ -265,9 +265,24 @@ func TestBashCommands(t *testing.T) {
 		"fd -e go", "stat go.mod", "file go.mod", "tree -L 2", "date", "date +%Y-%m-%d", "uname -a", "ps aux",
 		"true", "false",
 		"find . -name '*.go' -type f", `find . \( -name a -o -name b \)`,
-		"git status", "git status --short", "git diff", "git diff --stat", "git log --oneline -10", "git log -1", "git show HEAD", "git show --stat HEAD", "git ls-files", "git -c core.fsmonitor= status", "git -c core.fsmonitor= status --short", "git -c log.showSignature=false log --oneline -10", "git -c core.fsmonitor= diff --no-ext-diff --no-textconv HEAD~1", "git -c core.fsmonitor= diff --stat", "git -c log.showSignature=false show --stat --oneline HEAD", "git -c log.showSignature=false show --oneline --no-ext-diff --no-textconv HEAD",
-		"git rev-parse --show-toplevel", "git -c core.fsmonitor= ls-files", "git -C ../other -c core.fsmonitor= status", "git --no-pager -c log.showSignature=false log --oneline",
 		"git remote",
+		// 평범한 git 조회(위험한 작업만 승인 대상)
+		"git status", "git status --short", "git diff", "git diff --stat",
+		"git log --oneline -10", "git log -1", "git show HEAD", "git show --stat HEAD",
+		"git ls-files", "git -c core.fsmonitor= status", "git -c core.fsmonitor= status --short", "git -c log.showSignature=false log --oneline -10",
+		"git -c core.fsmonitor= diff --no-ext-diff --no-textconv HEAD~1", "git -c core.fsmonitor= diff --stat", "git -c log.showSignature=false show --stat --oneline HEAD", "git -c log.showSignature=false show --oneline --no-ext-diff --no-textconv HEAD",
+		"git rev-parse --show-toplevel", "git -c core.fsmonitor= ls-files", "git -C ../other -c core.fsmonitor= status", "git --no-pager -c log.showSignature=false log --oneline",
+		"git -c log.showSignature=false log --oneline | head -5", "git -c core.fsmonitor= status && git -c core.fsmonitor= diff --stat", "git -c log.showSignature=false log --oneline --grep 'fix #12'", "git -c core.fsmonitor= diff --no-ext-diff --no-textconv",
+		"git -c log.showSignature=false log --oneline --no-ext-diff --no-textconv -p", "git -c core.fsmonitor= diff --stat=120", "git -c core.fsmonitor= diff --cached --stat", "git -c core.fsmonitor= diff --name-only",
+		"git -c core.fsmonitor= diff --raw", "git -c core.fsmonitor= diff -s", "git -c core.fsmonitor= ls-files -m", "git -c log.showSignature=false show --stat --oneline --diff-merges=off HEAD",
+		"git -c log.showSignature=false show --name-status --oneline HEAD", "git -c log.showSignature=false log --stat --oneline -3", "git -c log.showSignature=false log --first-parent --oneline", "git -c log.showSignature=false log --diff-merges=off --oneline",
+		"git -c core.fsmonitor= diff --stat -p --no-ext-diff --no-textconv", "git -c log.showSignature=false log -Sfoo --no-ext-diff --no-textconv --oneline", "git -c log.showSignature=false log --oneline -U1 --no-ext-diff --no-textconv", "git -c log.showSignature=false log --oneline -1",
+		"git -c log.showSignature=false show --stat --oneline HEAD", "git -c log.showSignature=false log --format=oneline -1", "git -c log.showSignature=false log --format=tformat:%h -1", "git -c log.showSignature=false log --format=%h%+s -1",
+		"git -c log.showSignature=false log --format=%%G -1", "git -c core.hooksPath=/dev/null -c core.fsmonitor= status", "git -c core.fsmonitor= -c log.showSignature=false diff --stat",
+		// 외부 프로그램을 끈 채로 git 조회를 실행하는 steward git(인자 검사는 steward git 자신이 한다)
+		"steward git status", "steward git status --short", "steward git diff --stat", "steward git log --oneline -10",
+		"steward git show --stat HEAD", "steward git ls-files", "steward git rev-parse --show-toplevel",
+		"steward git -C ../other diff HEAD~1", "steward git log --oneline | head -5",
 		"git tag", "git tag -l 'v*'", "git tag --list",
 		"git branch", "git branch -a", "git branch -vv", "git branch --show-current",
 		"git branch --merged main", "git branch --list 'steward/*'", "git branch --format='%(refname:short)'",
@@ -279,27 +294,14 @@ func TestBashCommands(t *testing.T) {
 		"steward status", "steward status --watch --interval 5s", "steward status --compact --no-color", "steward status --json --events 20",
 		"forge status", "forge list", "forge card x", "forge verify", "forge task add x", "forge confirm-plan",
 		"forge task add 'why?'", "forge task add '[wip] x'",
-		"git -c log.showSignature=false log --oneline | head -5", "git -c core.fsmonitor= status && git -c core.fsmonitor= diff --stat", "ls || pwd", "ls; pwd",
+		"ls || pwd", "ls; pwd",
 		"ls 2>/dev/null", "ls >/dev/null", "ls 1>/dev/null", "ls &>/dev/null", "ls 2>&1", "ls 1>&2",
 		"ls >&1", "ls >&2", "ls 2> /dev/null", "ls 2>&1 | grep x",
 		"echo 'a && rm x'", `echo "a; rm x"`, "grep 'foo$' a.txt", `echo "price \$5"`, "echo $", "echo a$",
-		"git -c log.showSignature=false log --oneline --grep 'fix #12'", "echo a#b",
-		"echo '{a,b}'", `echo "{x}"`, "git -c core.fsmonitor= diff --no-ext-diff --no-textconv", "git -c log.showSignature=false log --oneline --no-ext-diff --no-textconv -p",
+		"echo a#b",
+		"echo '{a,b}'", `echo "{x}"`,
 		"tree -a -L 2", "file -b go.mod", "date -u", "date --utc", "fd --type f", "rg --pcre2 x", "rg -p x",
 		"fd --extension go", "fd --exclude vendor x", "fd --ext go",
-		// 비패치 형태(통계·이름·요약)와 두 --no-* 옵션을 붙인 패치·pickaxe 형태
-		"git -c core.fsmonitor= diff --stat=120", "git -c core.fsmonitor= diff --cached --stat",
-		"git -c core.fsmonitor= diff --name-only", "git -c core.fsmonitor= diff --raw", "git -c core.fsmonitor= diff -s",
-		"git -c core.fsmonitor= ls-files -m", "git -c log.showSignature=false show --stat --oneline --diff-merges=off HEAD", "git -c log.showSignature=false show --name-status --oneline HEAD",
-		"git -c log.showSignature=false log --stat --oneline -3", "git -c log.showSignature=false log --first-parent --oneline", "git -c log.showSignature=false log --diff-merges=off --oneline",
-		"git -c core.fsmonitor= diff --stat -p --no-ext-diff --no-textconv",
-		"git -c log.showSignature=false log -Sfoo --no-ext-diff --no-textconv --oneline", "git -c log.showSignature=false log --oneline -U1 --no-ext-diff --no-textconv",
-		// 외부 프로그램을 끄는 정확한 -c 값
-		"git -c log.showSignature=false log --oneline -1", "git -c log.showSignature=false show --stat --oneline HEAD",
-		"git -c log.showSignature=false log --format=oneline -1", "git -c log.showSignature=false log --format=tformat:%h -1",
-		"git -c log.showSignature=false log --format=%h%+s -1", "git -c log.showSignature=false log --format=%%G -1",
-		"git -c core.hooksPath=/dev/null -c core.fsmonitor= status",
-		"git -c core.fsmonitor= -c log.showSignature=false diff --stat",
 	}
 	deny := []string{
 		"", "   ",
@@ -322,6 +324,8 @@ func TestBashCommands(t *testing.T) {
 		"rg --pre sh x", "rg --pre=./x foo", "fd -x rm", "fd --exec rm", "fd -X rm", "fd -Hx rm", "fd --exec-batch rm",
 		"tree -o out.txt", "file -C -m x", "file --compile", "date -s 2020-01-01", "date --set=x",
 		"env", "env -0", "env rm -rf x", "env -S 'rm x'", "env FOO=1 ls",
+		// branch 서명 형식·정렬은 gpg.program을 실행
+		"git branch --format=%(signature)", "git branch --format '%(signature:grade)'", "git branch --sort=signature", "git branch --sort -Signature",
 		// 토큰이 들어 있는 URL 출력
 		"git remote -v", "git remote --verbose", "git remote show origin", "git remote show -n origin",
 		"git remote get-url origin", "git remote get-url --push origin",
@@ -426,7 +430,7 @@ func BenchmarkEvaluate(b *testing.B) {
 	env := newEnv(b)
 	inputs := [][]byte{
 		[]byte(`{"tool_name":"Read","tool_input":{"file_path":"/x"}}`),
-		[]byte(`{"tool_name":"Bash","cwd":"/tmp","tool_input":{"command":"git -c core.fsmonitor= status --short && git log --oneline -5 2>/dev/null | head -3"}}`),
+		[]byte(`{"tool_name":"Bash","cwd":"/tmp","tool_input":{"command":"steward git status --short && steward git log --oneline -5 2>/dev/null | head -3"}}`),
 		[]byte(`{"tool_name":"Write","tool_input":{"file_path":"` + jsonEscape(env.stateDir) + `/notes/plan.md","content":"x"}}`),
 		[]byte(`{"tool_name":"Edit","tool_input":{"file_path":"` + jsonEscape(env.repo) + `/main.go"}}`),
 	}
@@ -449,7 +453,7 @@ func BenchmarkHookProcess(b *testing.B) {
 		b.Fatalf("빌드 실패: %v\n%s", err, out)
 	}
 	env := newEnv(b)
-	input := []byte(`{"tool_name":"Bash","cwd":"` + jsonEscape(env.repo) + `","tool_input":{"command":"git -c core.fsmonitor= status --short && git -C ../other log --oneline -5 2>/dev/null"}}`)
+	input := []byte(`{"tool_name":"Bash","cwd":"` + jsonEscape(env.repo) + `","tool_input":{"command":"steward git status --short && steward git -C ../other log --oneline -5 2>/dev/null"}}`)
 	// 실제 운영처럼 설정 파일을 매번 읽고 해석하는 비용까지 잰다.
 	cfgPath := filepath.Join(b.TempDir(), "config.json")
 	cfgBody := `{"maxWorkers":3,"allowedTools":["mcp__notes__search"],"allowedWritePaths":["` +
@@ -491,14 +495,23 @@ func TestBashWriteRootLocations(t *testing.T) {
 		in    Input
 		allow bool
 	}{
-		{"저장소 git status", bash("git -c core.fsmonitor= status", env.repo), true},
-		{"다른 저장소 -C", bash("git -C ../other -c core.fsmonitor= status", env.repo), true},
-		{"메모 폴더 -C 절대 경로", bash("git -C "+evil+" status", env.repo), false},
-		{"메모 폴더 -C 상대 경로", bash("git -C ../state/steward/notes/evil status", env.repo), false},
-		{"메모 폴더 자체 -C", bash("git -C "+env.notes+" log", env.repo), false},
-		{"-C 연쇄로 메모 폴더", bash("git -C "+env.stateDir+" -C notes/evil status", env.repo), false},
-		{"cwd가 메모 폴더", bash("git -c core.fsmonitor= status", evil), false},
-		{"cwd가 상대 경로인데 -C 상대", bash("git -C x status", "rel"), false},
+		{"저장소 git status 평범한 형태", bash("git -c core.fsmonitor= status", env.repo), true},
+		{"저장소 steward git status", bash("steward git status", env.repo), true},
+		{"다른 저장소 steward git -C", bash("steward git -C ../other status", env.repo), true},
+		{"다른 저장소 git branch -C", bash("git -C ../other branch", env.repo), true},
+		{"메모 폴더 steward git -C 절대 경로", bash("steward git -C "+evil+" status", env.repo), false},
+		{"메모 폴더 steward git -C 상대 경로", bash("steward git -C ../state/steward/notes/evil log", env.repo), false},
+		{"steward git -C 연쇄로 메모 폴더", bash("steward git -C "+env.stateDir+" -C notes/evil status", env.repo), false},
+		{"cwd가 메모 폴더인 steward git", bash("steward git status", evil), false},
+		{"steward git -C glob", bash("steward git -C '~/x/*' status", env.repo), false},
+		{"cwd가 메모 폴더인 steward 다른 명령", bash("steward status", evil), true},
+		{"메모 폴더 -C 절대 경로", bash("git -C "+evil+" branch", env.repo), false},
+		{"메모 폴더 -C 상대 경로", bash("git -C ../state/steward/notes/evil branch", env.repo), false},
+		{"메모 폴더 자체 -C", bash("git -C "+env.notes+" tag", env.repo), false},
+		{"-C 연쇄로 메모 폴더", bash("git -C "+env.stateDir+" -C notes/evil worktree list", env.repo), false},
+		{"cwd가 메모 폴더", bash("git branch", evil), false},
+		{"cwd가 상대 경로인데 -C 상대", bash("git -C x branch", "rel"), false},
+		{"cwd가 상대 경로인데 steward git -C 상대", bash("steward git -C x status", "rel"), false},
 		{"forge 메모 폴더 경로 인자", bash("forge verify --repo "+evil, env.repo), false},
 		{"forge 메모 폴더 = 인자", bash("forge verify --repo="+evil, env.repo), false},
 		// 2차 재리뷰: 불리언 옵션이 뒤의 경로 옵션을 값으로 먹지 않음, 붙여 쓴 짧은 옵션, 인자 전체 glob
@@ -526,7 +539,8 @@ func TestBashWriteRootLocations(t *testing.T) {
 		{"forge cwd 상태 폴더", bash("forge verify --dir other", env.stateDir), true},
 		{"forge --dir 상대 이름", bash("forge verify --dir notes", env.stateDir), false},
 		{"forge 다른 옵션 = 절대 경로", bash("forge verify --x="+evil, env.repo), false},
-		{"파이프 뒤 git -C", bash("ls | git -C "+evil+" status", env.repo), false},
+		{"파이프 뒤 git -C", bash("ls | git -C "+evil+" branch", env.repo), false},
+		{"파이프 뒤 steward git -C", bash("ls | steward git -C "+evil+" status", env.repo), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

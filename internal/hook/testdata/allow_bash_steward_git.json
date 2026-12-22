@@ -1,0 +1,1 @@
+{"session_id":"s1","hook_event_name":"PreToolUse","cwd":"{{REPO}}","tool_name":"Bash","tool_input":{"command":"steward git status --short && steward git log --oneline -5 | head -3"}}

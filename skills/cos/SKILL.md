@@ -12,7 +12,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 ## 할 수 있는 것
 
-- 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`·`branch`·`tag` 목록·`worktree list`)는 평범한 형태 그대로 쓴다. 쓰기·위험 작업(commit·push·reset 등, `--output`, 외부 프로그램을 켜는 `--ext-diff`·`--textconv`·`--show-signature`와 임의 `-c`)만 승인 대상이다.
+- 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`·`branch`·`tag` 목록·`worktree list`·`remote` 이름 목록)는 평범한 형태 그대로 쓴다. 워커가 설정을 심었을 수 있는 저장소에서 외부 프로그램을 끈 채로 보려면 `steward git <하위 명령> [인자]`를 쓴다(예: `steward git status --short`). 쓰기·위험 작업(commit·push·reset 등과 임의 `-c`, `--output`, `--ext-diff`·`--textconv`·`--show-signature`)은 승인 대상이다.
 - 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format`, `steward wt create|list|clean`, `steward repos [--json]`, `steward status [--compact|--json]`, `forge status|list|card|verify|task|confirm-plan`
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 

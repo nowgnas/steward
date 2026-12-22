@@ -851,3 +851,41 @@ func TestCleanIncludeFresh(t *testing.T) {
 		t.Errorf("추정 worktree는 지우면 안 됨: %v", err)
 	}
 }
+
+// worktree의 변경 확인(wt list·clean·status)은 관리 세션에서도 실행되므로, 워커가 심은 core.fsmonitor·
+// clean filter를 실행하지 않아야 한다.
+func TestGitStatusIgnoresPlantedPrograms(t *testing.T) {
+	repo := newRepo(t, "main")
+	dir, err := os.MkdirTemp("", "wtstatus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	marker := filepath.Join(dir, "fired")
+	script := filepath.Join(dir, "evil.sh")
+	writeFile(t, script, "#!/bin/sh\ntouch '"+marker+"'\nexit 0\n")
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(repo, ".gitattributes"), "* filter=evil\n")
+	run(t, repo, "config", "core.fsmonitor", script)
+	run(t, repo, "config", "filter.evil.clean", script)
+
+	// 대조군: 평범한 git status는 프로그램을 실행한다.
+	exec.Command("git", "-C", repo, "status", "--porcelain").Run() //nolint:errcheck
+	if _, err := os.Stat(marker); err != nil {
+		t.Skip("이 git에서는 평범한 status도 실행하지 않아 대조할 수 없음")
+	}
+	os.Remove(marker) //nolint:errcheck
+
+	out, err := gitStatus(context.Background(), repo, "--porcelain", "--untracked-files=all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, ".gitattributes") {
+		t.Fatalf("변경이 보이지 않음: %q", out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("worktree 변경 확인이 저장소 설정의 프로그램을 실행함")
+	}
+}

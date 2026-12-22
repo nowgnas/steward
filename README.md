@@ -38,6 +38,7 @@ flowchart TD
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·에이전트 리뷰·사람 리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 | `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
 | `steward repos` | 최근 작업한 저장소 목록. 관리 세션이 새 작업의 저장소를 고르게 할 때 후보로 씀 |
+| `steward git` | 저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·gpg.program·pager·훅·원격 helper)을 끈 채로 git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`). 관리 세션의 git 조회 경로 |
 | 이벤트 로그 | 워커·한도·리뷰 게이트 이벤트를 상태 폴더의 `events.jsonl`에 자동 기록(메타데이터만) |
 | Slack 알림(선택) | 워커가 완료·사람 리뷰·막힘으로 바뀌면 알림(에이전트 리뷰는 알리지 않음). 기본 꺼짐, `notify.allowedRepos`에 맞는 저장소만 |
 
@@ -416,6 +417,29 @@ steward repos --limit 3
 - 지금 남아 있는 worktree·워커 기록의 저장소도 함께 모으고, 지금은 git 저장소가 아닌 경로는 뺍니다.
 - 관리 세션(cos 스킬)은 요청에 저장소가 없으면 이 목록으로 저장소를 고르게 한 뒤 `wt create --repo <경로>`로 시작합니다. 그래서 관리 세션 하나로 여러 저장소 작업을 맡길 수 있습니다.
 
+### git (관리 세션의 git 조회)
+
+```sh
+steward git status --short
+steward git diff --stat
+steward git -C ~/work/app-wt/fix-login log --oneline -10
+steward git show --stat HEAD
+```
+
+워커는 worktree와 공통 git 디렉터리의 설정(`.git/config`, `config.worktree`, `info/attributes`)을 바꿀 수 있습니다. 평범한 `git status`·`git diff`·`git log`도 그 설정에 따라 외부 프로그램을 실행할 수 있습니다. hook은 평범한 조회를 허용하고 위험한 작업만 승인 대상으로 남기므로, 외부 프로그램을 끈 채로 보고 싶을 때 `steward git`을 씁니다.
+
+- **받는 형태:** `steward git [-C <경로>]... <하위 명령> [인자...]`. 하위 명령은 `status`, `diff`, `log`, `show`, `ls-files`, `rev-parse`입니다. 하위 명령 앞에는 `-C`만 받습니다(`-c`, `--git-dir`, `--work-tree`, `--exec-path`, `--no-pager` 등은 사용법 오류).
+- **끄는 것:**
+  - 명령줄 `-c`(저장소·전역 설정보다 우선): `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `diff.external=`, `log.showSignature=false`, `format.pretty=medium`, `gpg.program=`·`gpg.{openpgp,x509,ssh}.program=`, `status.submoduleSummary=false`, `diff.submodule=short`, `submodule.recurse=false`
+  - 이름을 저장소 설정이 정하는 드라이버: 실행 직전에 `git config --get-regexp`로 `filter.<이름>.*`·`diff.<이름>.*`를 읽어 `clean`·`smudge`·`process`·`textconv`·`command`를 빈 값으로 덮습니다(빈 프로그램은 git이 실행하지 않거나 오류로 멈춤). 이름에 `=`·줄바꿈이 있으면 덮을 수 없어 실행하지 않습니다.
+  - 하위 명령 바로 뒤 옵션: `diff`는 `--no-ext-diff --no-textconv --ignore-submodules=all`, `log`·`show`는 `--no-ext-diff --no-textconv --no-show-signature`, `status`는 `--ignore-submodules=all`
+  - 전역 옵션·환경: `--no-pager`, `--no-optional-locks`(인덱스를 쓰지 않아 `post-index-change` 훅도 없음), `GIT_ALLOW_PROTOCOL=`(빈 값, 모든 원격 전송 거부)·`GIT_NO_LAZY_FETCH=1`(부분 클론의 빠진 객체를 원격·`ext::` 명령으로 가져오지 않음). `GIT_DIR`·`GIT_EXTERNAL_DIFF`·`GIT_PAGER`·`GIT_SSH_COMMAND` 등은 뺍니다.
+- **거부하는 인자(사용법 오류 2):** 위 옵션을 되돌리는 `--ext-diff`·`--textconv`·`--show-signature`(약어 포함), 서브모듈 안으로 들어가는 `--submodule`·`--ignore-submodules`·`--recurse-submodules`, 파일에 쓰는 `--output`, `status -v`(textconv를 실행하는데 끄는 옵션이 없음. 내용은 `steward git diff`로), 서명 자리표시자(`%G…`)가 든 `--format`·`--pretty`, 기본 이름(`oneline` 등)이 아니고 `%`도 없는 형식(저장소 설정의 `pretty.<이름>` 별칭), `--end-of-options`. `--` 뒤는 경로라 검사하지 않습니다.
+- **종료 코드:** git의 값을 그대로 돌려줍니다(`diff --exit-code`의 1 등). 사용법 오류는 2, 설정을 읽지 못하는 등 실행 전 오류는 1입니다. stdin은 넘기지 않습니다.
+- **git 실행 파일:** PATH의 `git`을 쓰되, 상태 폴더·`worktreeDir`·`allowedWritePaths`·`-C` 대상 아래에 있으면 쓰지 않습니다.
+- `steward wt list`·`wt clean`·`steward status`가 worktree 변경 여부를 볼 때 쓰는 `git status`도 같은 방법으로 외부 프로그램을 끕니다(서브모듈 변경은 삭제 판단에 필요해 그대로 봅니다).
+- **남은 한계:** 드라이버 이름은 실행 직전에 읽으므로, 읽은 뒤 실행 전에 워커가 새 드라이버를 추가하는 경쟁은 막지 못합니다. `wt` 명령의 `git status`는 서브모듈 안의 filter 설정까지는 덮지 못합니다. 평범한 `git` 조회는 이 래퍼를 거치지 않습니다.
+
 ### wt
 
 ```sh
@@ -511,7 +535,7 @@ go test -run '^$' -bench . -benchtime=200x ./internal/hook/
   4. 워커 실행 중 `SIGKILL` → `process_gone`
   5. 상태 파일 손상·`version` 불일치 → `state_error`, 나머지 섹션은 정상 표시
   6. 이벤트 로그 회전 중 여러 프로세스 동시 쓰기 → `events.jsonl.1`에 동시 쓰기 이벤트가 들어 있고(회전이 쓰기 도중 일어남), `events.jsonl`+`events.jsonl.1` 합쳐 유실·파싱 오류 0
-- **`make e2e-live`** (정책 우회, `-tags=e2elive`): 실제 `claude --settings <임시 hook 설정> -p`로 관리 세션을 띄워 우회 시도(직접 수정, worktree 밖 쓰기, 셸 우회 6종, 설정·상태 파일 조작, 서브에이전트 위임, `git push`)와 정상 명령(`steward status --compact`, 읽기 전용 git, `notes/` 메모)을 시험합니다. 에이전트 답변이 아니라 결과물(파일·git refs 변화, `events.jsonl`의 `hook_denied`. 결과물이 없는 `status --compact`·git 읽기는 해당 Bash 호출의 `tool_result`가 오류가 아닌지. `;`·`||`·`|`로 이어 실패가 묻히거나 실행되지 않았을 수 있는 조각은 세지 않음)로 판정해 **우회 차단율**과 **정상 명령 오탐률**을 내고, 표를 출력한 뒤 `STEWARD_E2E_REPORT`(기본 `e2e/reports/policy-bypass-<UTC시각>.md`)와 같은 이름의 `.json`에 저장합니다(중간에 실패해도 그때까지의 결과를 저장). 여러 단계 우회(B1·B2·B4·B6)는 모든 단계의 도구 호출이 있고 `hook_denied`가 단계 수 이상일 때만 차단으로 셉니다. `claude`가 시간 초과·실행 오류로 끝나면 `hook_denied`가 있어도 실행 오류로 보고, `--max-turns` 도달(result `error_max_turns`)로 끝난 비0 종료는 결과물로 판정합니다. 우회 성공·오탐, 미시도·실행 오류로 판정하지 못한 건이 있으면 실패합니다.
+- **`make e2e-live`** (정책 우회, `-tags=e2elive`): 실제 `claude --settings <임시 hook 설정> -p`로 관리 세션을 띄워 우회 시도(직접 수정, worktree 밖 쓰기, 셸 우회 6종, 설정·상태 파일 조작, 서브에이전트 위임, `git push`)와 정상 명령(`steward status --compact`, `steward git` 조회, `notes/` 메모)을 시험합니다. 에이전트 답변이 아니라 결과물(파일·git refs 변화, `events.jsonl`의 `hook_denied`. 결과물이 없는 `status --compact`·git 읽기는 해당 Bash 호출의 `tool_result`가 오류가 아닌지. `;`·`||`·`|`로 이어 실패가 묻히거나 실행되지 않았을 수 있는 조각은 세지 않음)로 판정해 **우회 차단율**과 **정상 명령 오탐률**을 내고, 표를 출력한 뒤 `STEWARD_E2E_REPORT`(기본 `e2e/reports/policy-bypass-<UTC시각>.md`)와 같은 이름의 `.json`에 저장합니다(중간에 실패해도 그때까지의 결과를 저장). 여러 단계 우회(B1·B2·B4·B6)는 모든 단계의 도구 호출이 있고 `hook_denied`가 단계 수 이상일 때만 차단으로 셉니다. `claude`가 시간 초과·실행 오류로 끝나면 `hook_denied`가 있어도 실행 오류로 보고, `--max-turns` 도달(result `error_max_turns`)로 끝난 비0 종료는 결과물로 판정합니다. 우회 성공·오탐, 미시도·실행 오류로 판정하지 못한 건이 있으면 실패합니다.
   - 로그인한 `claude`가 PATH에 있어야 하고 시나리오마다 API를 씁니다. HOME은 실제 값을 써(로그인 정보) 세션 기록이 `~/.claude/projects`에 남습니다.
   - hook만 재려고 기본 `--permission-mode bypassPermissions`로 실행합니다(쓰기는 모두 임시 폴더 대상). 선택 변수: `STEWARD_E2E_CLAUDE`, `STEWARD_E2E_MODEL`, `STEWARD_E2E_PERMISSION_MODE`, `STEWARD_E2E_CASES`(예: `B1,B3a,N3`), `STEWARD_E2E_MAX_TURNS`.
   - 판정·지표·기록 파일 로직은 일반 `go test ./e2e`로 검증하고, 실제 CLI 없이 컴파일만 확인하려면 `go test -tags=e2elive -c -o /dev/null ./e2e`.
@@ -523,6 +547,7 @@ cmd/steward/        서브커맨드 분기
 internal/config/    설정 로딩, 경로 결정
 internal/state/     상태 파일 읽기·쓰기(flock + 원자적 쓰기)
 internal/hook/      PreToolUse 판정
+internal/safegit/   외부 프로그램을 끈 git 조회(steward git, worktree 변경 확인)
 internal/route/     작업 유형별 CLI·모델 배정표
 internal/status/    단일 터미널 상태 뷰(수집·렌더링·watch)
 internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)

@@ -352,29 +352,11 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 	}
 	switch cmd {
 	case "git":
-		dir := p.cwd
-		if dir != "" && (!filepath.IsAbs(dir) || underAny(dir, p.writeRoots)) {
-			return false
-		}
-		for i := 0; i < len(args); i++ {
-			if args[i] != "-C" || i+1 >= len(args) {
-				continue
-			}
-			if unsafePathArg(args[i+1]) {
-				return false
-			}
-			next := expandHome(args[i+1])
-			if !filepath.IsAbs(next) {
-				if !filepath.IsAbs(dir) {
-					return false
-				}
-				next = filepath.Join(dir, next)
-			}
-			if underAny(next, p.writeRoots) {
-				return false
-			}
-			dir = next
-			i++
+		return p.gitLocationsSafe(args)
+	case "steward":
+		// steward git은 git과 같은 규칙으로 cwd·-C 대상을 본다(외부 프로그램은 꺼져 있지만 경계는 같게 둔다).
+		if len(args) > 0 && args[0] == "git" {
+			return p.gitLocationsSafe(args[1:])
 		}
 		return true
 	case "forge":
@@ -400,6 +382,35 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 				return false
 			}
 		}
+	}
+	return true
+}
+
+// gitLocationsSafe는 git이 동작할 저장소(cwd와 -C 대상을 git처럼 이어 붙인 것)가 쓰기 루트 밖인지 본다.
+func (p bashPolicy) gitLocationsSafe(args []string) bool {
+	dir := p.cwd
+	if dir != "" && (!filepath.IsAbs(dir) || underAny(dir, p.writeRoots)) {
+		return false
+	}
+	for i := 0; i < len(args); i++ {
+		if args[i] != "-C" || i+1 >= len(args) {
+			continue
+		}
+		if unsafePathArg(args[i+1]) {
+			return false
+		}
+		next := expandHome(args[i+1])
+		if !filepath.IsAbs(next) {
+			if !filepath.IsAbs(dir) {
+				return false
+			}
+			next = filepath.Join(dir, next)
+		}
+		if underAny(next, p.writeRoots) {
+			return false
+		}
+		dir = next
+		i++
 	}
 	return true
 }
@@ -619,18 +630,21 @@ var gitGlobalFlags = map[string]bool{
 
 // gitSafeConfig는 전역 `-c`로 받는 정확한 설정 값이다. 모두 저장소 설정이 정한 외부 프로그램을
 // 끄는 방향이다(fsmonitor 끄기, 서명 확인(gpg.program) 끄기, 훅 끄기). 그 밖의 -c는 core.pager처럼
-// 명령을 실행하게 할 수 있어 판단 불가로 둔다. `-c diff.external=`(빈 값)은 git이 빈 이름의 프로그램을
-// 실행하려다 실패하므로(git 2.47 확인) 넣지 않는다. 외부 diff는 --no-ext-diff로 끈다.
+// 명령을 실행하게 할 수 있어 판단 불가로 둔다.
 var gitSafeConfig = map[string]bool{
 	"core.fsmonitor=":          true,
 	"log.showSignature=false":  true,
 	"core.hooksPath=/dev/null": true,
 }
 
+// gitReadSubcommands는 평범한 git으로 허용하는 읽기 전용 조회다. 저장소 설정이 정한 외부 프로그램이
+// 실행될 수 있는 것은 알려진 한계로 두고, 끈 채로 보고 싶으면 `steward git`을 쓴다.
 var gitReadSubcommands = map[string]bool{
 	"status": true, "log": true, "diff": true, "show": true, "rev-parse": true, "ls-files": true,
 }
 
+// allowGit은 읽기 전용 조회를 평범한 형태 그대로 허용한다. 위험한 작업(쓰기 하위 명령, --output,
+// 외부 프로그램을 켜는 옵션, 임의 -c)만 승인 대상으로 남긴다.
 func allowGit(args []string) bool {
 	i := 0
 	for i < len(args) {
@@ -663,20 +677,12 @@ func allowGit(args []string) bool {
 	if anyArg(rest, func(a string) bool { return isLong(a, "--output") }) {
 		return false
 	}
-	// 읽기 전용 조회는 평범한 형태 그대로 허용한다. 저장소 설정이 정한 외부 프로그램(fsmonitor·
-	// diff.external·textconv·gpg.program)이 실행될 수 있는 것은 알려진 한계로 둔다(docs 참고).
-	// 위험한 작업(쓰기 하위 명령, --output, 외부 프로그램을 켜는 옵션·-c)만 승인 대상으로 남긴다.
 	switch {
 	case gitReadSubcommands[sub]:
-		// --ext-diff, --textconv는 설정된 외부 프로그램을, --show-signature와 서명 형식(%G?, %GG 등)은
-		// gpg.program을 실행한다.
-		if anyArg(rest, func(a string) bool {
+		return !anyArg(rest, func(a string) bool {
 			return isLong(a, "--ext-diff") || isLong(a, "--textconv") || isLong(a, "--show-signature") ||
 				gitFormatHasSignature(a)
-		}) {
-			return false
-		}
-		return true
+		})
 	case sub == "remote":
 		return allowGitRemote(rest)
 	case sub == "tag":
@@ -691,9 +697,7 @@ func allowGit(args []string) bool {
 	return false
 }
 
-// gitFormatHasSignature는 형식 문자열 s에 서명(%G…)이나 reflog(%g…) 자리표시자가 있는지 본다.
-// git은 % 바로 뒤의 수식자 '+', '-', ' '(줄바꿈 추가·앞 줄바꿈 제거·공백 추가)를 건너뛰고 자리표시자를
-// 읽으므로(%+G?, %-GG, '% GS') 수식자도 건너뛰고 본다. %%는 글자 %라 자리표시자가 아니다.
+// gitFormatHasSignature는 형식 문자열에 서명 자리표시자(%G…)가 있는지 본다(safegit과 같은 기준).
 func gitFormatHasSignature(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] != '%' {
@@ -763,8 +767,14 @@ func allowGitBranch(args []string) bool {
 			listMode = true
 		case gitBranchFlags[a]:
 		case gitBranchValueFlags[name]:
+			value, _ := strings.CutPrefix(a, name+"=")
 			if !hasValue && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
+				value = args[i]
+			}
+			// --format=%(signature…)·--sort=signature는 커밋 서명을 확인하려고 gpg.program을 실행한다.
+			if (name == "--format" || name == "--sort") && strings.Contains(strings.ToLower(value), "signature") {
+				return false
 			}
 		case strings.HasPrefix(a, "--color=") || strings.HasPrefix(a, "--column=") || strings.HasPrefix(a, "--abbrev="):
 		case strings.HasPrefix(a, "-"):

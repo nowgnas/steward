@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nowgnas/steward/internal/safegit"
 	"github.com/nowgnas/steward/internal/state"
 )
 
@@ -335,7 +336,7 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 	w.Orphan = w.Prunable || w.Missing
 
 	if !w.Orphan {
-		out, err := git(ctx, w.Path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")
+		out, err := gitStatus(ctx, w.Path, "--porcelain", "--untracked-files=all")
 		if err != nil {
 			// 상태를 알 수 없으면 변경이 있는 것으로 보고 지우지 않는다.
 			w.Dirty = true
@@ -363,7 +364,7 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 
 // countIgnored는 worktree의 ignored 파일 수를 센다. 셀 수 없으면 -1이다.
 func (m *Manager) countIgnored(ctx context.Context, path string) int {
-	out, err := git(ctx, path, "--no-optional-locks", "status", "--porcelain", "--ignored", "--untracked-files=all")
+	out, err := gitStatus(ctx, path, "--porcelain", "--ignored", "--untracked-files=all")
 	if err != nil {
 		return -1
 	}
@@ -690,7 +691,7 @@ func recheckUnchanged(ctx context.Context, it *CleanItem) error {
 	if head != it.Head {
 		return fmt.Errorf("판단 이후 새 커밋이 생겨 삭제하지 않았습니다(%s → %s)", it.Head, head)
 	}
-	status, err := git(ctx, it.Path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")
+	status, err := gitStatus(ctx, it.Path, "--porcelain", "--untracked-files=all")
 	if err != nil {
 		return fmt.Errorf("삭제 직전 변경 사항 확인 실패: %w", err)
 	}
@@ -716,8 +717,24 @@ func isolatedEnv() []string {
 
 // git은 dir에서 git을 실행하고 앞뒤 공백을 뺀 stdout을 돌려준다.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
+	return runGit(ctx, dir, isolatedEnv(), args...)
+}
+
+// gitStatus는 워커가 설정을 바꿀 수 있는 worktree에서 `git status`를 실행한다. steward 명령은 관리 세션에서도
+// 실행되므로, 저장소 설정이 정한 외부 프로그램(core.fsmonitor, clean/process filter, 훅, 원격 helper 등)을
+// steward git과 같은 방법(safegit)으로 끈다. 서브모듈 변경은 판단에 필요해 계속 본다.
+func gitStatus(ctx context.Context, dir string, args ...string) (string, error) {
+	env := safegit.Env(isolatedEnv())
+	global, err := safegit.GlobalArgs(ctx, "git", []string{dir}, env)
+	if err != nil {
+		return "", err
+	}
+	return runGit(ctx, dir, env, append(append(global, "status"), args...)...)
+}
+
+func runGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = isolatedEnv()
+	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
