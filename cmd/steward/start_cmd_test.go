@@ -21,6 +21,11 @@ func noForge(string) (string, error) {
 	return "", errors.New("PATH에서 forge를 찾을 수 없습니다")
 }
 
+// testSessionID는 테스트에서 claude 워커에 넘기는 고정 세션 id다.
+const testSessionID = "123e4567-e89b-42d3-a456-426614174000"
+
+func fixedSessionID() (string, error) { return testSessionID, nil }
+
 func runStart(appExists func(string) bool, args ...string) (int, string, string) {
 	return runStartForge(noForge, appExists, args...)
 }
@@ -28,7 +33,7 @@ func runStart(appExists func(string) bool, args ...string) (int, string, string)
 func runStartForge(forge worker.ForgeStateFunc, appExists func(string) bool, args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr,
-		now: func() time.Time { return fixedNow }, appExists: appExists, forgeState: forge}
+		now: func() time.Time { return fixedNow }, appExists: appExists, forgeState: forge, newSessionID: fixedSessionID}
 	code := a.run(append([]string{"worker", "start"}, args...))
 	return code, stdout.String(), stderr.String()
 }
@@ -60,7 +65,7 @@ func TestWorkerStartForgeState(t *testing.T) {
 		{"claude headless", []string{"job2", "--prompt-file", prompt, "--dry-run"}, []string{
 			"명령:     claude -p '# 작업",
 			// --allowedTools 값 다음에 forge --add-dir가 온다.
-			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --allowedTools 'Bash(git status),",
+			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools 'Bash(git status),",
 			",Bash(gofmt -l .)' --add-dir " + forgeDir + "\n",
 		}},
 		{"codex terminal", []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
@@ -291,7 +296,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 			"모델:     claude-sonnet-5-5 (출처: 워커 기록)",
 			"tools:    " + strings.Join(worker.DefaultClaudeAllowedTools, ", ") + " (--allowedTools, 출처: 기본값)\n",
 			"명령:     claude -p '# 작업",
-			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --allowedTools '" +
+			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools '" +
 				strings.Join(worker.DefaultClaudeAllowedTools, ",") + "'\n",
 		}},
 		{"codex terminal Rex", all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
@@ -341,7 +346,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 	}
 	for _, w := range []string{
 		"tools:    Bash(make test), Bash(git commit:*) (--allowedTools, 출처: 설정 workerAllowedTools)\n",
-		"--permission-mode acceptEdits --allowedTools 'Bash(make test),Bash(git commit:*)'\n",
+		"--permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools 'Bash(make test),Bash(git commit:*)'\n",
 	} {
 		if !strings.Contains(out, w) {
 			t.Errorf("출력에 %q 없음:\n%s", w, out)
