@@ -3,6 +3,7 @@ package status
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,8 +13,14 @@ import (
 	"github.com/nowgnas/steward/internal/worker"
 )
 
-// frameWidth는 머리글 상자와 구분선의 표시 폭이다.
-const frameWidth = 72
+// DefaultWidth는 폭을 알 수 없을 때(파이프·파일) 쓰는 화면 폭이다.
+const DefaultWidth = 100
+
+// minWidth보다 좁게 그리면 머리글·표가 깨지므로 이보다 좁게 그리지 않는다.
+const minWidth = 60
+
+// minWrapWidth보다 마지막 열 자리가 좁으면 줄바꿈하지 않고 터미널에 맡긴다.
+const minWrapWidth = 16
 
 // ANSI 색상.
 const (
@@ -31,12 +38,17 @@ type RenderOptions struct {
 	Color    bool
 	Watch    bool
 	Interval time.Duration
+	// Width는 화면 폭(표시 칸 수)이다. 0이면 DefaultWidth.
+	Width int
 }
 
-type painter bool
+type painter struct {
+	color bool
+	width int
+}
 
 func (p painter) paint(color, s string) string {
-	if !p || color == "" || s == "" {
+	if !p.color || color == "" || s == "" {
 		return s
 	}
 	return color + s + colorReset
@@ -45,7 +57,14 @@ func (p painter) paint(color, s string) string {
 // Render는 사람이 읽는 대시보드를 쓴다.
 func Render(w io.Writer, s Snapshot, o RenderOptions) error {
 	var b strings.Builder
-	p := painter(o.Color)
+	width := o.Width
+	if width <= 0 {
+		width = DefaultWidth
+	}
+	if width < minWidth {
+		width = minWidth
+	}
+	p := painter{color: o.Color, width: width}
 	renderHeader(&b, p, s, o)
 	renderAttention(&b, p, s)
 	renderWorkers(&b, p, s)
@@ -62,22 +81,22 @@ func renderHeader(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 	if o.Watch {
 		line += fmt.Sprintf(" · %s마다 갱신 · Ctrl+C로 종료", o.Interval)
 	}
-	fill := frameWidth - 3 - DisplayWidth(title)
+	fill := p.width - 3 - DisplayWidth(title)
 	if fill < 0 {
 		fill = 0
 	}
 	b.WriteString(p.paint(colorCyan, "╭─") + p.paint(colorBold, title) + p.paint(colorCyan, strings.Repeat("─", fill)+"╮") + "\n")
-	pad := frameWidth - 4 - DisplayWidth(line)
+	pad := p.width - 4 - DisplayWidth(line)
 	if pad < 0 {
 		pad = 0
 	}
 	b.WriteString(p.paint(colorCyan, "│") + " " + line + strings.Repeat(" ", pad) + " " + p.paint(colorCyan, "│") + "\n")
-	b.WriteString(p.paint(colorCyan, "╰"+strings.Repeat("─", frameWidth-2)+"╯") + "\n")
+	b.WriteString(p.paint(colorCyan, "╰"+strings.Repeat("─", p.width-2)+"╯") + "\n")
 }
 
 func section(b *strings.Builder, p painter, title string, color string) {
 	head := "■ " + title + " "
-	fill := frameWidth - DisplayWidth(head)
+	fill := p.width - DisplayWidth(head)
 	if fill < 3 {
 		fill = 3
 	}
@@ -85,7 +104,19 @@ func section(b *strings.Builder, p painter, title string, color string) {
 }
 
 func note(b *strings.Builder, p painter, s string) {
-	b.WriteString("  " + p.paint(colorDim, StripControl(s)) + "\n")
+	writeWrapped(b, p, 2, "", StripControl(s), colorDim)
+}
+
+// writeWrapped는 indent칸 들여 쓴 lead+text를 화면 폭에 맞춰 줄바꿈한다. 이어지는 줄은 lead 뒤에 맞춘다.
+func writeWrapped(b *strings.Builder, p painter, indent int, lead, text, color string) {
+	start := indent + DisplayWidth(lead)
+	for i, piece := range wrapText(text, p.width-start) {
+		if i == 0 {
+			b.WriteString(strings.Repeat(" ", indent) + p.paint(color, lead+piece) + "\n")
+			continue
+		}
+		b.WriteString(strings.Repeat(" ", start) + p.paint(color, piece) + "\n")
+	}
 }
 
 func renderAttention(b *strings.Builder, p painter, s Snapshot) {
@@ -106,7 +137,7 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 	for i, line := range tableLines(p, nil, rows) {
 		b.WriteString(line)
 		if next := s.Attention[i].Next; next != "" {
-			b.WriteString("      " + p.paint(colorDim, "→ "+StripControl(next)) + "\n")
+			writeWrapped(b, p, 6, "→ ", StripControl(next), colorDim)
 		}
 	}
 }
@@ -145,7 +176,17 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot) {
 		note(b, p, "워커 기록이 없습니다. steward worker add <slug> --cli <cli>로 기록하세요.")
 		return
 	}
-	header := []string{"slug", "상태", "CLI(모델)", "브랜치", "worktree", "경과", "PID"}
+	// 브랜치가 모두 steward/<slug>면 slug와 같은 정보라 열을 빼 경로 자리를 넓힌다.
+	showBranch := false
+	for _, w := range s.Workers {
+		if w.Branch != "" && w.Branch != "steward/"+w.Slug {
+			showBranch = true
+		}
+	}
+	header := []string{"slug", "상태", "CLI(모델)", "경과", "PID", "worktree"}
+	if showBranch {
+		header = []string{"slug", "상태", "CLI(모델)", "경과", "PID", "브랜치", "worktree"}
+	}
 	rows := make([][]cell, 0, len(s.Workers))
 	for _, w := range s.Workers {
 		cli := w.CLI
@@ -158,15 +199,17 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot) {
 			elapsed += " (유휴 " + ShortDuration(time.Duration(w.IdleSeconds)*time.Second) + ")"
 			elapsedColor = colorYellow
 		}
-		rows = append(rows, []cell{
+		row := []cell{
 			{w.Slug, colorBold},
 			{worker.StatusLabel(w.Status), statusColor(w.Status)},
 			{cli, ""},
-			{orDash(w.Branch), colorDim},
-			{shortPath(w.Worktree), colorDim},
 			{elapsed, elapsedColor},
 			pidCell(w),
-		})
+		}
+		if showBranch {
+			row = append(row, cell{orDash(w.Branch), colorDim})
+		}
+		rows = append(rows, append(row, cell{displayPath(w.Worktree), colorDim}))
 	}
 	writeTable(b, p, header, rows)
 	for _, w := range s.Workers {
@@ -233,14 +276,14 @@ func renderWorktrees(b *strings.Builder, p painter, s Snapshot) {
 		note(b, p, "steward/ worktree가 없습니다.")
 		return
 	}
-	header := []string{"slug", "브랜치", "정리", "사유"}
+	header := []string{"slug", "정리", "경로", "사유"}
 	rows := make([][]cell, 0, len(s.Worktrees))
 	for _, w := range s.Worktrees {
 		clean := cell{"유지", colorDim}
 		if w.Cleanable {
 			clean = cell{"정리 가능", colorGreen}
 		}
-		rows = append(rows, []cell{{w.Slug, colorBold}, {w.Branch, colorDim}, clean, {w.Reason, ""}})
+		rows = append(rows, []cell{{w.Slug, colorBold}, clean, {displayPath(w.Path), colorDim}, {orDash(w.Reason), ""}})
 	}
 	writeTable(b, p, header, rows)
 }
@@ -291,7 +334,7 @@ func eventSummary(e state.Event) string {
 // Compact는 프롬프트·tmux 상태줄용 한 줄 요약이다(줄바꿈 없음).
 // 예: steward | 확인필요 1 | 워커 2(진행1 리뷰1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
 func Compact(s Snapshot, color bool) string {
-	p := painter(color)
+	p := painter{color: color}
 	parts := []string{p.paint(colorBold, "steward")}
 
 	att := fmt.Sprintf("확인필요 %d", len(s.Attention))
@@ -358,11 +401,22 @@ func ShortDuration(d time.Duration) string {
 }
 
 // shortPath는 worktree 경로를 마지막 폴더 이름만 남겨 짧게 보여 준다.
-func shortPath(p string) string {
+// displayPath는 홈 폴더를 ~로 줄인 전체 경로다.
+func displayPath(p string) string {
 	if p == "" {
 		return "-"
 	}
-	return "…/" + filepath.Base(p)
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	if rel, err := filepath.Rel(home, p); err == nil && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+		return "~/" + rel
+	}
+	return p
 }
 
 func orDash(s string) string {
@@ -410,18 +464,66 @@ func tableLines(p painter, header []string, rows [][]cell) []string {
 			}
 		}
 	}
+	// 마지막 열이 화면 폭을 넘으면 그 열 시작 위치에 맞춰 줄바꿈한다.
+	lastStart := 2
+	for i := 0; i < len(widths)-1; i++ {
+		lastStart += widths[i] + 2
+	}
 	lines := make([]string, 0, len(all))
 	for _, r := range all {
 		var b strings.Builder
 		b.WriteString("  ")
 		for i, c := range r {
-			b.WriteString(p.paint(c.color, c.text))
 			if i < len(r)-1 {
+				b.WriteString(p.paint(c.color, c.text))
 				b.WriteString(strings.Repeat(" ", widths[i]-DisplayWidth(c.text)+2))
+				continue
+			}
+			for j, piece := range wrapText(c.text, p.width-lastStart) {
+				if j > 0 {
+					b.WriteString("\n" + strings.Repeat(" ", lastStart))
+				}
+				b.WriteString(p.paint(c.color, piece))
 			}
 		}
 		b.WriteString("\n")
 		lines = append(lines, b.String())
+	}
+	return lines
+}
+
+// wrapText는 s를 표시 폭 width 이하 줄로 나눈다. 공백 뒤나 / 뒤에서 끊고, 그런 자리가 없으면 글자 단위로 끊는다.
+// width가 minWrapWidth보다 작거나 폭을 모르면(0) 나누지 않는다.
+func wrapText(s string, width int) []string {
+	if width < minWrapWidth || DisplayWidth(s) <= width {
+		return []string{s}
+	}
+	var lines []string
+	rs := []rune(s)
+	for len(rs) > 0 {
+		w, cut, brk := 0, 0, -1
+		for cut < len(rs) {
+			cw := DisplayWidth(string(rs[cut]))
+			if w+cw > width {
+				break
+			}
+			w += cw
+			if rs[cut] == ' ' || rs[cut] == '/' {
+				brk = cut + 1
+			}
+			cut++
+		}
+		if cut < len(rs) && brk > 0 {
+			cut = brk
+		}
+		if cut == 0 {
+			cut = 1
+		}
+		lines = append(lines, strings.TrimRight(string(rs[:cut]), " "))
+		rs = rs[cut:]
+		for len(rs) > 0 && rs[0] == ' ' {
+			rs = rs[1:]
+		}
 	}
 	return lines
 }

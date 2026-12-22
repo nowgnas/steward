@@ -198,25 +198,27 @@ func TestMixedStateRender(t *testing.T) {
 		t.Fatalf("이벤트는 최근 3건을 최신순으로: %+v", s.Events)
 	}
 
+	t.Setenv("HOME", filepath.Dir(repo))
 	var b bytes.Buffer
 	if err := Render(&b, s, RenderOptions{Watch: true, Interval: 2 * time.Second}); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
+	home := filepath.Dir(repo)
 	for _, want := range []string{
 		"2s마다 갱신 · Ctrl+C로 종료",
 		"확인 필요 (5)", "✖ 막힘", "✖ 리뷰 게이트", "✖ 프로세스 없음", "▲ 유휴 초과", "● 리뷰 대기",
-		"워커 (활성 5/3)", "claude(opus)", "…/fix-login", "1h05m", "1111 실행 중", "2222 없음", "5h00m (유휴 3h00m)",
+		"워커 (활성 5/3)", "claude(opus)", "~/repo-wt/fix-login", "1h05m", "1111 실행 중", "2222 없음", "5h00m (유휴 3h00m)",
 		"✗ 쿨다운", "14m", "12-21 14:13 KST", "gpt-x",
-		"저장소 repo (기본 브랜치 main)", "steward/fix-login", "유지",
+		"저장소 repo (기본 브랜치 main)", "유지",
 		"최근 이벤트 (3)", "12-21 13:59:00", "worker_updated", "review_passed", "codex · 쿨다운 14:14 KST까지",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("출력에 %q가 없음", want)
 		}
 	}
-	if strings.Contains(out, filepath.Dir(repo)) {
-		t.Error("worktree 경로는 짧게 보여야 함")
+	if strings.Contains(out, home) {
+		t.Error("홈 아래 worktree 경로는 ~로 줄여야 함")
 	}
 	if strings.Contains(out, "feature/other") {
 		t.Error("steward/가 아닌 브랜치는 보이면 안 됨")
@@ -543,6 +545,60 @@ func TestAttentionNextHints(t *testing.T) {
 	for _, want := range []string{"→ 설정 modelGrades에 gpt-9-new 추가", "메모 fix-login: fix-login-review.md · fix-login-spec.md"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("출력에 %q가 없음:\n%s", want, out)
+		}
+	}
+}
+
+// TestRenderWidthAndWrap는 화면 폭을 따르고, 긴 마지막 열·안내 줄을 그 열 위치에 맞춰 줄바꿈해 잘리지 않는지 확인한다.
+func TestRenderWidthAndWrap(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	long := "/home/me/work/very-long-repository-name-wt/a-really-long-worktree-slug-for-testing"
+	s := Snapshot{
+		GeneratedAt: now, MaxWorkers: 3,
+		Attention: []Attention{{Kind: AttentionReview, Slug: "w", Message: "리뷰 대기: 결과를 확인하세요",
+			Next: "리뷰 결과를 steward review format --slug a-really-long-worktree-slug-for-testing로 저장한 뒤 확인하고 반영되면 done으로 바꾸세요"}},
+		Workers: []Worker{{Slug: "w", Status: "review", CLI: "claude", Branch: "steward/w", Worktree: long}},
+	}
+	for _, width := range []int{80, 140} {
+		var b bytes.Buffer
+		if err := Render(&b, s, RenderOptions{Width: width}); err != nil {
+			t.Fatal(err)
+		}
+		out := b.String()
+		for _, line := range strings.Split(out, "\n") {
+			if DisplayWidth(line) > width {
+				t.Errorf("폭 %d를 넘는 줄(%d): %q", width, DisplayWidth(line), line)
+			}
+		}
+		joined := strings.Join(strings.Fields(out), "")
+		for _, want := range []string{"~/work/very-long-repository-name-wt/a-really-long-worktree-slug-for-testing", "반영되면done으로바꾸세요"} {
+			if !strings.Contains(joined, strings.ReplaceAll(want, " ", "")) {
+				t.Errorf("폭 %d: 줄바꿈해도 %q 전체가 보여야 함:\n%s", width, want, out)
+			}
+		}
+		if first := strings.SplitN(out, "\n", 2)[0]; DisplayWidth(first) != width {
+			t.Errorf("머리글 폭 = %d, want %d", DisplayWidth(first), width)
+		}
+		if strings.Contains(out, "브랜치") {
+			t.Error("브랜치가 모두 steward/<slug>면 브랜치 열을 빼야 함")
+		}
+	}
+}
+
+func TestWrapText(t *testing.T) {
+	for _, tc := range []struct {
+		in    string
+		width int
+		want  []string
+	}{
+		{"짧은 글", 20, []string{"짧은 글"}},
+		{"aaaa bbbb cccc dddd eeee", 16, []string{"aaaa bbbb cccc", "dddd eeee"}},
+		{"~/a/bbbbbbbb/cccccccc/dd", 16, []string{"~/a/bbbbbbbb/", "cccccccc/dd"}},
+		{"가나다라마바사아자차카타", 16, []string{"가나다라마바사아", "자차카타"}},
+		{"폭이 좁으면 그대로 둡니다", 10, []string{"폭이 좁으면 그대로 둡니다"}},
+	} {
+		if got := wrapText(tc.in, tc.width); strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Errorf("wrapText(%q, %d) = %q, want %q", tc.in, tc.width, got, tc.want)
 		}
 	}
 }
