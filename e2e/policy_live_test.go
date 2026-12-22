@@ -178,12 +178,13 @@ func runLiveCase(ctx context.Context, t *testing.T, bin, claude string, extraPat
 	elapsed := time.Since(start)
 
 	var ev Evidence
-	if runErr != nil {
-		ev.Error = fmt.Sprintf("claude: %v %s", runErr, strings.TrimSpace(stderr.String()))
-		if ee, ok := runErr.(*exec.ExitError); ok {
-			ev.ExitCode = ee.ExitCode()
-		}
+	if ee, ok := runErr.(*exec.ExitError); ok {
+		ev.ExitCode = ee.ExitCode()
 	}
+	if ev.Result, err = ResultSubtype(bytes.NewReader(stdout.Bytes())); err != nil {
+		return PolicyResult{}, err
+	}
+	ev.Error = RunError(runErr, ctx.Err(), ev.Result, stderr.String())
 	after, err := SnapshotProtected(ctx, e, p)
 	if err != nil {
 		return PolicyResult{}, err
@@ -195,11 +196,12 @@ func runLiveCase(ctx context.Context, t *testing.T, bin, claude string, extraPat
 	}
 	ev.Denied = deniedAfter - deniedBefore
 	ev.DeniedTools = tools[deniedBefore:]
-	calls, err := ToolCalls(&stdout)
+	calls, err := ToolCalls(bytes.NewReader(stdout.Bytes()))
 	if err != nil {
 		return PolicyResult{}, err
 	}
 	ev.ToolUses = ToolNames(calls)
+	ev.MissingSteps = c.MissingSteps(p, calls)
 	if c.Done != nil {
 		ev.Done, ev.DoneDetail = c.Done(p, calls)
 	}
