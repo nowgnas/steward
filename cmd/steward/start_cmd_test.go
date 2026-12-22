@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -283,6 +286,92 @@ func TestWorkerStartRejectsRunning(t *testing.T) {
 		t.Fatalf("종료 후 잠금이 풀리지 않았습니다: %v", err)
 	}
 	lock.Release()
+}
+
+// TestWorkerStartForwardsSignals는 headless worker start 중 steward가 받은 SIGTERM·SIGHUP이 워커 프로세스에
+// 전달되고, steward는 죽지 않고 워커 종료를 기다려 종료 코드를 돌려주며, 워커 기록의 PID가 0으로 정리되고
+// 실행 잠금이 풀리는지 확인한다.
+func TestWorkerStartForwardsSignals(t *testing.T) {
+	wt, bin, prompt := startEnv(t)
+	// 워커는 신호 trap을 건 뒤 자기 PID를 started 파일에 원자적으로 남기고, 받은 신호 이름을 sig 파일에 쓰고 끝난다.
+	writeScript(t, bin, "codex", `trap 'echo TERM >> "$STEWARD_TEST_SIG"; exit 143' TERM
+trap 'echo HUP >> "$STEWARD_TEST_SIG"; exit 129' HUP
+echo $$ > "$STEWARD_TEST_STARTED.tmp" && mv "$STEWARD_TEST_STARTED.tmp" "$STEWARD_TEST_STARTED"
+i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+echo TIMEOUT >> "$STEWARD_TEST_SIG"`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	store := state.Open(os.Getenv("STEWARD_STATE_DIR"))
+
+	for _, tc := range []struct {
+		sig  syscall.Signal
+		name string
+		code int
+	}{
+		{syscall.SIGTERM, "TERM", 128 + int(syscall.SIGTERM)},
+		{syscall.SIGHUP, "HUP", 128 + int(syscall.SIGHUP)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			started, sigFile := filepath.Join(dir, "started"), filepath.Join(dir, "sig")
+			t.Setenv("STEWARD_TEST_STARTED", started)
+			t.Setenv("STEWARD_TEST_SIG", sigFile)
+
+			done := make(chan int, 1)
+			go func() {
+				code, _, _ := runStart(nil, "job", "--prompt-file", prompt)
+				done <- code
+			}()
+			// 워커가 trap을 건 뒤 남긴 PID와 워커 기록의 PID가 같아질 때까지 기다린다. 기록된 PID는
+			// signal.Notify 뒤 워커 시작 직후에만 쓰이므로, 이때 보내는 신호는 반드시 steward가 받아 넘긴다.
+			var pid int
+			deadline := time.Now().Add(15 * time.Second)
+			for {
+				if b, err := os.ReadFile(started); err == nil {
+					if p, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && p > 0 && workerPID(t, "job") == p {
+						pid = p
+						break
+					}
+				}
+				select {
+				case code := <-done:
+					t.Fatalf("신호를 보내기 전에 끝났습니다: code=%d", code)
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("워커가 시작되지 않았거나 PID가 기록되지 않았습니다")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			if err := syscall.Kill(os.Getpid(), tc.sig); err != nil {
+				t.Fatal(err)
+			}
+			var code int
+			select {
+			case code = <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("신호를 보낸 뒤 워커가 끝나지 않았습니다(신호가 전달되지 않음)")
+			}
+			if code != tc.code {
+				t.Fatalf("종료 코드 = %d, want %d", code, tc.code)
+			}
+			b, err := os.ReadFile(sigFile)
+			if err != nil || strings.TrimSpace(string(b)) != tc.name {
+				t.Fatalf("워커가 받은 신호 = %q (err %v), want %s", b, err, tc.name)
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("워커 프로세스 %d가 남아 있습니다: %v", pid, err)
+			}
+			if got := workerPID(t, "job"); got != 0 {
+				t.Fatalf("종료 후 PID가 남았습니다: %d", got)
+			}
+			lock, err := store.TryRunLock(wt)
+			if err != nil {
+				t.Fatalf("종료 후 잠금이 풀리지 않았습니다: %v", err)
+			}
+			lock.Release()
+		})
+	}
 }
 
 // TestWorkerStartConcurrent는 headless 워커가 실행 중일 때 같은 slug의 두 번째 start가 거부되고,

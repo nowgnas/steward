@@ -178,6 +178,63 @@ func TestInstallScriptRejectsDirTarget(t *testing.T) {
 	}
 }
 
+// TestInstallScriptReinstallUnchanged는 같은 내용으로 다시 설치하면 스킬 파일마다 '변경 없음'으로 끝나고
+// 백업 파일을 새로 만들거나 파일을 다시 쓰지 않는지 확인한다.
+func TestInstallScriptReinstallUnchanged(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: install.sh 빌드 생략")
+	}
+	run, _, skillDir := installEnv(t)
+	skill := filepath.Join(skillDir, "SKILL.md")
+	if out, err := run(); err != nil {
+		t.Fatalf("첫 설치: %v\n%s", err, out)
+	}
+	names := func() []string {
+		t.Helper()
+		ents, err := os.ReadDir(skillDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s []string
+		for _, e := range ents {
+			s = append(s, e.Name())
+		}
+		return s
+	}
+	before := names()
+	fiBefore, err := os.Stat(skill)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := run()
+	if err != nil {
+		t.Fatalf("재설치: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "변경 없음: "+skill) {
+		t.Fatalf("'변경 없음' 안내가 없습니다:\n%s", out)
+	}
+	if strings.Contains(out, "백업했습니다") || strings.Contains(out, "설치했습니다: "+skill) {
+		t.Fatalf("같은 내용인데 백업·덮어쓰기를 했습니다:\n%s", out)
+	}
+	after := names()
+	if strings.Join(before, "\n") != strings.Join(after, "\n") {
+		t.Fatalf("스킬 폴더가 바뀌었습니다:\n전: %q\n후: %q", before, after)
+	}
+	for _, n := range after {
+		if strings.Contains(n, ".bak.") {
+			t.Fatalf("백업 파일이 생겼습니다: %s", n)
+		}
+	}
+	fiAfter, err := os.Stat(skill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(fiBefore, fiAfter) || !fiBefore.ModTime().Equal(fiAfter.ModTime()) {
+		t.Fatal("같은 내용인데 SKILL.md를 다시 썼습니다")
+	}
+}
+
 func mustMkdir(t *testing.T, p string) {
 	t.Helper()
 	if err := os.MkdirAll(p, 0o700); err != nil {
