@@ -83,6 +83,8 @@ func DefaultModelGrades() []ModelGrade {
 		{Name: "claude-opus-5-5", Vendor: "anthropic", Tier: 3, Aliases: []string{"opus", "opus-5.5", "claude-opus-5.5"}},
 		{Name: "claude-sonnet-5-5", Vendor: "anthropic", Tier: 2, Aliases: []string{"sonnet", "sonnet-5.5", "claude-sonnet-5.5"}},
 		{Name: "claude-haiku-5-5", Vendor: "anthropic", Tier: 1, Aliases: []string{"haiku", "haiku-5.5", "claude-haiku-5.5"}},
+		{Name: "gpt-6.1-sol", Vendor: "openai", Tier: 3},
+		// gpt-6-sol은 이전 route 기본값이다. 이미 남은 review 기록을 판단할 수 있게 둔다.
 		{Name: "gpt-6-sol", Vendor: "openai", Tier: 3},
 	}
 }

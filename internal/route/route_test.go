@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nowgnas/steward/internal/config"
 )
 
 func TestRecommend(t *testing.T) {
@@ -14,13 +16,13 @@ func TestRecommend(t *testing.T) {
 		task, impl string
 		want       string
 	}{
-		{"fix", "", `{"task":"fix","cli":"codex","model":"gpt-6-sol","fallback":[{"cli":"claude","model":"claude-opus-5-5"}]}`},
-		{"impl", "", `{"task":"impl","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6-sol"}]}`},
-		{"review", "", `{"task":"review","cli":"codex","model":"gpt-6-sol","fallback":[{"cli":"agy","model":"agy-run"}]}`},
-		{"review", "claude", `{"task":"review","cli":"codex","model":"gpt-6-sol","fallback":[{"cli":"agy","model":"agy-run"}]}`},
-		{"review", "agy", `{"task":"review","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6-sol"}]}`},
+		{"fix", "", `{"task":"fix","cli":"codex","model":"gpt-6.1-sol","fallback":[{"cli":"claude","model":"claude-opus-5-5"}]}`},
+		{"impl", "", `{"task":"impl","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6.1-sol"}]}`},
+		{"review", "", `{"task":"review","cli":"codex","model":"gpt-6.1-sol","fallback":[{"cli":"agy","model":"agy-run"}]}`},
+		{"review", "claude", `{"task":"review","cli":"codex","model":"gpt-6.1-sol","fallback":[{"cli":"agy","model":"agy-run"}]}`},
+		{"review", "agy", `{"task":"review","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6.1-sol"}]}`},
 		{"review", "codex", `{"task":"review","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"agy","model":"agy-run"}]}`},
-		{"read", "", `{"task":"read","cli":"agy","model":"agy-run","fallback":[{"cli":"claude","model":"claude-opus-5-5"},{"cli":"codex","model":"gpt-6-sol"}]}`},
+		{"read", "", `{"task":"read","cli":"agy","model":"agy-run","fallback":[{"cli":"claude","model":"claude-opus-5-5"},{"cli":"codex","model":"gpt-6.1-sol"}]}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.task+"/"+tc.impl, func(t *testing.T) {
@@ -72,7 +74,7 @@ func TestReviewUsesDifferentFamily(t *testing.T) {
 func TestFormatText(t *testing.T) {
 	r, _ := Recommend("read", "")
 	got := FormatText(r)
-	for _, want := range []string{"작업: read (대용량 읽기·조사)", "추천: agy (agy-run)", "1. claude (claude-opus-5-5)", "2. codex (gpt-6-sol)"} {
+	for _, want := range []string{"작업: read (대용량 읽기·조사)", "추천: agy (agy-run)", "1. claude (claude-opus-5-5)", "2. codex (gpt-6.1-sol)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("출력에 %q 없음:\n%s", want, got)
 		}
@@ -94,6 +96,32 @@ func TestRoutingMarkdownMatchesTable(t *testing.T) {
 	got := s[i+len(begin) : j]
 	if want := MarkdownTable(); got != want {
 		t.Fatalf("routing.md 배정표가 코드와 다릅니다. `steward route --table --markdown` 출력으로 바꿔 주세요.\n--- routing.md\n%s\n--- 코드\n%s", got, want)
+	}
+}
+
+// TestDefaultModelsInGrades는 배정표의 claude·codex 기본 모델이 review 등급표 기본값에 있는지 확인한다
+// (없으면 기본 추천대로 맡긴 작업의 review check가 판단 불가가 된다).
+func TestDefaultModelsInGrades(t *testing.T) {
+	names := map[string]bool{}
+	for _, g := range config.DefaultModelGrades() {
+		names[g.Name] = true
+	}
+	for _, m := range []string{ModelClaude, ModelCodex} {
+		if !names[m] {
+			t.Errorf("등급표 기본값에 %s가 없습니다", m)
+		}
+	}
+}
+
+func TestDefaultModel(t *testing.T) {
+	if c, ok := DefaultModel(CLICodex, nil); !ok || c.Model != "gpt-6.1-sol" || c.ModelSource != ModelSourceDefault {
+		t.Fatalf("codex 기본: %+v %v", c, ok)
+	}
+	if c, _ := DefaultModel(CLIClaude, map[string]string{CLIClaude: "claude-sonnet-5-5"}); c.Model != "claude-sonnet-5-5" || c.ModelSource != ModelSourceConfig {
+		t.Fatalf("설정 덮어쓰기: %+v", c)
+	}
+	if _, ok := DefaultModel("gemini", nil); ok {
+		t.Fatal("모르는 CLI는 false여야 함")
 	}
 }
 

@@ -44,7 +44,11 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             실행 결과(한도·리셋 시각)를 쿨다운 기록에 반영
   steward worker run --cli <claude|codex|agy> [--dir <worktree>] -- <명령...>
                                             기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
-                                            (종료 코드는 워커 명령의 값을 그대로 돌려줌)
+                                            (종료 코드는 워커 명령의 값을 그대로 돌려줌. 모델 미지원 오류는 한도와 구분해 알림)
+  steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--dry-run]
+                                            워커 기록의 CLI·모델·worktree로 지시문 파일을 넘겨 워커를 띄움
+                                            (모델이 비면 route 추천 모델. headless: worker run 경로로 실행, 출력은
+                                            상태 폴더 logs/<slug>.log. terminal: Rex Beta(없으면 Ghostty) 새 탭)
   steward worker add <slug> --cli <cli> [--model <모델>] [--worktree <경로>] [--session <id>] [--json]
                                             워커 기록 추가(상한 안이면 running, 넘으면 waiting)
   steward worker update <slug> [--status <waiting|running|review|blocked|done>] [--model <모델>] [--session <id>] [--force] [--json]
@@ -83,6 +87,7 @@ type app struct {
 	tty            func(io.Writer) bool // 출력이 터미널인지(nil이면 worker.IsTerminal)
 	notifyEndpoint string               // Slack API 주소(빈 값이면 실제 주소)
 	notifyClient   notify.Doer          // Slack 전송기(nil이면 기본 클라이언트)
+	appExists      func(string) bool    // 터미널 앱 설치 여부(nil이면 os.Stat)
 }
 
 func (a app) clock() time.Time {
@@ -570,14 +575,6 @@ func (a app) runWorkerRun(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	if err := worker.CheckCommand(*cli, argv, cfg.CLICommands); err != nil {
-		return a.usage("%v", err)
-	}
-	pats, err := worker.Patterns(*cli, cfg.LimitPatterns)
-	if err != nil {
-		return a.fail(err)
-	}
-
 	wd := *dir
 	if wd == "" {
 		if wd, err = os.Getwd(); err != nil {
@@ -586,8 +583,32 @@ func (a app) runWorkerRun(args []string) int {
 	} else if !filepath.IsAbs(wd) {
 		return a.usage("--dir은 절대 경로여야 합니다: %q", wd)
 	}
+	return a.execWorker(cfg, workerExec{cli: *cli, dir: wd, argv: argv, stdin: a.stdin, stdout: a.stdout, stderr: a.stderr})
+}
+
+// workerExec는 worker run·worker start(headless)가 함께 쓰는 실행 입력이다.
+type workerExec struct {
+	cli  string
+	dir  string   // 절대 경로. steward wt create로 만든 worktree 안이어야 한다
+	argv []string // argv[0]은 경로 없는 CLI 실행 파일 이름
+	// 워커의 입출력. stdout이 터미널이면 대화형으로 보고 한도를 감지하지 않는다.
+	stdin          io.Reader
+	stdout, stderr io.Writer
+}
+
+// execWorker는 명령 확인 → worktree 확인 → 실행 파일 확인 → 실행 → 한도·모델 오류 기록 순서로
+// 워커를 실행하고 워커의 종료 코드를 돌려준다. steward 자신의 안내는 a.stderr에 쓴다.
+func (a app) execWorker(cfg config.Config, x workerExec) int {
+	argv := x.argv
+	if err := worker.CheckCommand(x.cli, argv, cfg.CLICommands); err != nil {
+		return a.usage("%v", err)
+	}
+	pats, err := worker.Patterns(x.cli, cfg.LimitPatterns)
+	if err != nil {
+		return a.fail(err)
+	}
 	ctx := context.Background()
-	rec, err := worktree.LookupWorker(ctx, wd, cfg.StateDir)
+	rec, err := worktree.LookupWorker(ctx, x.dir, cfg.StateDir)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -602,6 +623,17 @@ func (a app) runWorkerRun(args []string) int {
 	}
 	argv = append([]string{exe}, argv[1:]...)
 
+	// 같은 worktree에 워커가 둘 뜨지 않게 실행 잠금을 잡고, 잠금 안에서 기록된 PID가 살아 있는지 본다.
+	// 잠금은 PID 기록(started)부터 정리(finishWorker)까지 쥐고 있어 확인과 기록 사이에 다른 실행이 끼지 못한다.
+	lock, err := state.Open(cfg.StateDir).TryRunLock(rec.Path)
+	if err != nil {
+		return a.fail(err)
+	}
+	defer lock.Release()
+	if err := liveWorkerIn(cfg, rec.Path); err != nil {
+		return a.fail(err)
+	}
+
 	// 이 worktree의 워커 기록이 있으면 시작·종료 때 갱신 시각과 PID를 바꿔 worker stale·status 판단에 쓴다.
 	// 이벤트는 연결된 워커 slug로, 없으면 worktree slug로 남긴다.
 	eventSlugs := []string{rec.Slug}
@@ -612,38 +644,51 @@ func (a app) runWorkerRun(args []string) int {
 			eventSlugs = slugs
 		}
 		for _, slug := range eventSlugs {
-			a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunStarted, Slug: slug, CLI: *cli})
+			a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunStarted, Slug: slug, CLI: x.cli})
 		}
 	}
-	interactive := worker.IsTerminal(a.stdout)
+	interactive := worker.IsTerminal(x.stdout)
 	res, err := worker.Run(ctx, worker.Options{
-		Argv: argv, Dir: wd, Stdin: a.stdin, Stdout: a.stdout, Stderr: a.stderr,
-		Interactive: interactive, StdinIsTerminal: worker.IsTerminal(a.stdin), Patterns: pats,
+		Argv: argv, Dir: x.dir, Stdin: x.stdin, Stdout: x.stdout, Stderr: x.stderr,
+		Interactive: interactive, StdinIsTerminal: worker.IsTerminal(x.stdin), Patterns: pats,
 		Started: started,
 	})
 	if err != nil {
-		a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunFailed, Slug: rec.Slug, CLI: *cli, Detail: "시작 실패"})
+		a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunFailed, Slug: rec.Slug, CLI: x.cli, Detail: "시작 실패"})
 		return a.fail(err)
 	}
-	a.recordWorkerResult(cfg, *cli, res, interactive)
+	a.recordWorkerResult(cfg, x.cli, eventSlugs, res, interactive)
 	a.finishWorker(cfg, rec, startedPID)
 	typ := state.EventWorkerRunCompleted
 	if res.ExitCode != 0 {
 		typ = state.EventWorkerRunFailed
 	}
+	detail := exitDetail(res.ExitCode)
+	if res.ModelUnsupported {
+		detail = "모델 미지원 · " + detail
+	}
 	for _, slug := range eventSlugs {
-		a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: *cli, Detail: exitDetail(res.ExitCode)})
+		a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: x.cli, Detail: detail})
 	}
 	return res.ExitCode
 }
 
 // recordWorkerResult는 실행 결과를 쿨다운 기록에 반영한다. 기록 실패는 경고만 내고
 // 워커의 종료 코드를 바꾸지 않는다(기록이 본 작업을 실패로 만들지 않음).
-func (a app) recordWorkerResult(cfg config.Config, cli string, res worker.Result, interactive bool) {
+// 모델 미지원(model is not supported)은 한도가 아니므로 쿨다운을 기록하지 않고 모델을 바꾸라고 알린다.
+func (a app) recordWorkerResult(cfg config.Config, cli string, slugs []string, res worker.Result, interactive bool) {
 	now := a.clock()
 	def := time.Duration(cfg.CooldownMinutes) * time.Minute
 	store := state.Open(cfg.StateDir)
 	switch {
+	case res.ModelUnsupported:
+		slug := "<slug>"
+		if len(slugs) == 1 {
+			slug = slugs[0]
+		}
+		fmt.Fprintf(a.stderr, "steward: %s 모델 오류: 지정한 모델을 이 계정에서 쓸 수 없습니다(감지한 줄: %q). "+
+			"한도 오류가 아니므로 쿨다운은 기록하지 않았습니다. 다른 모델로 바꾸세요: steward worker update %s --model <모델> 또는 설정 models\n",
+			cli, res.Match, slug)
 	case res.Limited:
 		var until time.Time
 		err := store.UpdateLimits(func(cur []state.Limit) ([]state.Limit, error) {

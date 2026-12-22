@@ -1,7 +1,22 @@
 #!/bin/sh
-# steward를 로컬에서 빌드해 설치한다(macOS·Linux).
-# 설치 위치: ${STEWARD_INSTALL_DIR:-$HOME/.local/bin}/steward
+# steward를 로컬에서 빌드해 설치한다(macOS·Linux). 터미널 실행 도우미 steward-open(zsh)과 Claude Code 스킬 cos도 함께 설치한다.
+# 설치 위치: ${STEWARD_INSTALL_DIR:-$HOME/.local/bin}/steward, .../steward-open
+#            ${STEWARD_SKILL_DIR:-$HOME/.claude/skills/cos}/SKILL.md (내용이 다른 기존 파일은 <파일>.bak.<시각>[.<번호>]로 백업 후 덮어씀)
+#            설치 대상이 디렉터리·디렉터리 링크 등 일반 파일이 아니면 아무것도 바꾸지 않고 멈춘다.
+# 사용법: install.sh [--dry-run]   --dry-run이면 아무것도 빌드·쓰지 않고 설치 대상 경로만 출력한다.
 set -eu
+
+dry_run=0
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run | -n) dry_run=1 ;;
+    -h | --help)
+      echo "사용법: $0 [--dry-run]"
+      exit 0
+      ;;
+    *) echo "steward 설치: 알 수 없는 인자입니다: $arg (사용법: $0 [--dry-run])" >&2; exit 2 ;;
+  esac
+done
 
 case "$(uname -s)" in
   Darwin) os=darwin ;;
@@ -15,6 +30,70 @@ case "$(uname -m)" in
   *) echo "steward 설치: 지원하지 않는 아키텍처입니다: $(uname -m) (amd64·arm64만 지원)" >&2; exit 1 ;;
 esac
 
+root=$(cd "$(dirname "$0")/.." && pwd)
+install_dir=${STEWARD_INSTALL_DIR:-"$HOME/.local/bin"}
+skill_src="$root/skills/cos"
+skill_dir=${STEWARD_SKILL_DIR:-"$HOME/.claude/skills/cos"}
+
+# check_target은 설치 대상이 일반 파일(또는 일반 파일을 가리키는 링크)이거나 없을 때만 통과시킨다.
+# 디렉터리·디렉터리를 가리키는 링크면 mv가 그 안으로 옮기고 성공으로 보고하므로 바꾸기 전에 멈춘다.
+check_target() {
+  if [ -f "$1" ]; then
+    return 0
+  fi
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    return 0
+  fi
+  if [ -d "$1" ]; then
+    echo "steward 설치: 설치 대상이 디렉터리(또는 디렉터리를 가리키는 링크)입니다: $1 (옮기거나 지운 뒤 다시 실행하세요)" >&2
+  else
+    echo "steward 설치: 설치 대상이 일반 파일이 아닙니다: $1 (옮기거나 지운 뒤 다시 실행하세요)" >&2
+  fi
+  exit 1
+}
+
+# 바꾸기 전에 모든 설치 대상을 검사한다(일부만 설치된 채 멈추지 않게).
+check_target "$install_dir/steward"
+check_target "$install_dir/steward-open"
+for f in "$skill_src"/*; do
+  [ -f "$f" ] || continue
+  check_target "$skill_dir/$(basename "$f")"
+done
+
+# backup_file은 $1을 `<파일>.bak.<시각>`으로 복사한다. 그 이름이 이미 있으면 `.1`, `.2`…를 붙인다.
+# 이름은 noclobber(set -C) 리다이렉션으로 원자적으로 만들어 기존 백업을 절대 덮어쓰지 않는다. 만든 이름을 출력한다.
+backup_file() {
+  base="$1.bak.$(date +%Y%m%d%H%M%S)"
+  bak=$base
+  n=0
+  until (set -C; : >"$bak") 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 1000 ]; then
+      echo "steward 설치: 백업 이름을 만들 수 없습니다: $base" >&2
+      exit 1
+    fi
+    bak="$base.$n"
+  done
+  cp -p "$1" "$bak"
+  printf '%s\n' "$bak"
+}
+
+if [ "$dry_run" -eq 1 ]; then
+  echo "steward 설치(dry-run): 아무것도 쓰지 않습니다. 설치 대상:"
+  echo "  $install_dir/steward"
+  echo "  $install_dir/steward-open"
+  for f in "$skill_src"/*; do
+    [ -f "$f" ] || continue
+    dst="$skill_dir/$(basename "$f")"
+    if [ -f "$dst" ] && ! cmp -s "$f" "$dst"; then
+      echo "  $dst (기존 파일 백업 후 덮어씀)"
+    else
+      echo "  $dst"
+    fi
+  done
+  exit 0
+fi
+
 if ! command -v go >/dev/null 2>&1; then
   echo "steward 설치: Go가 설치되어 있지 않습니다." >&2
   echo "  macOS: brew install go" >&2
@@ -22,22 +101,53 @@ if ! command -v go >/dev/null 2>&1; then
   exit 1
 fi
 
-root=$(cd "$(dirname "$0")/.." && pwd)
-install_dir=${STEWARD_INSTALL_DIR:-"$HOME/.local/bin"}
 version=$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)
 
 echo "steward 빌드: $os/$arch ($version)"
 mkdir -p "$install_dir"
 tmp=$(mktemp "$install_dir/.steward.XXXXXX")
-trap 'rm -f "$tmp"' EXIT INT TERM
+tmp_open=$(mktemp "$install_dir/.steward-open.XXXXXX")
+trap 'rm -f "$tmp" "$tmp_open"' EXIT INT TERM
 
 (cd "$root" && GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$tmp" ./cmd/steward)
 chmod 0755 "$tmp"
+cp "$root/scripts/steward-open" "$tmp_open"
+chmod 0755 "$tmp_open"
+# 빌드하는 동안 바뀌었을 수 있으므로 옮기기 직전에 다시 검사한다.
+check_target "$install_dir/steward"
+check_target "$install_dir/steward-open"
 mv -f "$tmp" "$install_dir/steward"
+mv -f "$tmp_open" "$install_dir/steward-open"
 trap - EXIT INT TERM
 
 echo "설치했습니다: $install_dir/steward"
+echo "설치했습니다: $install_dir/steward-open"
+
+# 스킬 설치: 백업 파일은 SKILL.md가 아닌 이름으로 같은 폴더에 두어 스킬로 다시 읽히지 않게 한다.
+mkdir -p "$skill_dir"
+for f in "$skill_src"/*; do
+  [ -f "$f" ] || continue
+  dst="$skill_dir/$(basename "$f")"
+  check_target "$dst"
+  if [ -f "$dst" ]; then
+    if cmp -s "$f" "$dst"; then
+      echo "변경 없음: $dst"
+      continue
+    fi
+    bak=$(backup_file "$dst")
+    echo "백업했습니다: $bak"
+  fi
+  tmp_skill=$(mktemp "$skill_dir/.skill.XXXXXX")
+  cp "$f" "$tmp_skill"
+  chmod 0644 "$tmp_skill"
+  mv -f "$tmp_skill" "$dst"
+  echo "설치했습니다: $dst"
+done
+
 "$install_dir/steward" version
+if ! command -v zsh >/dev/null 2>&1; then
+  echo "참고: steward-open은 zsh 스크립트입니다. zsh가 없으면 실행되지 않습니다(steward 본체는 상관없음)." >&2
+fi
 
 case ":$PATH:" in
   *":$install_dir:"*) ;;

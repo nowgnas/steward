@@ -1,0 +1,421 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/nowgnas/steward/internal/state"
+)
+
+func runStart(appExists func(string) bool, args ...string) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr,
+		now: func() time.Time { return fixedNow }, appExists: appExists}
+	code := a.run(append([]string{"worker", "start"}, args...))
+	return code, stdout.String(), stderr.String()
+}
+
+// startEnv는 worktree "job"(codex, 모델 없음)·"job2"(claude, 모델 기록)의 워커 기록과 notes/ 아래 지시문을 만든다.
+func startEnv(t *testing.T) (wt, bin, prompt string) {
+	t.Helper()
+	wt, bin = workerEnv(t)
+	repo := filepath.Join(filepath.Dir(filepath.Dir(wt)), "repo")
+	if code, _, stderr := runApp("", "wt", "create", "job2", "--repo", repo); code != exitOK {
+		t.Fatalf("wt create job2: %s", stderr)
+	}
+	for _, args := range [][]string{
+		{"worker", "add", "job", "--cli", "codex"},
+		{"worker", "add", "job2", "--cli", "claude", "--model", "claude-sonnet-5-5"},
+	} {
+		if code, _, stderr := runAt(fixedNow, args...); code != exitOK {
+			t.Fatalf("%v: %s", args, stderr)
+		}
+	}
+	notes := filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "notes")
+	if err := os.MkdirAll(notes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prompt = filepath.Join(notes, "job.md")
+	if err := os.WriteFile(prompt, []byte("# 작업\n'인용' \"따옴표\" $(rm -rf /) 줄바꿈\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return wt, bin, prompt
+}
+
+// TestWorkerStartDryRun은 codex·claude × headless·terminal 조립 결과와 모델 폴백, 실행하지 않음을 확인한다.
+func TestWorkerStartDryRun(t *testing.T) {
+	_, _, prompt := startEnv(t)
+	t.Setenv("STEWARD_TERMINAL", "")
+	stateDir := os.Getenv("STEWARD_STATE_DIR")
+	onlyGhostty := func(p string) bool { return strings.Contains(p, "Ghostty") }
+	all := func(string) bool { return true }
+
+	cases := []struct {
+		name   string
+		exists func(string) bool
+		args   []string
+		want   []string
+	}{
+		{"codex headless 모델 폴백", nil, []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
+			"모델:     gpt-6.1-sol (출처: route 추천(default))",
+			"명령:     codex exec -m gpt-6.1-sol --sandbox workspace-write '# 작업\n'\\''인용'\\'' \"따옴표\" $(rm -rf /) 줄바꿈'",
+			"로그:     " + filepath.Join(stateDir, "logs", "job.log"),
+		}},
+		{"claude headless 기록 모델", nil, []string{"job2", "--prompt-file", prompt, "--mode", "headless", "--dry-run"}, []string{
+			"모델:     claude-sonnet-5-5 (출처: 워커 기록)",
+			"명령:     claude -p '# 작업",
+			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits",
+		}},
+		{"codex terminal Rex", all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
+			"모드:     terminal (rex)",
+			"worker run --cli codex --dir ",
+			`-- codex -m gpt-6.1-sol "$(cat '` + filepath.Join(stateDir, "prompts", "job-<실행 시각>.md") + `')"`,
+			"실행기:   osascript -e ",
+			"Rex Beta",
+		}},
+		{"claude terminal Ghostty 폴백", onlyGhostty, []string{"job2", "--dry-run", "--prompt-file", prompt, "--mode", "terminal"}, []string{
+			"모드:     terminal (ghostty)",
+			`-- claude --model claude-sonnet-5-5 "$(cat '`,
+			"실행기:   open -na /Applications/Ghostty.app --args --title=worker:job2",
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, stderr := runStart(tc.exists, tc.args...)
+			if code != exitOK {
+				t.Fatalf("code=%d stderr=%q", code, stderr)
+			}
+			t.Logf("dry-run 출력:\n%s", out)
+			for _, w := range tc.want {
+				if !strings.Contains(out, w) {
+					t.Errorf("출력에 %q 없음:\n%s", w, out)
+				}
+			}
+		})
+	}
+	// dry-run은 로그·지시문 사본을 만들지 않는다.
+	for _, d := range []string{"logs", "prompts"} {
+		if _, err := os.Stat(filepath.Join(stateDir, d)); !os.IsNotExist(err) {
+			t.Errorf("dry-run이 %s를 만들었습니다: %v", d, err)
+		}
+	}
+}
+
+func TestWorkerStartRejects(t *testing.T) {
+	wt, _, prompt := startEnv(t)
+	stateDir := os.Getenv("STEWARD_STATE_DIR")
+	outside := filepath.Join(t.TempDir(), "p.md")
+	os.WriteFile(outside, []byte("x"), 0o600)
+	inState := filepath.Join(stateDir, "workers.json")
+	inWorktree := filepath.Join(wt, "p.md")
+	os.WriteFile(inWorktree, []byte("x"), 0o600)
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "agyjob", "--cli", "agy", "--worktree", wt); code != exitOK {
+		t.Fatalf("worker add agy: %s", stderr)
+	}
+	cases := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"notes 밖 파일", []string{"job", "--prompt-file", outside, "--dry-run"}, exitUsage},
+		{"상태 폴더의 다른 파일", []string{"job", "--prompt-file", inState, "--dry-run"}, exitUsage},
+		{"worktree 안 파일", []string{"job", "--prompt-file", inWorktree, "--dry-run"}, exitUsage},
+		{"..로 빠져나감", []string{"job", "--prompt-file", filepath.Join(stateDir, "notes", "..", "workers.json"), "--dry-run"}, exitUsage},
+		{"--prompt-file 없음", []string{"job", "--dry-run"}, exitUsage},
+		{"모르는 모드", []string{"job", "--prompt-file", prompt, "--mode", "bg"}, exitUsage},
+		{"agy는 지원 안 함", []string{"agyjob", "--prompt-file", prompt, "--dry-run"}, exitUsage},
+		{"기록 없는 워커", []string{"nope", "--prompt-file", prompt, "--dry-run"}, exitError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if code, _, stderr := runStart(nil, tc.args...); code != tc.want {
+				t.Fatalf("code=%d, want %d (stderr=%q)", code, tc.want, stderr)
+			}
+		})
+	}
+}
+
+// TestWorkerStartHeadless는 headless 실행이 worker run 경로로 worktree에서 워커를 돌리고, 출력은 로그에 남기며,
+// 모델 미지원 오류를 한도와 구분해 알리는지(쿨다운 기록 없음) 확인한다.
+func TestWorkerStartHeadless(t *testing.T) {
+	_, bin, prompt := startEnv(t)
+	writeScript(t, bin, "codex", `pwd; for a in "$@"; do printf '[%s]\n' "$a"; done
+echo "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account." >&2; exit 1`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	stateDir := os.Getenv("STEWARD_STATE_DIR")
+
+	code, out, stderr := runStart(nil, "job", "--prompt-file", prompt)
+	if code != 1 {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stderr, "codex 모델 오류") || !strings.Contains(stderr, "steward worker update job --model") || strings.Contains(stderr, "쿨다운을 기록했습니다") {
+		t.Fatalf("모델 오류 안내가 없습니다: %q", stderr)
+	}
+	logPath := filepath.Join(stateDir, "logs", "job.log")
+	if !strings.Contains(out, logPath) || !strings.Contains(out, "종료 코드 1") {
+		t.Fatalf("stdout=%q", out)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	for _, w := range []string{"[exec]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업\n'인용' \"따옴표\" $(rm -rf /) 줄바꿈]", "/job\n", "model is not supported", "=== 종료 코드 1 ==="} {
+		if !strings.Contains(log, w) {
+			t.Errorf("로그에 %q 없음:\n%s", w, log)
+		}
+	}
+	if limits, err := os.ReadFile(filepath.Join(stateDir, "limits.json")); err == nil && strings.Contains(string(limits), "codex") {
+		t.Fatalf("모델 미지원은 쿨다운으로 기록하지 않아야 함: %s", limits)
+	}
+	if ev, _ := readEvents(t); !strings.Contains(ev, "모델 미지원") {
+		t.Fatalf("이벤트에 모델 미지원이 없습니다: %s", ev)
+	}
+}
+
+// setWorkerPID는 워커 기록 slug의 PID를 바꾼다.
+func setWorkerPID(t *testing.T, slug string, pid int) {
+	t.Helper()
+	err := state.Open(os.Getenv("STEWARD_STATE_DIR")).UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
+		for i := range cur {
+			if cur[i].Slug == slug {
+				cur[i].PID = pid
+			}
+		}
+		return cur, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func workerPID(t *testing.T, slug string) int {
+	t.Helper()
+	list, err := state.Open(os.Getenv("STEWARD_STATE_DIR")).ListWorkers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range list {
+		if w.Slug == slug {
+			return w.PID
+		}
+	}
+	t.Fatalf("워커 기록 %s 없음", slug)
+	return 0
+}
+
+// deadPID는 이미 끝난 프로세스의 PID를 돌려준다.
+func deadPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	return cmd.Process.Pid
+}
+
+// TestWorkerStartRejectsRunning은 기록된 PID가 살아 있거나 다른 실행이 잠금을 쥐고 있으면 worker start·run이
+// 거부되고, 죽은 PID는 막지 않으며, 실행이 끝나면 잠금과 PID가 풀리는지 확인한다.
+func TestWorkerStartRejectsRunning(t *testing.T) {
+	wt, bin, prompt := startEnv(t)
+	writeScript(t, bin, "codex", `echo ran >> "$STEWARD_TEST_RAN"`)
+	ran := filepath.Join(t.TempDir(), "ran")
+	t.Setenv("STEWARD_TEST_RAN", ran)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	t.Setenv("STEWARD_TERMINAL", "")
+	stateDir := os.Getenv("STEWARD_STATE_DIR")
+	store := state.Open(stateDir)
+	all := func(string) bool { return true }
+
+	// 살아 있는 PID(이 테스트 프로세스)가 기록돼 있으면 headless·terminal 모두 거부한다.
+	setWorkerPID(t, "job", os.Getpid())
+	for _, mode := range []string{"headless", "terminal"} {
+		code, _, stderr := runStart(all, "job", "--prompt-file", prompt, "--mode", mode)
+		if code != exitError || !strings.Contains(stderr, "실행 중") {
+			t.Fatalf("%s: 살아 있는 PID인데 code=%d stderr=%q", mode, code, stderr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "prompts")); !os.IsNotExist(err) {
+		t.Fatalf("거부된 terminal 시작이 지시문 사본을 만들었습니다: %v", err)
+	}
+	// worker run을 직접 실행해도 같은 worktree의 살아 있는 PID를 보고 거부한다.
+	code, _, stderr := runApp("", "worker", "run", "--cli", "codex", "--dir", wt, "--", "codex")
+	if code != exitError || !strings.Contains(stderr, "실행 중") {
+		t.Fatalf("worker run: code=%d stderr=%q", code, stderr)
+	}
+
+	// 다른 실행이 잠금을 쥐고 있으면(확인과 PID 기록 사이 경쟁) 거부한다.
+	setWorkerPID(t, "job", deadPID(t))
+	lock, err := store.TryRunLock(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr = runStart(nil, "job", "--prompt-file", prompt)
+	if code != exitError || !strings.Contains(stderr, "이미 실행 중") {
+		t.Fatalf("잠금 중인데 code=%d stderr=%q", code, stderr)
+	}
+	code, _, stderr = runApp("", "worker", "run", "--cli", "codex", "--dir", wt, "--", "codex")
+	if code != exitError || !strings.Contains(stderr, "이미 실행 중") {
+		t.Fatalf("잠금 중 worker run: code=%d stderr=%q", code, stderr)
+	}
+	lock.Release()
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Fatalf("거부된 실행이 워커를 띄웠습니다: %v", err)
+	}
+
+	// 죽은 PID는 막지 않고, 실행이 끝나면 PID가 지워지고 잠금이 풀린다.
+	if code, _, stderr := runStart(nil, "job", "--prompt-file", prompt); code != exitOK {
+		t.Fatalf("죽은 PID인데 거부: code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat(ran); err != nil {
+		t.Fatalf("워커가 실행되지 않았습니다: %v", err)
+	}
+	if pid := workerPID(t, "job"); pid != 0 {
+		t.Fatalf("종료 후 PID가 남았습니다: %d", pid)
+	}
+	lock, err = store.TryRunLock(wt)
+	if err != nil {
+		t.Fatalf("종료 후 잠금이 풀리지 않았습니다: %v", err)
+	}
+	lock.Release()
+}
+
+// TestWorkerStartForwardsSignals는 headless worker start 중 steward가 받은 SIGTERM·SIGHUP이 워커 프로세스에
+// 전달되고, steward는 죽지 않고 워커 종료를 기다려 종료 코드를 돌려주며, 워커 기록의 PID가 0으로 정리되고
+// 실행 잠금이 풀리는지 확인한다.
+func TestWorkerStartForwardsSignals(t *testing.T) {
+	wt, bin, prompt := startEnv(t)
+	// 워커는 신호 trap을 건 뒤 자기 PID를 started 파일에 원자적으로 남기고, 받은 신호 이름을 sig 파일에 쓰고 끝난다.
+	writeScript(t, bin, "codex", `trap 'echo TERM >> "$STEWARD_TEST_SIG"; exit 143' TERM
+trap 'echo HUP >> "$STEWARD_TEST_SIG"; exit 129' HUP
+echo $$ > "$STEWARD_TEST_STARTED.tmp" && mv "$STEWARD_TEST_STARTED.tmp" "$STEWARD_TEST_STARTED"
+i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+echo TIMEOUT >> "$STEWARD_TEST_SIG"`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	store := state.Open(os.Getenv("STEWARD_STATE_DIR"))
+
+	for _, tc := range []struct {
+		sig  syscall.Signal
+		name string
+		code int
+	}{
+		{syscall.SIGTERM, "TERM", 128 + int(syscall.SIGTERM)},
+		{syscall.SIGHUP, "HUP", 128 + int(syscall.SIGHUP)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			started, sigFile := filepath.Join(dir, "started"), filepath.Join(dir, "sig")
+			t.Setenv("STEWARD_TEST_STARTED", started)
+			t.Setenv("STEWARD_TEST_SIG", sigFile)
+
+			done := make(chan int, 1)
+			go func() {
+				code, _, _ := runStart(nil, "job", "--prompt-file", prompt)
+				done <- code
+			}()
+			// 워커가 trap을 건 뒤 남긴 PID와 워커 기록의 PID가 같아질 때까지 기다린다. 기록된 PID는
+			// signal.Notify 뒤 워커 시작 직후에만 쓰이므로, 이때 보내는 신호는 반드시 steward가 받아 넘긴다.
+			var pid int
+			deadline := time.Now().Add(15 * time.Second)
+			for {
+				if b, err := os.ReadFile(started); err == nil {
+					if p, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && p > 0 && workerPID(t, "job") == p {
+						pid = p
+						break
+					}
+				}
+				select {
+				case code := <-done:
+					t.Fatalf("신호를 보내기 전에 끝났습니다: code=%d", code)
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("워커가 시작되지 않았거나 PID가 기록되지 않았습니다")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			if err := syscall.Kill(os.Getpid(), tc.sig); err != nil {
+				t.Fatal(err)
+			}
+			var code int
+			select {
+			case code = <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("신호를 보낸 뒤 워커가 끝나지 않았습니다(신호가 전달되지 않음)")
+			}
+			if code != tc.code {
+				t.Fatalf("종료 코드 = %d, want %d", code, tc.code)
+			}
+			b, err := os.ReadFile(sigFile)
+			if err != nil || strings.TrimSpace(string(b)) != tc.name {
+				t.Fatalf("워커가 받은 신호 = %q (err %v), want %s", b, err, tc.name)
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("워커 프로세스 %d가 남아 있습니다: %v", pid, err)
+			}
+			if got := workerPID(t, "job"); got != 0 {
+				t.Fatalf("종료 후 PID가 남았습니다: %d", got)
+			}
+			lock, err := store.TryRunLock(wt)
+			if err != nil {
+				t.Fatalf("종료 후 잠금이 풀리지 않았습니다: %v", err)
+			}
+			lock.Release()
+		})
+	}
+}
+
+// TestWorkerStartConcurrent는 headless 워커가 실행 중일 때 같은 slug의 두 번째 start가 거부되고,
+// 첫 실행이 끝나면 잠금·PID가 풀려 다시 시작할 수 있는지 확인한다.
+func TestWorkerStartConcurrent(t *testing.T) {
+	_, bin, prompt := startEnv(t)
+	dir := t.TempDir()
+	started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
+	t.Setenv("STEWARD_TEST_STARTED", started)
+	t.Setenv("STEWARD_TEST_RELEASE", release)
+	writeScript(t, bin, "codex", `: > "$STEWARD_TEST_STARTED"
+i=0; while [ ! -e "$STEWARD_TEST_RELEASE" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+
+	done := make(chan int, 1)
+	go func() {
+		code, _, _ := runStart(nil, "job", "--prompt-file", prompt)
+		done <- code
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil && workerPID(t, "job") > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			os.WriteFile(release, nil, 0o600)
+			t.Fatal("첫 워커가 시작되지 않았습니다")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	code, _, stderr := runStart(nil, "job", "--prompt-file", prompt)
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code != exitError || !strings.Contains(stderr, "실행 중") {
+		t.Fatalf("실행 중인데 두 번째 start: code=%d stderr=%q", code, stderr)
+	}
+	if first := <-done; first != exitOK {
+		t.Fatalf("첫 실행 code=%d", first)
+	}
+	if pid := workerPID(t, "job"); pid != 0 {
+		t.Fatalf("종료 후 PID가 남았습니다: %d", pid)
+	}
+	if code, _, stderr := runStart(nil, "job", "--prompt-file", prompt); code != exitOK {
+		t.Fatalf("종료 후 다시 시작: code=%d stderr=%q", code, stderr)
+	}
+}

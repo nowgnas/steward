@@ -15,8 +15,9 @@ const (
 	CLICodex  = config.CLICodex
 	CLIAgy    = config.CLIAgy
 
+	// ModelCodex는 ChatGPT 계정 codex에서도 쓸 수 있는 모델이다(gpt-6-sol은 ChatGPT 계정에서 미지원).
 	ModelClaude = "claude-opus-5-5"
-	ModelCodex  = "gpt-6-sol"
+	ModelCodex  = "gpt-6.1-sol"
 	ModelAgy    = "agy-run"
 )
 

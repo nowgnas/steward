@@ -70,6 +70,19 @@ func TestRunDetectsLimit(t *testing.T) {
 	}
 }
 
+// TestRunDetectsUnsupportedModel은 모델 미지원 오류를 한도와 구분해 감지하는지 확인한다.
+// 같은 출력에 한도 문구가 함께 있어도 쿨다운(Limited)으로 보지 않는다.
+func TestRunDetectsUnsupportedModel(t *testing.T) {
+	msg := `The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account.`
+	res, _, _ := runFake(t, `echo "rate limit info: ok" >&2; echo "`+msg+`" >&2; exit 1`, false)
+	if !res.ModelUnsupported || res.Limited || res.Match != msg {
+		t.Fatalf("결과 = %+v", res)
+	}
+	if res, _, _ := runFake(t, `echo "`+msg+`"; exit 0`, false); res.ModelUnsupported {
+		t.Fatalf("성공 종료면 검사하지 않아야 함: %+v", res)
+	}
+}
+
 func TestRunPassesOutputThrough(t *testing.T) {
 	_, out, errOut := runFake(t, `echo hello; echo oops >&2; exit 0`, false)
 	if out != "hello\n" || errOut != "oops\n" {

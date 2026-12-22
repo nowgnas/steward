@@ -86,7 +86,7 @@ func TestExitCodes(t *testing.T) {
 func TestRouteReviewImplAgy(t *testing.T) {
 	isolate(t)
 	code, out, _ := runApp("", "route", "--task", "review", "--impl", "agy", "--json")
-	want := `{"task":"review","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6-sol"}]}` + "\n"
+	want := `{"task":"review","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6.1-sol"}]}` + "\n"
 	if code != exitOK || out != want {
 		t.Fatalf("code=%d out=%q, want %q", code, out, want)
 	}
