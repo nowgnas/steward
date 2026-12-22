@@ -745,3 +745,76 @@ func TestOpenErrNotRepoOnlyOutsideRepo(t *testing.T) {
 		t.Fatalf("git이 없으면 ErrNotRepo가 아니어야 함: %v", err)
 	}
 }
+
+// TestCleanIncludeFresh는 --include-fresh가 기록으로 확인한 새 worktree만 정리하고,
+// 추정·완료 아닌 워커가 쓰는 worktree는 그대로 두는지 확인한다.
+func TestCleanIncludeFresh(t *testing.T) {
+	sc := buildScenario(t)
+	ctx := context.Background()
+	store := state.Open(sc.stateDir)
+	setWorker := func(status string) {
+		t.Helper()
+		err := store.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+			if status == "" {
+				return nil, nil
+			}
+			return []state.Worker{{Slug: "fresh", CLI: "codex", Status: status, Worktree: sc.paths["fresh"],
+				RepoRoot: sc.repo, Branch: "steward/fresh"}}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	decide := func(opts CleanOptions) map[string]CleanItem {
+		t.Helper()
+		rep, err := sc.m.CleanWith(ctx, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return byBranch(rep.Items, func(i CleanItem) string { return i.Branch })
+	}
+
+	items := decide(CleanOptions{IncludeFresh: true})
+	if it := items["steward/fresh"]; it.Action != ActionRemove || !strings.Contains(it.Reason, "--include-fresh") {
+		t.Errorf("기록으로 확인한 새 worktree는 정리 대상: %+v", it)
+	}
+	if it := items["steward/manual"]; it.Action != ActionSkip || !strings.Contains(it.Reason, "추정") {
+		t.Errorf("기록 없는 추정은 --include-fresh로도 건너뜀: %+v", it)
+	}
+	for _, b := range []string{"steward/dirty-tracked", "steward/dirty-untracked", "steward/locked", "steward/unmerged", "feature/other"} {
+		if items[b].Action != ActionSkip {
+			t.Errorf("%s는 그대로 건너뛰어야 함: %+v", b, items[b])
+		}
+	}
+	if it := decide(CleanOptions{})["steward/fresh"]; it.Action != ActionSkip {
+		t.Errorf("옵션 없으면 기존처럼 건너뜀: %+v", it)
+	}
+
+	for _, status := range []string{"running", "review", "blocked", "waiting"} {
+		setWorker(status)
+		if it := decide(CleanOptions{IncludeFresh: true})["steward/fresh"]; it.Action != ActionSkip || !strings.Contains(it.Reason, "워커 fresh가 "+status) {
+			t.Errorf("%s 워커가 쓰는 worktree는 건너뜀: %+v", status, it)
+		}
+	}
+	setWorker("done")
+	if it := decide(CleanOptions{IncludeFresh: true})["steward/fresh"]; it.Action != ActionRemove {
+		t.Errorf("완료된 워커의 worktree는 정리 대상: %+v", it)
+	}
+
+	rep, err := sc.m.CleanWith(ctx, CleanOptions{Apply: true, IncludeFresh: true})
+	if err != nil || rep.Failed != 0 {
+		t.Fatalf("apply: err=%v %+v", err, rep)
+	}
+	if _, err := os.Stat(sc.paths["fresh"]); !os.IsNotExist(err) {
+		t.Errorf("fresh 폴더가 남음: %v", err)
+	}
+	if out := run(t, sc.repo, "branch", "--list", "steward/fresh"); strings.TrimSpace(out) != "" {
+		t.Errorf("steward/fresh 브랜치가 남음: %q", out)
+	}
+	if _, ok, _ := store.GetWorktree(sc.repo, "steward/fresh"); ok {
+		t.Error("상태 기록이 남음")
+	}
+	if _, err := os.Stat(sc.paths["manual"]); err != nil {
+		t.Errorf("추정 worktree는 지우면 안 됨: %v", err)
+	}
+}

@@ -61,6 +61,7 @@ func TestExitCodes(t *testing.T) {
 		{"read에 --impl", []string{"route", "--task", "read", "--impl", "agy"}, exitUsage},
 		{"모르는 옵션", []string{"route", "--bogus"}, exitUsage},
 		{"wt 잘못된 slug", []string{"wt", "create", "Bad_Slug"}, exitUsage},
+		{"include-fresh는 clean에서만", []string{"wt", "list", "--include-fresh"}, exitUsage},
 		{"hook 하위 명령 없음", []string{"hook"}, exitUsage},
 		{"git 저장소 아님", []string{"wt", "list", "--repo", t.TempDir()}, exitError},
 		{"route live", []string{"route", "--task", "impl", "--live"}, exitOK},
