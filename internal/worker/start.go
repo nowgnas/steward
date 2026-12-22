@@ -111,11 +111,14 @@ func ReadPrompt(notesDir, path string) (string, string, error) {
 // StartArgv는 worker start가 실행할 워커 명령과 그 안의 지시문 위치(인덱스)를 돌려준다.
 //
 //   - codex headless: codex exec -m <모델> --sandbox workspace-write <지시문>
-//   - claude headless: claude -p <지시문> --model <모델> --permission-mode acceptEdits
-//     (지시문은 --allowedTools 같은 가변 인자 옵션이 뒤에 붙어도 먹히지 않게 -p 바로 뒤에 둔다)
+//   - claude headless: claude -p <지시문> --model <모델> --permission-mode acceptEdits --allowedTools <목록>
+//     (지시문은 --allowedTools·--add-dir 같은 가변 인자 옵션에 먹히지 않게 -p 바로 뒤에 둔다)
 //   - codex terminal: codex -m <모델> <지시문>
 //   - claude terminal: claude --model <모델> <지시문>
-func StartArgv(cli, mode, model, prompt string) ([]string, int, error) {
+//
+// tools는 claude headless에만 쉼표로 이어 `--allowedTools` 값 하나로 붙인다(비어 있으면 붙이지 않음).
+// 호출하는 쪽은 WorkerAllowedTools로 기본값·설정 workerAllowedTools 중 하나를 골라 넘긴다.
+func StartArgv(cli, mode, model, prompt string, tools []string) ([]string, int, error) {
 	if !ValidModel(model) {
 		return nil, 0, fmt.Errorf("%w: 모델 이름 %q", ErrStartUnsupported, model)
 	}
@@ -123,7 +126,11 @@ func StartArgv(cli, mode, model, prompt string) ([]string, int, error) {
 	case cli == config.CLICodex && mode == ModeHeadless:
 		return []string{cli, "exec", "-m", model, "--sandbox", "workspace-write", prompt}, 6, nil
 	case cli == config.CLIClaude && mode == ModeHeadless:
-		return []string{cli, "-p", prompt, "--model", model, "--permission-mode", "acceptEdits"}, 2, nil
+		argv := []string{cli, "-p", prompt, "--model", model, "--permission-mode", "acceptEdits"}
+		if len(tools) > 0 {
+			argv = append(argv, "--allowedTools", strings.Join(tools, ","))
+		}
+		return argv, 2, nil
 	case cli == config.CLICodex && mode == ModeTerminal:
 		return []string{cli, "-m", model, prompt}, 3, nil
 	case cli == config.CLIClaude && mode == ModeTerminal:
@@ -139,6 +146,57 @@ func StartArgv(cli, mode, model, prompt string) ([]string, int, error) {
 		return nil, 0, fmt.Errorf("%w: --mode %q (가능한 값: %s, %s)", ErrStartUnsupported, mode, ModeHeadless, ModeTerminal)
 	}
 	return nil, 0, fmt.Errorf("%w: CLI %q (claude·codex·cursor만 띄울 수 있습니다)", ErrStartUnsupported, cli)
+}
+
+// DefaultClaudeAllowedTools는 claude 헤드리스 워커(`worker start`)에 기본으로 허용하는 Bash 명령이다.
+// `--permission-mode acceptEdits`는 파일 편집만 자동 허용하므로, -p 모드에서 검증(make·go)과
+// 로컬 커밋(git add·commit)이 승인 대기로 거부되지 않게 한다. git push는 넣지 않는다.
+// 관리 세션 hook용 설정 allowedTools와는 관계없다.
+//
+// 기본값은 Go 저장소를 예로 든 것이다. 다른 저장소는 설정 workerAllowedTools.claude로 통째로 바꾼다.
+// 검증 명령은 고정 인자로 둬(`go test ./...`, `gofmt -l .`) 옵션을 덧붙여 다른 실행 파일(`go test -exec`,
+// `go vet -vettool`)이나 바깥 경로를 쓰는 여지를 줄인다. 임의 옵션을 받는 `make fmt`·`gofmt:*`·`go test:*`는 넣지 않는다.
+// git 조회·add도 고정 인자다. `git diff:*`·`git log:*`·`git show:*`는 `--output=<경로>`로 worktree 밖에 쓸 수 있다.
+// 끝 와일드카드는 커밋 메시지를 받아야 하는 `Bash(git commit -m:*)` 하나뿐이다.
+//
+// 이 목록은 승인 질문을 줄이는 장치일 뿐 격리 경계가 아니다. 알려진 한계:
+//   - `make test`·`go test ./...`는 워커가 쓴 코드(테스트·Makefile)를 실행하므로 그 코드는 무엇이든 할 수 있다.
+//   - `Bash(git commit -m:*)`는 뒤에 `--no-verify` 같은 옵션을 붙이는 것을 막지 못한다.
+//   - `Bash(git commit -m:*)`는 전역 옵션이 앞에 붙은 `git -c k=v commit -m ...`와는 매칭되지 않아 그 형태는 승인 대기가 된다.
+var DefaultClaudeAllowedTools = []string{
+	"Bash(git status)",
+	"Bash(git diff)",
+	"Bash(git diff --stat)",
+	"Bash(git diff --cached)",
+	"Bash(git log --oneline -20)",
+	"Bash(git show --stat HEAD)",
+	"Bash(git add -A)",
+	"Bash(git commit -m:*)",
+	"Bash(make test)",
+	"Bash(make vet)",
+	"Bash(go test ./...)",
+	"Bash(go vet ./...)",
+	"Bash(go build ./...)",
+	"Bash(gofmt -l .)",
+}
+
+// 허용 도구 목록의 출처(dry-run 출력용).
+const (
+	ToolsSourceDefault = "기본값"
+	ToolsSourceConfig  = "설정 workerAllowedTools"
+)
+
+// WorkerAllowedTools는 cli·mode 워커에 `--allowedTools`로 덧붙일 목록과 출처를 돌려준다.
+// claude headless만 덧붙이고(설정 workerAllowedTools.claude가 있으면 기본값 대신 그 목록),
+// 그 밖에는 nil과 빈 출처를 돌려준다. configured는 Load로 검증을 마친 설정 값이다.
+func WorkerAllowedTools(cli, mode string, configured map[string][]string) ([]string, string) {
+	if cli != config.CLIClaude || mode != ModeHeadless {
+		return nil, ""
+	}
+	if tools, ok := configured[cli]; ok {
+		return append([]string{}, tools...), ToolsSourceConfig
+	}
+	return append([]string{}, DefaultClaudeAllowedTools...), ToolsSourceDefault
 }
 
 // forgeStateTimeout은 `forge state path`를 기다리는 최대 시간이다.

@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,6 +176,130 @@ func TestLoadInvalidFileFails(t *testing.T) {
 				t.Fatalf("오류가 나야 함: %s", body)
 			}
 		})
+	}
+}
+
+// TestWorkerAllowedTools는 workerAllowedTools 정상값을 받고, 형식 오류·모르는 CLI 키만 설정 오류로 거부하는지
+// 확인한다. 넓은 권한 항목은 TestWorkerAllowedToolsWarnings에서 경고로 확인한다.
+func TestWorkerAllowedTools(t *testing.T) {
+	setEnv(t, t.TempDir())
+	writeConfig(t, `{"workerAllowedTools": {"claude": ["Bash(make test)", "Bash(git commit:*)", "Read", "Bash(gofmt:*)"]}}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.WorkerAllowedTools["claude"]; len(got) != 4 || got[1] != "Bash(git commit:*)" {
+		t.Fatalf("workerAllowedTools = %q", got)
+	}
+	if len(cfg.AllowedTools) != 0 {
+		t.Fatalf("관리 세션용 allowedTools와 섞임: %q", cfg.AllowedTools)
+	}
+
+	bad := map[string]string{
+		"빈 목록":    `{"claude": []}`,
+		"빈 항목":    `{"claude": ["Bash(make test)", ""]}`,
+		"공백 항목":   `{"claude": ["  "]}`,
+		"앞 공백":    `{"claude": [" Bash(make test)"]}`,
+		"뒤 공백":    `{"claude": ["Bash(make test) "]}`,
+		"탭":       `{"claude": ["Bash(make\ttest)"]}`,
+		"쉼표":      `{"claude": ["Bash(make test),Bash"]}`,
+		"줄바꿈":     `{"claude": ["Bash(make test)\nBash"]}`,
+		"옵션 모양":   `{"claude": ["--dangerously-skip-permissions"]}`,
+		"codex 키": `{"codex": ["Bash(make test)"]}`,
+		"모르는 키":   `{"gemini": ["Bash(make test)"]}`,
+		// 괄호 형식 오류(재리뷰): 닫히지 않음·닫는 괄호 뒤 글자·짝 없는 ')'·이름 없음.
+		"닫는 괄호 없음":   `{"claude": ["Bash(make test"]}`,
+		"여는 괄호만":     `{"claude": ["Bash("]}`,
+		"괄호 뒤 글자":    `{"claude": ["Bash(make test)x"]}`,
+		"괄호 두 덩어리":   `{"claude": ["Bash(ls)(rm -rf .)"]}`,
+		"괄호 뒤 공백 글자": `{"claude": ["Bash(ls) && rm"]}`,
+		"짝 없는 닫는 괄호": `{"claude": ["Bash)"]}`,
+		"안쪽 괄호 미닫힘":  `{"claude": ["Bash(echo (x)"]}`,
+		"도구 이름 없음":   `{"claude": ["(make test)"]}`,
+	}
+	for name, body := range bad {
+		t.Run(name, func(t *testing.T) {
+			setEnv(t, t.TempDir())
+			writeConfig(t, `{"workerAllowedTools": `+body+`}`)
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), "workerAllowedTools") {
+				t.Fatalf("workerAllowedTools 오류가 나야 함: %s → %v", body, err)
+			}
+		})
+	}
+	// 괄호가 한 덩어리로 맞으면(안쪽 괄호 포함) 형식 오류가 아니다.
+	good := []string{"Read", "mcp__forge__gate_run", "Bash(make test)", "Bash(echo (x))", "Bash(git commit -m:*)"}
+	if err := ValidateWorkerAllowedTools(map[string][]string{"claude": good}); err != nil {
+		t.Fatalf("맞는 괄호 형식이 오류: %v", err)
+	}
+}
+
+// TestWorkerAllowedToolsWarnings는 예전에 설정 오류였던 넓은 항목(셸 전체·git push)과 리뷰가 든 우회 사례
+// (`Bash(git * main)`, `Bash(* --version)`)가 이제 로드는 되고 경고만 나는지, 좁은 항목은 경고가 없는지 확인한다.
+func TestWorkerAllowedToolsWarnings(t *testing.T) {
+	warn := map[string]string{ // 항목 → 경고에 들어갈 이유
+		"Bash":                            "셸 명령 전체",
+		"bash":                            "셸 명령 전체",
+		"Bash(*)":                         "셸 명령 전체",
+		"Bash(:*)":                        "셸 명령 전체",
+		"Bash()":                          "셸 명령 전체",
+		"Bash(git push:*)":                "git push",
+		"Bash(git push)":                  "git push",
+		"Bash(git -C . push origin main)": "git push",
+		"Bash(git:*)":                     "git push",
+		"Bash(git pu*)":                   "git push",
+		"Bash(git -c:*)":                  "git push",
+		"Bash(/usr/bin/git:*)":            "git push",
+		"Bash(git * main)":                "와일드카드",
+		"Bash(* --version)":               "와일드카드",
+		"Bash(bash:*)":                    "셸·인터프리터",
+		"Bash(sh -c:*)":                   "셸·인터프리터",
+		"Bash(zsh)":                       "셸·인터프리터",
+		"Bash(env:*)":                     "셸·인터프리터",
+		"Bash(eval:*)":                    "셸·인터프리터",
+		"Bash(python3:*)":                 "셸·인터프리터",
+		"Bash(curl:*)":                    "네트워크",
+		"Bash(wget https://x)":            "네트워크",
+		// `:` 없이 `*`로 끝나는 접두사(재리뷰 누락 사례)와 명령 이름 일부에 붙은 `*`.
+		"Bash(curl*)":        "네트워크",
+		"Bash(cur*)":         "네트워크",
+		"Bash(/usr/bin/cu*)": "네트워크",
+		"Bash(bash*)":        "셸·인터프리터",
+		"Bash(ba*)":          "셸·인터프리터",
+		"Bash(py*)":          "셸·인터프리터",
+		"Bash(gi*)":          "git push",
+		"Bash(git p*)":       "git push",
+	}
+	for item, reason := range warn {
+		t.Run(item, func(t *testing.T) {
+			setEnv(t, t.TempDir())
+			body, _ := json.Marshal(map[string]any{"workerAllowedTools": map[string][]string{"claude": {item}}})
+			writeConfig(t, string(body))
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("경고 항목은 설정 오류가 아니어야 함: %v", err)
+			}
+			got := WorkerAllowedToolsWarnings("claude", cfg.WorkerAllowedTools["claude"])
+			if len(got) != 1 || !strings.Contains(got[0], reason) ||
+				!strings.HasPrefix(got[0], fmt.Sprintf("workerAllowedTools.claude의 %q는 ", item)) {
+				t.Fatalf("경고 = %q, %q가 든 한 줄이어야 함", got, reason)
+			}
+		})
+	}
+	// 리뷰 우회 사례: git 중간 와일드카드는 git push 경고도 함께 낸다(항목별 한 줄).
+	if got := WorkerAllowedToolsWarnings("claude", []string{"Bash(git * main)"}); len(got) != 1 ||
+		!strings.Contains(got[0], "git push") {
+		t.Fatalf("Bash(git * main) 경고 = %q", got)
+	}
+	// 좁은 항목은 경고가 없다(make push-docs처럼 git이 아닌 명령의 push는 git push가 아님).
+	ok := []string{
+		"Read", "WebFetch", "Bash(make test)", "Bash(git commit -m:*)", "Bash(git diff:*)", "Bash(go test ./...)",
+		"Bash(gofmt -l .)", "Bash(npm run test:*)", "Bash(make push-docs)", "Bash(git status)",
+		// `:*`는 단어 경계라 cur 다음 단어만 매칭하고, 둘째 단어 이후의 `*`는 명령 이름이 아니다.
+		"Bash(cur:*)", "Bash(cur *)", "Bash(make t*)", "Bash(go test ./internal/*)",
+	}
+	if got := WorkerAllowedToolsWarnings("claude", ok); len(got) != 0 {
+		t.Fatalf("좁은 항목에 경고: %q", got)
 	}
 }
 

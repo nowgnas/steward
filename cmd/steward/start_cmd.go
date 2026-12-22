@@ -36,11 +36,16 @@ type startPlan struct {
 	mode        string
 	argv        []string // 명령 확인(CheckCommand)에 넘기는 명령
 	promptIdx   int
-	logPath     string // headless
-	term        string // terminal
-	tabCmd      string // terminal
-	snapshot    string // terminal: 지시문 사본 경로(dry-run이면 예정 경로)
-	launcher    []string
+	// tools는 argv에 --allowedTools로 붙인 워커 허용 도구다(claude headless만, 그 밖에는 nil).
+	tools       []string
+	toolsSource string
+	// toolWarnings는 tools 중 넓은 권한을 여는 항목의 경고다(동작은 막지 않음).
+	toolWarnings []string
+	logPath      string // headless
+	term         string // terminal
+	tabCmd       string // terminal
+	snapshot     string // terminal: 지시문 사본 경로(dry-run이면 예정 경로)
+	launcher     []string
 	// forgeStateDir는 쓰기 허용으로 덧붙일 forge 상태 폴더다(없으면 빈 값).
 	forgeStateDir string
 	// gitDirs는 codex에 쓰기 허용으로 덧붙일 worktree의 git 경로다(없으면 nil).
@@ -78,6 +83,10 @@ func (a app) workerStart(args []string) int {
 	if *dryRun {
 		a.printPlan(p)
 		return exitOK
+	}
+	// 넓은 허용 도구는 막지 않고 실행 전에 stderr로 경고만 남긴다.
+	for _, w := range p.toolWarnings {
+		fmt.Fprintf(a.stderr, "steward: 경고: %s\n", w)
 	}
 	if p.mode == worker.ModeTerminal {
 		return a.startTerminal(p)
@@ -129,7 +138,11 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if err != nil {
 		return startPlan{}, err
 	}
-	p.argv, p.promptIdx, err = worker.StartArgv(p.w.CLI, mode, p.model, p.prompt)
+	p.tools, p.toolsSource = worker.WorkerAllowedTools(p.w.CLI, mode, cfg.WorkerAllowedTools)
+	if p.toolsSource == worker.ToolsSourceConfig {
+		p.toolWarnings = config.WorkerAllowedToolsWarnings(p.w.CLI, p.tools)
+	}
+	p.argv, p.promptIdx, err = worker.StartArgv(p.w.CLI, mode, p.model, p.prompt, p.tools)
 	if err != nil {
 		return startPlan{}, err
 	}
@@ -303,6 +316,14 @@ func (a app) printPlan(p startPlan) {
 		fmt.Fprintf(a.stdout, "git:      %s (--add-dir로 쓰기 허용)\n", strings.Join(p.gitDirs, ", "))
 	default:
 		fmt.Fprintln(a.stdout, "git:      없음(덧붙이지 않음)")
+	}
+	if len(p.tools) > 0 {
+		fmt.Fprintf(a.stdout, "tools:    %s (--allowedTools, 출처: %s)\n", strings.Join(p.tools, ", "), p.toolsSource)
+		for _, w := range p.toolWarnings {
+			fmt.Fprintf(a.stdout, "          경고: %s\n", w)
+		}
+	} else {
+		fmt.Fprintf(a.stdout, "tools:    %s %s에는 허용 도구를 덧붙이지 않습니다\n", p.w.CLI, p.mode)
 	}
 	if p.mode == worker.ModeHeadless {
 		fmt.Fprintf(a.stdout, "모드:     %s\n", p.mode)

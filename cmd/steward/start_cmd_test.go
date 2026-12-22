@@ -59,7 +59,9 @@ func TestWorkerStartForgeState(t *testing.T) {
 		}},
 		{"claude headless", []string{"job2", "--prompt-file", prompt, "--dry-run"}, []string{
 			"명령:     claude -p '# 작업",
-			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --add-dir " + forgeDir + "\n",
+			// --allowedTools 값 다음에 forge --add-dir가 온다.
+			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --allowedTools 'Bash(git status),",
+			",Bash(gofmt -l .)' --add-dir " + forgeDir + "\n",
 		}},
 		{"codex terminal", []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
 			"forge:    " + forgeDir + " (--add-dir로 쓰기 허용)",
@@ -283,11 +285,14 @@ func TestWorkerStartDryRun(t *testing.T) {
 			"명령:     codex exec --add-dir ",
 			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업\n'\\''인용'\\'' \"따옴표\" $(rm -rf /) 줄바꿈'",
 			"로그:     " + filepath.Join(stateDir, "logs", "job.log"),
+			"tools:    codex headless에는 허용 도구를 덧붙이지 않습니다\n",
 		}},
 		{"claude headless 기록 모델", nil, []string{"job2", "--prompt-file", prompt, "--mode", "headless", "--dry-run"}, []string{
 			"모델:     claude-sonnet-5-5 (출처: 워커 기록)",
+			"tools:    " + strings.Join(worker.DefaultClaudeAllowedTools, ", ") + " (--allowedTools, 출처: 기본값)\n",
 			"명령:     claude -p '# 작업",
-			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits",
+			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --allowedTools '" +
+				strings.Join(worker.DefaultClaudeAllowedTools, ",") + "'\n",
 		}},
 		{"codex terminal Rex", all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
 			"모드:     terminal (rex)",
@@ -298,6 +303,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 		}},
 		{"claude terminal Ghostty 폴백", onlyGhostty, []string{"job2", "--dry-run", "--prompt-file", prompt, "--mode", "terminal"}, []string{
 			"모드:     terminal (ghostty)",
+			"tools:    claude terminal에는 허용 도구를 덧붙이지 않습니다\n",
 			`-- claude --model claude-sonnet-5-5 "$(cat '`,
 			"실행기:   open -na /Applications/Ghostty.app --args --title=worker:job2",
 		}},
@@ -321,6 +327,92 @@ func TestWorkerStartDryRun(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(stateDir, d)); !os.IsNotExist(err) {
 			t.Errorf("dry-run이 %s를 만들었습니다: %v", d, err)
 		}
+	}
+
+	// 설정 workerAllowedTools.claude가 있으면 기본 목록 대신 그 목록을 붙인다.
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(`{"workerAllowedTools": {"claude": ["Bash(make test)", "Bash(git commit:*)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_CONFIG", cfg)
+	code, out, stderr := runStart(nil, "job2", "--prompt-file", prompt, "--dry-run")
+	if code != exitOK {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	for _, w := range []string{
+		"tools:    Bash(make test), Bash(git commit:*) (--allowedTools, 출처: 설정 workerAllowedTools)\n",
+		"--permission-mode acceptEdits --allowedTools 'Bash(make test),Bash(git commit:*)'\n",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("출력에 %q 없음:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "git status") || strings.Contains(out, "경고") {
+		t.Errorf("설정 목록이 기본값을 대체하지 않았거나 좁은 항목에 경고:\n%s", out)
+	}
+	// 넓은 항목(git push·셸 전체·리뷰 우회 사례)은 막지 않고 tools: 아래 항목별 경고 한 줄로 보인다.
+	if err := os.WriteFile(cfg, []byte(`{"workerAllowedTools": {"claude": ["Bash(git push:*)", "Bash(*)", "Bash(git * main)", "Bash(* --version)", "Bash(curl:*)", "Bash(make test)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr = runStart(nil, "job2", "--prompt-file", prompt, "--dry-run")
+	if code != exitOK || strings.Contains(stderr, "경고") {
+		t.Fatalf("넓은 설정은 경고만: code=%d stderr=%q", code, stderr)
+	}
+	for _, w := range []string{
+		"(--allowedTools, 출처: 설정 workerAllowedTools)\n          경고: workerAllowedTools.claude의 \"Bash(git push:*)\"는 git push",
+		"\n          경고: workerAllowedTools.claude의 \"Bash(*)\"는 셸 명령 전체를 허용합니다\n",
+		"\n          경고: workerAllowedTools.claude의 \"Bash(git * main)\"는 ",
+		"\n          경고: workerAllowedTools.claude의 \"Bash(* --version)\"는 패턴 앞이나 중간의 와일드카드",
+		"\n          경고: workerAllowedTools.claude의 \"Bash(curl:*)\"는 네트워크 명령을 허용합니다\n",
+		"--allowedTools 'Bash(git push:*),Bash(*),Bash(git * main),Bash(* --version),Bash(curl:*),Bash(make test)'",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("출력에 %q 없음:\n%s", w, out)
+		}
+	}
+	if n := strings.Count(out, "경고: "); n != 5 {
+		t.Errorf("경고 %d줄(5줄이어야 함):\n%s", n, out)
+	}
+	// 설정 경고는 dry-run·실행 대상이 아닌 CLI(codex)에는 내지 않는다.
+	if _, out, stderr := runStart(nil, "job", "--prompt-file", prompt, "--dry-run"); strings.Contains(out+stderr, "경고") {
+		t.Errorf("codex 워커에 claude 설정 경고:\n%s%s", out, stderr)
+	}
+	// 형식이 깨진 설정은 띄우지 않고 설정 오류로 끝난다.
+	if err := os.WriteFile(cfg, []byte(`{"workerAllowedTools": {"claude": ["Bash(make test),Bash"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runStart(nil, "job2", "--prompt-file", prompt, "--dry-run"); code != exitError ||
+		!strings.Contains(stderr, "쉼표") {
+		t.Fatalf("쉼표 설정: code=%d stderr=%q", code, stderr)
+	}
+}
+
+// TestWorkerStartToolWarningsStderr는 실제 worker start(claude headless)가 넓은 workerAllowedTools 항목을
+// 막지 않고 실행 전에 stderr로 항목별 경고 한 줄을 남기는지 확인한다.
+func TestWorkerStartToolWarningsStderr(t *testing.T) {
+	_, bin, prompt := startEnv(t)
+	writeScript(t, bin, "claude", `for a in "$@"; do printf '[%s]\n' "$a"; done; exit 0`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(`{"workerAllowedTools": {"claude": ["Bash(curl:*)", "Bash(make test)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_CONFIG", cfg)
+
+	code, _, stderr := runStart(nil, "job2", "--prompt-file", prompt)
+	if code != exitOK {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	want := "steward: 경고: workerAllowedTools.claude의 \"Bash(curl:*)\"는 네트워크 명령을 허용합니다\n"
+	if !strings.Contains(stderr, want) || strings.Count(stderr, "경고") != 1 {
+		t.Fatalf("stderr에 경고 한 줄이 없습니다: %q", stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "logs", "job2.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "[--allowedTools]\n[Bash(curl:*),Bash(make test)]\n") {
+		t.Fatalf("경고 항목도 그대로 넘겨야 함:\n%s", data)
 	}
 }
 
