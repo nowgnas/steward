@@ -48,6 +48,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    - `--mode terminal`(Rex Beta, 없으면 Ghostty 새 탭에 대화형으로, 바로 돌아옴)은 사람이 지켜보거나 이어서 대화해야 한다고 요청한 작업에만 쓴다.
    - 지시문을 명령줄에 직접 넣지 않는다. hook이 줄바꿈과 명령 치환(`$(...)`, 백틱)을 막으므로 반드시 `notes/` 파일에 쓰고 `--prompt-file`로 넘긴다.
    - 워커 CLI를 직접 실행하지 않는다. 직접 인자를 정해야 할 때만 `steward worker run --cli <cli> --dir <worktree 경로> -- <cli> <인자...>`를 쓴다. `--add-dir`는 거부된다. forge 상태 폴더는 steward가 자동으로 허용한다(`worker run`은 `--forge-state`를 붙일 때만). codex의 git 쓰기 경로도 같은 방식이다(`--git-dirs`).
+   - `worker run`은 비대화형에서는 stdin을 넘기지 않는다(필요하면 `--stdin`).
    - `claude -p`의 지시문은 `--allowedTools`처럼 값을 여러 개 받는 옵션보다 **앞에** 둔다(뒤에 두면 지시문이 도구 이름으로 먹힌다). 기본 권한은 `--permission-mode acceptEdits`에 작업에 필요한 도구만 담은 `--allowedTools`(쉼표 구분)를 더해 준다. `worker start`는 이미 `claude -p <지시문> --model <모델> --permission-mode acceptEdits` 순서로 조립하므로, `--allowedTools`가 더 필요할 때만 `worker run`으로 직접 조립한다. 예: `steward worker run --cli claude --dir <worktree> -- claude -p "<한 줄 지시문>" --permission-mode acceptEdits --allowedTools "Bash(make test),Bash(git add:*),Bash(git commit:*)"`.
 6. **검증·리뷰 취합** — 워커의 테스트 결과와 diff를 확인하고, 리뷰는 `steward route --task review --impl <구현 CLI> --live`로 구현과 다른 계열에 맡긴다.
    - 상태 전환: 다른 계열 에이전트에게 교차 리뷰를 맡기면 `steward worker update <slug> --status reviewing`(에이전트 리뷰 중, 확인 필요·알림 없음)으로 바꾼다. 리뷰 결과를 `review format --slug`로 저장해 사람이 볼 차례가 되면 `--status review`(사람 리뷰 대기)로 바꾼다. 리뷰에서 고칠 것이 나와 워커에게 다시 맡기면 `--status running`으로 되돌린다.

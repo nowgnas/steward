@@ -286,6 +286,59 @@ func writeScript(t *testing.T, dir, name, body string) string {
 	return p
 }
 
+// stdin을 EOF까지 읽는 워커로, 열린 파이프 때문에 실행이 멈추지 않는지 확인한다.
+func TestWorkerRunIgnoresOpenPipeStdin(t *testing.T) {
+	wt, bin := workerEnv(t)
+	writeScript(t, bin, "codex", "cat")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	var stdout, stderr bytes.Buffer
+	a := app{stdin: reader, stdout: &stdout, stderr: &stderr}
+	done := make(chan int, 1)
+	go func() {
+		done <- a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt"})
+	}()
+	select {
+	case code := <-done:
+		if code != exitOK || stdout.Len() != 0 {
+			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		// 회귀 시 파이프를 닫아 워커와 복사 goroutine까지 회수한다.
+		writer.Close()
+		<-done
+		t.Fatal("worker run이 열린 stdin의 EOF를 기다림")
+	}
+}
+
+func TestWorkerRunStdinPassesPipeInput(t *testing.T) {
+	wt, bin := workerEnv(t)
+	writeScript(t, bin, "codex", "cat")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	const input = "piped worker instructions\n"
+	written := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(writer, input)
+		writer.Close()
+		written <- err
+	}()
+	var stdout, stderr bytes.Buffer
+	a := app{stdin: reader, stdout: &stdout, stderr: &stderr}
+	code := a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--stdin", "--", "codex", "exec", "prompt"})
+	reader.Close()
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	if code != exitOK || stdout.String() != input {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
 // TestWorkerRunRecordsLimit는 worker run이 한도 오류를 감지해 limits.json에 기록하고 --live가
 // 그 CLI를 건너뛰며, 다음 성공 실행이 쿨다운을 푸는지 확인한다.
 func TestWorkerRunRecordsLimit(t *testing.T) {
