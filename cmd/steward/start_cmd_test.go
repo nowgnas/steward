@@ -53,7 +53,9 @@ func TestWorkerStartForgeState(t *testing.T) {
 	}{
 		{"codex headless", []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
 			"forge:    " + forgeDir + " (--add-dir로 쓰기 허용)",
-			"명령:     codex exec --add-dir " + forgeDir + " -m gpt-6.1-sol --sandbox workspace-write '# 작업",
+			// forge 상태 폴더 다음에 git 쓰기 경로가 온다.
+			"명령:     codex exec --add-dir " + forgeDir + " --add-dir ",
+			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업",
 		}},
 		{"claude headless", []string{"job2", "--prompt-file", prompt, "--dry-run"}, []string{
 			"명령:     claude -p '# 작업",
@@ -61,7 +63,7 @@ func TestWorkerStartForgeState(t *testing.T) {
 		}},
 		{"codex terminal", []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
 			"forge:    " + forgeDir + " (--add-dir로 쓰기 허용)",
-			"--forge-state -- codex -m gpt-6.1-sol \"$(cat ",
+			"--forge-state --git-dirs -- codex -m gpt-6.1-sol \"$(cat ",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,7 +90,7 @@ func TestWorkerStartForgeState(t *testing.T) {
 	if code != exitOK || strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "forge 상태 폴더를 쓰기 허용하지 않습니다") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
-	if strings.Contains(out, "--add-dir") || !strings.Contains(out, "forge:    없음") {
+	if strings.Contains(out, forgeDir) || !strings.Contains(out, "forge:    없음") {
 		t.Fatalf("forge 없이 --add-dir가 들어감:\n%s", out)
 	}
 
@@ -102,8 +104,13 @@ func TestWorkerStartForgeState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := "[exec]\n[--add-dir]\n[" + forgeDir + "]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업"; !strings.Contains(string(data), w) {
-		t.Fatalf("로그에 %q 없음:\n%s", w, data)
+	for _, w := range []string{
+		"[exec]\n[--add-dir]\n[" + forgeDir + "]\n[--add-dir]\n",
+		"/.git/logs]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업",
+	} {
+		if !strings.Contains(string(data), w) {
+			t.Fatalf("로그에 %q 없음:\n%s", w, data)
+		}
 	}
 }
 
@@ -135,6 +142,98 @@ func TestWorkerRunForgeState(t *testing.T) {
 	// 사용자가 넘긴 --add-dir는 (forge 경로여도) 거부한다.
 	if code, _, _ := run("--forge-state", "--", "claude", "--add-dir", forgeDir); code != exitUsage {
 		t.Fatalf("--add-dir 직접 지정: code=%d", code)
+	}
+}
+
+// TestWorkerStartGitDirs는 codex 워커에만 실제 worktree의 git 쓰기 경로(gitdir·objects·refs·logs)를
+// --add-dir로 덧붙이고, 공통 디렉터리 자체·hooks·config는 넣지 않으며, git이 실패하면 경고 한 줄만 남기는지 확인한다.
+func TestWorkerStartGitDirs(t *testing.T) {
+	wt, _, prompt := startEnv(t)
+	t.Setenv("STEWARD_TERMINAL", "")
+	repo, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(filepath.Dir(wt)), "repo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(repo, ".git")
+	want := []string{filepath.Join(common, "worktrees", "job"), filepath.Join(common, "objects"),
+		filepath.Join(common, "refs"), filepath.Join(common, "logs")}
+
+	// runStart는 forge가 없는 PC처럼 동작하므로 forge 경고는 있어도 되고 git 경고는 없어야 한다.
+	code, out, stderr := runStart(nil, "job", "--prompt-file", prompt, "--dry-run")
+	if code != exitOK || strings.Contains(stderr, "git") {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if line := "git:      " + strings.Join(want, ", ") + " (--add-dir로 쓰기 허용)\n"; !strings.Contains(out, line) {
+		t.Fatalf("출력에 %q 없음:\n%s", line, out)
+	}
+	flags := ""
+	for _, d := range want {
+		flags += " --add-dir " + d
+	}
+	// 지시문 위치는 그대로(-m·--sandbox 뒤 마지막 인자)이고 경로는 exec 바로 뒤에 한 번씩 들어간다.
+	if w := "명령:     codex exec" + flags + " -m gpt-6.1-sol --sandbox workspace-write '# 작업"; !strings.Contains(out, w) {
+		t.Fatalf("출력에 %q 없음:\n%s", w, out)
+	}
+	for _, bad := range []string{"--add-dir " + common + " ", "hooks", "/config", "/info"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("넣지 않아야 할 %q가 있음:\n%s", bad, out)
+		}
+	}
+
+	// claude는 git 경로를 덧붙이지 않는다.
+	code, out, stderr = runStart(nil, "job2", "--prompt-file", prompt, "--dry-run")
+	if code != exitOK || strings.Contains(stderr, "git") || strings.Contains(out, "--add-dir") || strings.Contains(out, common) ||
+		!strings.Contains(out, "git:      claude는 git 쓰기 경로를 덧붙이지 않습니다") {
+		t.Fatalf("claude: code=%d stderr=%q\n%s", code, stderr, out)
+	}
+
+	// git이 실패하면 경고 한 줄만 남기고 경로 없이 조립한다.
+	var stdout, errb bytes.Buffer
+	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &errb, now: func() time.Time { return fixedNow },
+		forgeState: noForge,
+		gitDirs: func(string) (string, string, error) {
+			return "", "", errors.New("git rev-parse 실패: exit status 128")
+		}}
+	if code := a.run([]string{"worker", "start", "job", "--prompt-file", prompt, "--dry-run"}); code != exitOK {
+		t.Fatalf("git 실패: code=%d stderr=%q", code, errb.String())
+	}
+	gitWarn := 0
+	for _, l := range strings.Split(errb.String(), "\n") {
+		if strings.Contains(l, "git 쓰기 경로를 허용하지 않습니다") {
+			gitWarn++
+		}
+	}
+	if gitWarn != 1 || strings.Contains(stdout.String(), "--add-dir") || !strings.Contains(stdout.String(), "git:      없음") {
+		t.Fatalf("git 실패: stderr=%q\n%s", errb.String(), stdout.String())
+	}
+}
+
+// TestWorkerRunGitDirs는 worker run --git-dirs가 codex에만 실행 직전에 git 쓰기 경로를 찾아 덧붙이는지 확인한다.
+func TestWorkerRunGitDirs(t *testing.T) {
+	wt, bin := workerEnv(t)
+	writeScript(t, bin, "codex", `for a in "$@"; do printf '[%s]\n' "$a"; done`)
+	writeScript(t, bin, "claude", `for a in "$@"; do printf '[%s]\n' "$a"; done`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	run := func(cli string, args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, now: func() time.Time { return fixedNow }}
+		code := a.run(append([]string{"worker", "run", "--cli", cli, "--dir", wt}, args...))
+		return code, stdout.String(), stderr.String()
+	}
+	code, out, stderr := run("codex", "--git-dirs", "--", "codex", "-m", "m", "지시문")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if !strings.HasPrefix(out, "[--add-dir]\n[") || !strings.HasSuffix(out, "/.git/logs]\n[-m]\n[m]\n[지시문]\n") ||
+		strings.Count(out, "[--add-dir]") != 4 || !strings.Contains(out, "/.git/worktrees/job]\n") {
+		t.Fatalf("out=%q", out)
+	}
+	// --git-dirs가 없거나 claude면 덧붙이지 않는다.
+	if code, out, _ := run("codex", "--", "codex", "x"); code != exitOK || strings.Contains(out, "--add-dir") {
+		t.Fatalf("플래그 없음: code=%d out=%q", code, out)
+	}
+	if code, out, _ := run("claude", "--git-dirs", "--", "claude", "x"); code != exitOK || strings.Contains(out, "--add-dir") {
+		t.Fatalf("claude: code=%d out=%q", code, out)
 	}
 }
 
@@ -181,7 +280,8 @@ func TestWorkerStartDryRun(t *testing.T) {
 	}{
 		{"codex headless 모델 폴백", nil, []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
 			"모델:     gpt-6.1-sol (출처: route 추천(default))",
-			"명령:     codex exec -m gpt-6.1-sol --sandbox workspace-write '# 작업\n'\\''인용'\\'' \"따옴표\" $(rm -rf /) 줄바꿈'",
+			"명령:     codex exec --add-dir ",
+			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업\n'\\''인용'\\'' \"따옴표\" $(rm -rf /) 줄바꿈'",
 			"로그:     " + filepath.Join(stateDir, "logs", "job.log"),
 		}},
 		{"claude headless 기록 모델", nil, []string{"job2", "--prompt-file", prompt, "--mode", "headless", "--dry-run"}, []string{
@@ -283,7 +383,7 @@ echo "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT a
 		t.Fatal(err)
 	}
 	log := string(data)
-	for _, w := range []string{"[exec]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업\n'인용' \"따옴표\" $(rm -rf /) 줄바꿈]", "/job\n", "model is not supported", "=== 종료 코드 1 ==="} {
+	for _, w := range []string{"[exec]\n[--add-dir]\n", "/.git/logs]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업\n'인용' \"따옴표\" $(rm -rf /) 줄바꿈]", "/job\n", "model is not supported", "=== 종료 코드 1 ==="} {
 		if !strings.Contains(log, w) {
 			t.Errorf("로그에 %q 없음:\n%s", w, log)
 		}

@@ -3,6 +3,7 @@ package worker
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -135,7 +136,7 @@ func TestReadPrompt(t *testing.T) {
 // TestTabCommand는 탭 명령이 지시문을 인용하지 않고 파일에서 읽으며 worker run으로 감싸는지 확인한다.
 func TestTabCommand(t *testing.T) {
 	argv, idx, _ := StartArgv("codex", ModeTerminal, "gpt-6.1-sol", "지시문 '본문'\n둘째 줄")
-	got, err := TabCommand("/opt/bin/steward", "codex", "/wt/my job", argv, idx, "/state/prompts/job-1.md", false)
+	got, err := TabCommand("/opt/bin/steward", "codex", "/wt/my job", argv, idx, "/state/prompts/job-1.md", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,16 +144,20 @@ func TestTabCommand(t *testing.T) {
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
-	got, _ = TabCommand("/opt/bin/steward", "codex", "/wt", argv, idx, "/p.md", true)
+	got, _ = TabCommand("/opt/bin/steward", "codex", "/wt", argv, idx, "/p.md", true, false)
 	if want := `/opt/bin/steward worker run --cli codex --dir /wt --forge-state -- codex -m gpt-6.1-sol "$(cat /p.md)"`; got != want {
 		t.Fatalf("forge-state 탭 명령:\ngot  %s\nwant %s", got, want)
 	}
+	got, _ = TabCommand("/opt/bin/steward", "codex", "/wt", argv, idx, "/p.md", true, true)
+	if want := `/opt/bin/steward worker run --cli codex --dir /wt --forge-state --git-dirs -- codex -m gpt-6.1-sol "$(cat /p.md)"`; got != want {
+		t.Fatalf("git-dirs 탭 명령:\ngot  %s\nwant %s", got, want)
+	}
 	argv, idx, _ = StartArgv("claude", ModeTerminal, "claude-opus-5-5", "x")
-	got, _ = TabCommand("/s", "claude", "/wt", argv, idx, "/p/it's.md", false)
+	got, _ = TabCommand("/s", "claude", "/wt", argv, idx, "/p/it's.md", false, false)
 	if !strings.HasSuffix(got, `-- claude --model claude-opus-5-5 "$(cat '/p/it'\''s.md')"`) {
 		t.Fatalf("claude 탭 명령: %s", got)
 	}
-	if _, err := TabCommand("/s", "codex", "/wt\nx", argv, idx, "/p", false); !errors.Is(err, ErrStartUnsupported) {
+	if _, err := TabCommand("/s", "codex", "/wt\nx", argv, idx, "/p", false, false); !errors.Is(err, ErrStartUnsupported) {
 		t.Fatalf("줄바꿈 경로: err = %v", err)
 	}
 }
@@ -312,5 +317,113 @@ func TestForgeStateDir(t *testing.T) {
 		if got, err := ForgeStateDir(wt, run); err == nil || got != "" {
 			t.Errorf("%s: got %q err %v", name, got, err)
 		}
+	}
+}
+
+// gitRepoWithWorktree는 커밋 하나가 있는 임시 저장소와 `git worktree add`로 만든 worktree를 돌려준다.
+func gitRepoWithWorktree(t *testing.T) (repo, wt string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, wt = filepath.Join(base, "repo"), filepath.Join(base, "wt", "job")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"-C", repo, "worktree", "add", "-q", "-b", "job", wt},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	return repo, wt
+}
+
+func realGitDirs(t *testing.T) GitDirsFunc {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(dir string) (string, string, error) { return RunGitDirs(git, dir) }
+}
+
+// TestGitWritableDirs는 실제 worktree에서 gitdir·objects·refs·logs만 돌려주고 공통 디렉터리 자체·hooks·config·info는
+// 넣지 않으며, 메인 체크아웃이나 git 실패면 넣지 않는지 확인한다.
+func TestGitWritableDirs(t *testing.T) {
+	repo, wt := gitRepoWithWorktree(t)
+	common := filepath.Join(repo, ".git")
+	got, err := GitWritableDirs(wt, realGitDirs(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(common, "worktrees", "job"), filepath.Join(common, "objects"),
+		filepath.Join(common, "refs"), filepath.Join(common, "logs")}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	for _, bad := range []string{common, filepath.Join(common, "hooks"), filepath.Join(common, "config"),
+		filepath.Join(common, "info")} {
+		for _, d := range got {
+			if d == bad {
+				t.Fatalf("넣지 않아야 할 경로 %s", bad)
+			}
+		}
+	}
+
+	// 하위 폴더에서 실행해도 같은 결과다.
+	sub := filepath.Join(wt, "pkg")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got2, err := GitWritableDirs(sub, realGitDirs(t)); err != nil || !reflect.DeepEqual(got2, want) {
+		t.Fatalf("하위 폴더: %q %v", got2, err)
+	}
+
+	// 없는 하위 폴더(logs)는 넣지 않는다.
+	if err := os.RemoveAll(filepath.Join(common, "logs")); err != nil {
+		t.Fatal(err)
+	}
+	if got3, err := GitWritableDirs(wt, realGitDirs(t)); err != nil || !reflect.DeepEqual(got3, want[:3]) {
+		t.Fatalf("logs 없음: %q %v", got3, err)
+	}
+
+	// 메인 체크아웃은 .git이 worktree 안이라 이미 쓸 수 있으므로 넣지 않는다(경고 없음).
+	if got, err := GitWritableDirs(repo, realGitDirs(t)); err != nil || got != nil {
+		t.Fatalf("메인 체크아웃: %q %v", got, err)
+	}
+
+	// git 실패·이상한 출력·worktree를 포함하는 경로는 넣지 않고 이유를 돌려준다.
+	for name, run := range map[string]GitDirsFunc{
+		"git 실패":      func(string) (string, string, error) { return "", "", errors.New("exit status 128") },
+		"상대 경로":       func(string) (string, string, error) { return ".git", ".git", nil },
+		"없는 gitdir":   func(string) (string, string, error) { return filepath.Join(common, "nope"), common, nil },
+		"worktree 포함": func(string) (string, string, error) { return "/", "/", nil },
+	} {
+		if got, err := GitWritableDirs(wt, run); err == nil || got != nil {
+			t.Errorf("%s: got %q err %v", name, got, err)
+		}
+	}
+	// git 밖 폴더에서는 실제 git이 실패한다.
+	if got, err := GitWritableDirs(t.TempDir(), realGitDirs(t)); err == nil || got != nil {
+		t.Errorf("git 밖: got %q err %v", got, err)
+	}
+}
+
+// TestAddWritableDirs는 같은 경로를 한 번만, 지시문 앞에 넣는지 확인한다.
+func TestAddWritableDirs(t *testing.T) {
+	prompt := "지시문"
+	base, idx, _ := StartArgv("codex", ModeHeadless, "m1", prompt)
+	got, gotIdx := AddWritableDirs("codex", base, idx, []string{"/f", "", "/g", "/f", "/h"})
+	want := []string{"codex", "exec", "--add-dir", "/f", "--add-dir", "/g", "--add-dir", "/h",
+		"-m", "m1", "--sandbox", "workspace-write", prompt}
+	if !reflect.DeepEqual(got, want) || got[gotIdx] != prompt {
+		t.Fatalf("got %q %d", got, gotIdx)
+	}
+	if got, gotIdx := AddWritableDirs("codex", base, idx, []string{"", ""}); !reflect.DeepEqual(got, base) || gotIdx != idx {
+		t.Fatalf("빈 목록: %q %d", got, gotIdx)
 	}
 }

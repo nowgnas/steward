@@ -202,6 +202,89 @@ func ForgeStateDir(dir string, run ForgeStateFunc) (string, error) {
 	return p, nil
 }
 
+// gitDirsTimeout은 `git rev-parse`를 기다리는 최대 시간이다.
+const gitDirsTimeout = 10 * time.Second
+
+// GitDirsFunc는 dir(worktree)에서 git으로 worktree 전용 gitdir과 공통 디렉터리(둘 다 절대 경로)를 얻는다.
+// 테스트에서 git 실패를 흉내 낼 때 바꿔 끼운다.
+type GitDirsFunc func(dir string) (gitDir, commonDir string, err error)
+
+// SupportsGitDirs는 cli에 worktree의 git 쓰기 경로를 덧붙이는지다.
+//
+// codex만 넣는다. codex(--sandbox workspace-write)는 worktree 밖의 git 메타데이터에 쓰지 못해
+// git add·commit이 실패한다. claude는 Bash 명령에 파일 샌드박스가 없어 필요 없고, cursor는
+// SupportsForgeStateDir와 같은 이유(--add-dir 효과를 확인하지 못함)로 넣지 않는다.
+func SupportsGitDirs(cli string) bool { return cli == config.CLICodex }
+
+// RunGitDirs는 gitExe(절대 경로)로 dir에서 `git rev-parse --absolute-git-dir --path-format=absolute
+// --git-common-dir`를 실행해 gitdir과 공통 디렉터리를 돌려준다. GIT_DIR 같은 저장소 위치 환경 변수는
+// 지워 dir 기준으로 찾게 한다.
+func RunGitDirs(gitExe, dir string) (string, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitDirsTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, gitExe, "rev-parse", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir")
+	cmd.Dir = dir
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); k != "GIT_DIR" && k != "GIT_COMMON_DIR" && k != "GIT_WORK_TREE" {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return "", "", fmt.Errorf("git rev-parse 실패: %w", err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		return "", "", fmt.Errorf("git rev-parse 출력이 두 줄이 아닙니다: %q", out.String())
+	}
+	return strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), nil
+}
+
+// gitCommonSubdirs는 공통 디렉터리 아래에서 커밋에 필요한 폴더(객체·ref·reflog)다.
+//
+// 공통 디렉터리 자체와 hooks·config·info는 넣지 않는다. 워커가 메인 저장소의 훅이나 설정
+// (core.hooksPath·core.fsmonitor 등)을 바꾸면 다음에 사람이나 관리 세션이 샌드박스 밖에서 git을 실행할 때
+// 그 명령이 실행되어, 샌드박스 밖 실행으로 이어진다.
+var gitCommonSubdirs = []string{"objects", "refs", "logs"}
+
+// GitWritableDirs는 dir(worktree)에서 codex가 git 커밋하려면 써야 하는 worktree 밖 경로를 돌려준다:
+// worktree 전용 gitdir(index·HEAD 등)과 공통 디렉터리의 objects·refs·logs(있는 것만).
+// gitdir이 worktree 안이면(메인 체크아웃 등) 이미 쓸 수 있으므로 nil을 돌려준다.
+// 쓸 수 없으면 nil과 이유를 돌려준다(워커 실행은 막지 않음).
+func GitWritableDirs(dir string, run GitDirsFunc) ([]string, error) {
+	gitDir, commonDir, err := run(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range []string{gitDir, commonDir} {
+		if !filepath.IsAbs(p) || strings.ContainsAny(p, "\x00\r\n") {
+			return nil, fmt.Errorf("git 경로가 절대 경로가 아닙니다: %q", p)
+		}
+	}
+	gitDir, commonDir = filepath.Clean(gitDir), filepath.Clean(commonDir)
+	inWorktree := func(p string) bool { return under(dir, p) || under(realOr(dir), realOr(p)) }
+	if inWorktree(gitDir) {
+		return nil, nil
+	}
+	// worktree를 포함하는 경로(예: /, 홈)는 쓰기 허용을 너무 넓힌다.
+	if under(gitDir, dir) || under(realOr(gitDir), realOr(dir)) {
+		return nil, fmt.Errorf("gitdir이 worktree를 포함합니다: %s", gitDir)
+	}
+	if fi, err := os.Stat(gitDir); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("gitdir이 없습니다: %s", gitDir)
+	}
+	dirs := []string{gitDir}
+	for _, sub := range gitCommonSubdirs {
+		p := filepath.Join(commonDir, sub)
+		if fi, err := os.Stat(p); err != nil || !fi.IsDir() || inWorktree(p) || p == gitDir {
+			continue
+		}
+		dirs = append(dirs, p)
+	}
+	return dirs, nil
+}
+
 // AddForgeStateDir는 argv에 `--add-dir <stateDir>`를 넣은 새 명령과 바뀐 지시문 위치를 돌려준다.
 // stateDir가 비었거나 cli가 지원하지 않으면 그대로 돌려준다. promptIdx가 음수면(모름) 그대로 둔다.
 //
@@ -212,10 +295,28 @@ func ForgeStateDir(dir string, run ForgeStateFunc) (string, error) {
 //   - claude: --add-dir는 값을 여러 개 받으므로 지시문 앞에 두면 지시문을 폴더로 먹는다. 맨 끝에 둔다
 //     (headless는 지시문이 -p 바로 뒤, terminal은 지시문 뒤라 먹히지 않는다).
 func AddForgeStateDir(cli string, argv []string, promptIdx int, stateDir string) ([]string, int) {
-	if stateDir == "" || len(argv) == 0 || !SupportsForgeStateDir(cli) {
+	return AddWritableDirs(cli, argv, promptIdx, []string{stateDir})
+}
+
+// AddWritableDirs는 AddForgeStateDir와 같은 위치에 dirs를 `--add-dir <경로>`로 차례대로 넣는다.
+// 빈 값은 건너뛰고 같은 경로는 한 번만 넣는다. steward가 스스로 찾은 경로(forge 상태 폴더·git 쓰기 경로)만
+// 넘기며, CheckCommand 뒤에만 부른다.
+func AddWritableDirs(cli string, argv []string, promptIdx int, dirs []string) ([]string, int) {
+	if len(argv) == 0 || !SupportsForgeStateDir(cli) {
 		return argv, promptIdx
 	}
-	flag := []string{"--add-dir", stateDir}
+	var flag []string
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		flag = append(flag, "--add-dir", d)
+	}
+	if len(flag) == 0 {
+		return argv, promptIdx
+	}
 	if cli == config.CLIClaude {
 		return append(append([]string{}, argv...), flag...), promptIdx
 	}
@@ -235,7 +336,9 @@ func AddForgeStateDir(cli string, argv []string, promptIdx int, stateDir string)
 // worktree 확인·PID·이벤트 기록을 거친다. 지시문은 인용하지 않고 promptFile에서 "$(cat ...)"로 읽어
 // 셸·AppleScript 인용 문제가 생기지 않게 한다. argv[promptIdx]는 이 자리로 바뀐다.
 // forgeState면 `--forge-state`를 붙여 worker run이 실행할 때 forge 상태 폴더를 다시 찾아 허용하게 한다.
-func TabCommand(stewardExe, cli, dir string, argv []string, promptIdx int, promptFile string, forgeState bool) (string, error) {
+// gitDirs면 `--git-dirs`를 붙여 worker run이 실행할 때 worktree의 git 쓰기 경로를 다시 찾아 허용하게 한다.
+func TabCommand(stewardExe, cli, dir string, argv []string, promptIdx int, promptFile string,
+	forgeState, gitDirs bool) (string, error) {
 	for _, v := range []string{stewardExe, dir, promptFile} {
 		if strings.ContainsAny(v, "\x00\n\r") {
 			return "", fmt.Errorf("%w: 경로에 줄바꿈이 있습니다: %q", ErrStartUnsupported, v)
@@ -244,6 +347,9 @@ func TabCommand(stewardExe, cli, dir string, argv []string, promptIdx int, promp
 	parts := []string{ShellQuote(stewardExe), "worker", "run", "--cli", cli, "--dir", ShellQuote(dir)}
 	if forgeState {
 		parts = append(parts, "--forge-state")
+	}
+	if gitDirs {
+		parts = append(parts, "--git-dirs")
 	}
 	parts = append(parts, "--")
 	for i, a := range argv {
