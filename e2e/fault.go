@@ -371,15 +371,15 @@ func scenarioSilentHang(ctx context.Context, e *Env) (string, time.Duration, err
 	if len(s.Attention) != 0 {
 		return "", 0, fmt.Errorf("방금 시작한 워커에 확인 필요 항목이 있음(오탐): %s", s.Kinds())
 	}
-	// 실제로 staleIdleMinutes(1분)를 기다리지 않고 headless 로그의 마지막 출력 시각과 workers.json의 updatedAt을
-	// 함께 2분 전으로 돌린다. status는 updatedAt보다 오래된 로그를 이전 실행의 것으로 보고, 마지막 활동을 둘 중
-	// 최근 것으로 잡으므로 둘을 함께 옮겨야 "그때 시작해 그 뒤로 출력이 없는" 워커가 된다.
+	// 실제로 staleIdleMinutes(1분)를 기다리지 않고 headless 로그의 마지막 출력 시각만 2분 전으로 돌린다.
+	// workers.json의 updatedAt은 그 뒤에 지금으로 갱신해, 실행 중 상태 변경·세션 id 기록으로 기록이 바뀐 뒤
+	// 출력이 멈춘 경우를 재현한다(status는 updatedAt을 활동으로 보지 않으므로 시작 직후 갱신과 경쟁하지 않는다).
 	logPath := filepath.Join(e.StateDir, "logs", "hung.log")
 	past := time.Now().Add(-2 * time.Minute)
 	if err := os.Chtimes(logPath, past, past); err != nil {
 		return "", 0, fmt.Errorf("headless 로그 시각을 바꾸지 못함: %w", err)
 	}
-	if err := e.backdateWorker("hung", past); err != nil {
+	if err := e.setWorkerUpdatedAt("hung", time.Now()); err != nil {
 		return "", 0, fmt.Errorf("workers.json updatedAt을 바꾸지 못함: %w", err)
 	}
 	start := time.Now()
@@ -396,11 +396,11 @@ func scenarioSilentHang(ctx context.Context, e *Env) (string, time.Duration, err
 	if last.HasAttention("process_gone", "hung") || last.HasAttention("stale", "hung") {
 		return "", elapsed, fmt.Errorf("살아 있는 워커가 process_gone·stale로 보임: %s", last.Kinds())
 	}
-	return fmt.Sprintf("시작 직후 Attention 0건 → 로그 무출력 2분(staleIdleMinutes 1) 후 no_output(PID %d 생존) %s", sw.pid, last.Kinds()), elapsed, nil
+	return fmt.Sprintf("시작 직후 Attention 0건 → updatedAt 갱신 뒤 로그 무출력 2분(staleIdleMinutes 1) 후 no_output(PID %d 생존) %s", sw.pid, last.Kinds()), elapsed, nil
 }
 
-// backdateWorker는 slug 워커의 updatedAt을 at으로 바꾼다(steward와 같은 잠금으로 workers.json을 고침).
-func (e *Env) backdateWorker(slug string, at time.Time) error {
+// setWorkerUpdatedAt은 slug 워커의 updatedAt을 at으로 바꾼다(steward와 같은 잠금으로 workers.json을 고침).
+func (e *Env) setWorkerUpdatedAt(slug string, at time.Time) error {
 	found := false
 	err := state.Open(e.StateDir).UpdateWorkers(func(list []state.Worker) ([]state.Worker, error) {
 		for i := range list {
@@ -542,7 +542,7 @@ func sectionContains(out, title, text string) bool {
 	return false
 }
 
-// rotationLimit은 internal/state의 회전 기준(maxEventsBytes, 1MB)이다.
+// rotationLimit은 internal/state의 회전 기준(internal/state/events.go:20의 maxEventsBytes, 1MB)이다.
 const rotationLimit = 1 << 20
 
 func scenarioRotation(ctx context.Context, e *Env) (string, time.Duration, error) {
