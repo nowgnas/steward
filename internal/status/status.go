@@ -34,7 +34,7 @@ const (
 	AttentionReviewGate  = "review_gate"  // 최근 리뷰 게이트 불통과·판단 불가
 	AttentionProcessGone = "process_gone" // 기록된 PID의 프로세스가 없음
 	AttentionStale       = "stale"        // 활성 상태인데 오래 갱신 없음
-	AttentionReview      = "review"       // 리뷰 대기
+	AttentionReview      = "review"       // 사람 리뷰 대기(에이전트 리뷰 reviewing은 올리지 않음)
 )
 
 // displayCLIs는 화면에 보여 주는 CLI 순서다.
@@ -365,12 +365,13 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 	for _, w := range s.Workers {
 		if w.Stale {
 			add(AttentionStale, w.Slug, fmt.Sprintf("%s 상태로 %s 동안 갱신 없음", worker.StatusLabel(w.Status), worker.FormatIdle(time.Duration(w.IdleSeconds)*time.Second)),
-				fmt.Sprintf("워커 세션 상태를 확인하고 steward worker update %s --status <running|review|blocked|done>", w.Slug))
+				fmt.Sprintf("워커 세션 상태를 확인하고 steward worker update %s --status <running|reviewing|review|blocked|done>", w.Slug))
 		}
 	}
 	for _, w := range s.Workers {
+		// 에이전트 리뷰(reviewing)는 에이전트가 일하는 중이므로 사람 리뷰(review)만 올린다.
 		if w.Status == worker.StatusReview {
-			add(AttentionReview, w.Slug, "리뷰 대기: 결과를 확인하세요", reviewHint(w.Slug, h))
+			add(AttentionReview, w.Slug, "사람 리뷰 대기: 결과를 확인하세요", reviewHint(w.Slug, h))
 		}
 	}
 }

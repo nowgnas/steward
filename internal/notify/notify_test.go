@@ -137,13 +137,19 @@ func TestSendsSlugAndStatusOnly(t *testing.T) {
 func TestOnlyNotifyStatuses(t *testing.T) {
 	srv, rec := slackServer(t, `{"ok":true}`)
 	n := newNotifier(srv, enabled("github.com/me/*"))
-	for _, s := range []string{"running", "waiting"} {
+	for _, s := range []string{"running", "waiting", "reviewing"} {
 		if res, _ := n.Notify(context.Background(), msg(s)); res.Skipped != SkipStatus {
 			t.Fatalf("%s: %+v", s, res)
 		}
 	}
 	if len(rec.posts) != 0 {
 		t.Fatal("알림 대상 상태가 아니면 보내면 안 됨")
+	}
+	if ShouldNotify("reviewing") || !ShouldNotify("review") {
+		t.Fatal("에이전트 리뷰는 알리지 않고 사람 리뷰만 알려야 함")
+	}
+	if got := msg("review").Text(); got != "[steward] fix-login: 사람 리뷰 대기" {
+		t.Fatalf("사람 리뷰 본문 = %q", got)
 	}
 }
 

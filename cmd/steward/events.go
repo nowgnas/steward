@@ -23,7 +23,7 @@ func (a app) recordEvent(cfg config.Config, e state.Event) {
 	}
 }
 
-// notifyTransition은 워커가 완료·리뷰·막힘으로 바뀌었을 때 알림을 보낸다. 정책(기본 꺼짐,
+// notifyTransition은 워커가 완료·사람 리뷰·막힘으로 바뀌었을 때 알림을 보낸다. 정책(기본 꺼짐,
 // allowedRepos)에 막히면 조용히 넘어가고, 전송 실패는 경고와 로컬 이벤트로만 남긴다.
 func (a app) notifyTransition(cfg config.Config, w state.Worker) {
 	if !cfg.Notify.Enabled || !notify.ShouldNotify(w.Status) {
@@ -48,7 +48,7 @@ func (a app) notifyTransition(cfg config.Config, w state.Worker) {
 	}
 }
 
-// statusEventDetail은 상태 전이 요약이다(예: "진행 → 리뷰").
+// statusEventDetail은 상태 전이 요약이다(예: "진행 → 에이전트 리뷰").
 func statusEventDetail(from, to string) string {
 	if from == "" || from == to {
 		return ""

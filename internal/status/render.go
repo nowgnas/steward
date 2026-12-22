@@ -155,7 +155,7 @@ func attentionLabel(kind string) (string, string) {
 	case AttentionStale:
 		return "▲ 유휴 초과", colorYellow
 	case AttentionReview:
-		return "● 리뷰 대기", colorYellow
+		return "● 사람 리뷰 대기", colorYellow
 	}
 	return "● " + kind, colorYellow
 }
@@ -221,7 +221,7 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot) {
 
 func statusColor(status string) string {
 	switch status {
-	case worker.StatusRunning:
+	case worker.StatusRunning, worker.StatusReviewing:
 		return colorGreen
 	case worker.StatusReview:
 		return colorYellow
@@ -332,7 +332,7 @@ func eventSummary(e state.Event) string {
 }
 
 // Compact는 프롬프트·tmux 상태줄용 한 줄 요약이다(줄바꿈 없음).
-// 예: steward | 확인필요 1 | 워커 2(진행1 리뷰1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
+// 예: steward | 확인필요 1 | 워커 2(진행1 사람리뷰1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
 func Compact(s Snapshot, color bool) string {
 	p := painter{color: color}
 	parts := []string{p.paint(colorBold, "steward")}
@@ -356,7 +356,9 @@ func Compact(s Snapshot, color bool) string {
 	var detail []string
 	for _, st := range worker.Statuses() {
 		if counts[st] > 0 {
-			detail = append(detail, fmt.Sprintf("%s%d", worker.StatusLabel(st), counts[st]))
+			// 한 줄 요약은 공백으로 항목을 나누므로 라벨 안의 공백을 뺀다(예: 에이전트리뷰1 사람리뷰1).
+			label := strings.ReplaceAll(worker.StatusLabel(st), " ", "")
+			detail = append(detail, fmt.Sprintf("%s%d", label, counts[st]))
 		}
 	}
 	if len(detail) > 0 {
