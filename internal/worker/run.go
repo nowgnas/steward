@@ -33,6 +33,11 @@ var DefaultLimitPatterns = []string{
 	`(?i)quota (exceeded|exhausted)`,
 }
 
+// unsupportedModelPattern은 지정한 모델을 그 계정에서 쓸 수 없다는 오류다(한도가 아님).
+// 예: "The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account."
+// 한도 정규식보다 먼저 검사해 쿨다운으로 잘못 기록하지 않는다. 설정으로 바꾸지 않는다.
+var unsupportedModelPattern = regexp.MustCompile(`(?i)model is not supported`)
+
 // 검사 범위.
 const (
 	stderrTailBytes = 16 << 10
@@ -186,7 +191,9 @@ type Result struct {
 	// Checked는 출력 검사를 했는지다(헤드리스이고 종료 코드가 0이 아닐 때만).
 	Checked bool
 	Limited bool
-	// Match는 한도로 본 출력 줄(앞뒤 공백 제거, 최대 200자)이다. 화면에만 보여 주고 저장하지 않는다.
+	// ModelUnsupported는 모델 미지원 오류(model is not supported)를 감지했는지다. Limited와 함께 참이 되지 않는다.
+	ModelUnsupported bool
+	// Match는 한도·모델 미지원으로 본 출력 줄(앞뒤 공백 제거, 최대 200자)이다. 화면에만 보여 주고 저장하지 않는다.
 	Match string
 }
 
@@ -255,7 +262,15 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.Checked = true
 	text := errTail.String() + "\n" + lastLines(outTail.String(), stdoutTailLines)
-	for _, line := range strings.Split(text, "\n") {
+	lines := strings.Split(text, "\n")
+	for _, line := range lines {
+		if unsupportedModelPattern.MatchString(line) {
+			res.ModelUnsupported = true
+			res.Match = truncate(strings.TrimSpace(line), maxMatchLen)
+			return res, nil
+		}
+	}
+	for _, line := range lines {
 		for _, re := range opts.Patterns {
 			if re.MatchString(line) {
 				res.Limited = true
