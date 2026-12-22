@@ -1,13 +1,17 @@
 package worker
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nowgnas/steward/internal/config"
@@ -137,16 +141,111 @@ func StartArgv(cli, mode, model, prompt string) ([]string, int, error) {
 	return nil, 0, fmt.Errorf("%w: CLI %q (claude·codex·cursor만 띄울 수 있습니다)", ErrStartUnsupported, cli)
 }
 
+// forgeStateTimeout은 `forge state path`를 기다리는 최대 시간이다.
+const forgeStateTimeout = 10 * time.Second
+
+// ForgeStateFunc는 dir(worktree)에서 `forge state path`를 실행하고 stdout을 돌려준다.
+// 테스트에서 실제 forge 없이 바꿔 끼운다.
+type ForgeStateFunc func(dir string) (string, error)
+
+// SupportsForgeStateDir는 cli가 forge 상태 폴더를 쓰기 허용 경로로 받을 수 있는지다.
+//
+// cursor는 넣지 않는다. cursor-agent의 --add-dir(worker run이 막는 옵션)가 샌드박스(--sandbox enabled)의
+// 쓰기 허용 경로까지 넓히는지 확인하지 못했고, --force 없이 worktree 밖 쓰기는 실행 전에 거부되므로
+// 효과 없는 옵션을 넣지 않는다. 확인되면 AddForgeStateDir에 위치를 정해 추가한다.
+func SupportsForgeStateDir(cli string) bool {
+	return cli == config.CLICodex || cli == config.CLIClaude
+}
+
+// RunForgeStatePath는 forgeExe(절대 경로)로 dir에서 `forge state path`를 실행해 stdout을 돌려준다.
+// stderr(출처 줄)는 버린다. stdin은 비운다.
+func RunForgeStatePath(forgeExe, dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), forgeStateTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, forgeExe, "state", "path")
+	cmd.Dir = dir
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("forge state path 실패: %w", err)
+	}
+	return out.String(), nil
+}
+
+// ForgeStateDir는 run으로 dir의 forge 상태 폴더 경로를 얻는다. stdout의 마지막 비어 있지 않은 줄을 쓰고,
+// 절대 경로이며 이미 있는 폴더여야 한다(만들지 않는다). worktree 자신이나 그 상위 폴더(예: /, 홈)는
+// 쓰기 허용을 너무 넓히므로 받지 않는다. 쓸 수 없으면 빈 문자열과 이유를 돌려준다(워커 실행은 막지 않음).
+func ForgeStateDir(dir string, run ForgeStateFunc) (string, error) {
+	out, err := run(dir)
+	if err != nil {
+		return "", err
+	}
+	line := ""
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			line = l
+		}
+	}
+	switch {
+	case line == "":
+		return "", errors.New("forge state path 출력이 비었습니다")
+	case !filepath.IsAbs(line) || strings.ContainsAny(line, "\x00\r"):
+		return "", fmt.Errorf("forge state path 출력이 절대 경로가 아닙니다: %q", line)
+	}
+	p := filepath.Clean(line)
+	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("forge 상태 폴더가 아직 없습니다: %s", p)
+	}
+	if under(p, dir) || under(realOr(p), realOr(dir)) {
+		return "", fmt.Errorf("forge 상태 폴더가 worktree를 포함합니다: %s", p)
+	}
+	return p, nil
+}
+
+// AddForgeStateDir는 argv에 `--add-dir <stateDir>`를 넣은 새 명령과 바뀐 지시문 위치를 돌려준다.
+// stateDir가 비었거나 cli가 지원하지 않으면 그대로 돌려준다. promptIdx가 음수면(모름) 그대로 둔다.
+//
+// worker run(CheckCommand)은 사용자가 넘긴 --add-dir를 막는다. 이 함수는 steward가 확인을 마친 명령에
+// forge 상태 폴더 하나만 스스로 덧붙이는 예외이며, CheckCommand 뒤에만 부른다.
+//
+//   - codex: 지시문(위치 인자)보다 앞, `exec` 뒤(대화형이면 실행 파일 바로 뒤)에 둔다.
+//   - claude: --add-dir는 값을 여러 개 받으므로 지시문 앞에 두면 지시문을 폴더로 먹는다. 맨 끝에 둔다
+//     (headless는 지시문이 -p 바로 뒤, terminal은 지시문 뒤라 먹히지 않는다).
+func AddForgeStateDir(cli string, argv []string, promptIdx int, stateDir string) ([]string, int) {
+	if stateDir == "" || len(argv) == 0 || !SupportsForgeStateDir(cli) {
+		return argv, promptIdx
+	}
+	flag := []string{"--add-dir", stateDir}
+	if cli == config.CLIClaude {
+		return append(append([]string{}, argv...), flag...), promptIdx
+	}
+	at := 1
+	if len(argv) > 1 && argv[1] == "exec" {
+		at = 2
+	}
+	out := make([]string, 0, len(argv)+2)
+	out = append(append(append(out, argv[:at]...), flag...), argv[at:]...)
+	if promptIdx >= at {
+		promptIdx += len(flag)
+	}
+	return out, promptIdx
+}
+
 // TabCommand는 터미널 새 탭에서 실행할 셸 명령이다. 워커는 stewardExe의 `worker run`으로 감싸
 // worktree 확인·PID·이벤트 기록을 거친다. 지시문은 인용하지 않고 promptFile에서 "$(cat ...)"로 읽어
 // 셸·AppleScript 인용 문제가 생기지 않게 한다. argv[promptIdx]는 이 자리로 바뀐다.
-func TabCommand(stewardExe, cli, dir string, argv []string, promptIdx int, promptFile string) (string, error) {
+// forgeState면 `--forge-state`를 붙여 worker run이 실행할 때 forge 상태 폴더를 다시 찾아 허용하게 한다.
+func TabCommand(stewardExe, cli, dir string, argv []string, promptIdx int, promptFile string, forgeState bool) (string, error) {
 	for _, v := range []string{stewardExe, dir, promptFile} {
 		if strings.ContainsAny(v, "\x00\n\r") {
 			return "", fmt.Errorf("%w: 경로에 줄바꿈이 있습니다: %q", ErrStartUnsupported, v)
 		}
 	}
-	parts := []string{ShellQuote(stewardExe), "worker", "run", "--cli", cli, "--dir", ShellQuote(dir), "--"}
+	parts := []string{ShellQuote(stewardExe), "worker", "run", "--cli", cli, "--dir", ShellQuote(dir)}
+	if forgeState {
+		parts = append(parts, "--forge-state")
+	}
+	parts = append(parts, "--")
 	for i, a := range argv {
 		if i == promptIdx {
 			parts = append(parts, `"$(cat `+ShellQuote(promptFile)+`)"`)

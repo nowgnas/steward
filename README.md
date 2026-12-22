@@ -241,8 +241,9 @@ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-lo
 - **headless(기본):** `worker run`과 같은 경로(명령·실행 파일 확인, 한도·모델 오류 감지, PID·이벤트 기록)로 실행하고 워커의 stdout·stderr는 상태 폴더 `logs/<slug>.log`(권한 600, 이어 쓰기)에 남깁니다. stdin은 비워 둡니다. 끝날 때까지 기다리고 워커의 종료 코드를 돌려줍니다(관리 세션은 Bash를 백그라운드로 실행).
   - codex: `codex exec -m <모델> --sandbox workspace-write <지시문>`
   - claude: `claude -p <지시문> --model <모델> --permission-mode acceptEdits` (지시문을 `-p` 바로 뒤에 둬 `--allowedTools` 같은 가변 인자 옵션에 먹히지 않게 함)
+- **forge 상태 폴더:** worktree가 forge에 연결된 저장소면 forge 상태 폴더는 steward가 자동으로 허용합니다. worktree에서 `forge state path`를 실행해 stdout 마지막 줄의 경로 하나만 `--add-dir <경로>`로 덧붙입니다(codex는 `exec` 바로 뒤·지시문 앞, claude는 명령 맨 끝). 워커가 `forge card update`·`forge verify`로 CARD.md·EVIDENCE/에 쓸 수 있습니다. forge가 없거나 실패하거나, 경로가 절대 경로가 아니거나 아직 없으면(만들지 않음) stderr에 경고 한 줄만 남기고 덧붙이지 않은 채 띄웁니다. cursor는 `--add-dir`가 샌드박스 쓰기 허용까지 넓히는지 확인하지 못해 덧붙이지 않습니다. terminal은 탭의 `worker run --forge-state`가 실행할 때 다시 찾습니다.
 - **terminal(macOS):** Rex Beta(없으면 Ghostty, `STEWARD_TERMINAL=rex|ghostty`로 고름) 새 탭을 worktree에서 열고 `steward worker run --cli <cli> --dir <worktree> -- codex -m <모델> "$(cat <사본>)"`(claude는 `claude --model <모델> "$(cat <사본>)"`)을 실행합니다. 지시문은 셸·AppleScript 문자열에 넣지 않고, 확인한 내용을 상태 폴더 `prompts/<slug>-*.md`(관리 세션은 쓸 수 없는 곳)에 사본으로 쓴 뒤 탭에서 읽습니다. 탭이 열리면 바로 돌아옵니다.
-- **`--dry-run`:** 아무것도 실행하거나 쓰지 않고 모델 출처와 조립된 명령만 출력합니다.
+- **`--dry-run`:** 워커를 실행하거나 파일을 쓰지 않고 모델 출처, 덧붙일 forge 상태 폴더(`forge:` 줄, `forge state path`는 실행함), 조립된 명령만 출력합니다.
 
 ```text
 $ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md --dry-run
@@ -250,9 +251,10 @@ $ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-
 모델:     gpt-6.1-sol (출처: route 추천(default))
 worktree: /Users/me/work/app-wt/fix-login
 지시문:   /Users/me/.local/state/steward/notes/fix-login/task.md (42바이트)
+forge:    /Users/me/.local/state/forge/app-1a2b3c (--add-dir로 쓰기 허용)
 모드:     headless
 로그:     /Users/me/.local/state/steward/logs/fix-login.log
-명령:     codex exec -m gpt-6.1-sol --sandbox workspace-write '# 로그인 오류 수정
+명령:     codex exec --add-dir /Users/me/.local/state/forge/app-1a2b3c -m gpt-6.1-sol --sandbox workspace-write '# 로그인 오류 수정
 ...'
 ```
 
@@ -268,7 +270,7 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 
 - **실행 제한:** 기록된 worktree(`steward wt create`로 만든 것) 안에서만 실행합니다. 메인 체크아웃, 기록 없는 worktree, git 밖에서는 실행 오류(1)입니다.
 - **명령 제한:** `--` 뒤 명령은 경로 없이 실행 파일 이름만 적고, 그 이름이 `--cli` 값이거나 설정 `cliCommands`에 등록된 이름일 때만 실행합니다. 실행 파일은 PATH에서 찾습니다. 찾은 파일이나 심볼릭 링크 대상이 상태 폴더, `allowedWritePaths`, 저장소, worktree 폴더처럼 관리 세션이나 워커가 쓸 수 있는 곳에 있으면 거부합니다. 절대 경로, `sh -c ...`처럼 감싼 명령, 거부된 실행 파일은 사용법 오류(2)입니다. hook이 `steward` 명령을 모두 허용하므로, 이 제한이 없으면 관리 세션이 임의의 명령을 실행할 수 있습니다.
-- **폴더 옵션 제한:** 워커가 확인한 worktree가 아닌 곳에서 일하지 않도록, 작업 폴더를 바꾸거나 다른 폴더를 여는 옵션은 사용법 오류(2)입니다. 대상은 codex의 `-C`·`--cd`·`--add-dir`, claude의 `--add-dir`입니다.
+- **폴더 옵션 제한:** 워커가 확인한 worktree가 아닌 곳에서 일하지 않도록, 작업 폴더를 바꾸거나 다른 폴더를 여는 옵션은 사용법 오류(2)입니다. 대상은 codex의 `-C`·`--cd`·`--add-dir`, claude의 `--add-dir`입니다. forge 상태 폴더는 steward가 자동으로 허용합니다: `--forge-state`를 주면 명령 확인 뒤 worktree의 `forge state path` 경로 하나만 `--add-dir`로 덧붙입니다(경로는 받지 않음, worker start terminal이 씀).
 - **한계:** worker run은 샌드박스가 아닙니다. 워커가 실제로 무엇을 건드릴지는 프롬프트와 워커 CLI의 권한·샌드박스 설정이 정합니다. 위 제한은 실수로 메인 체크아웃에서 일하는 것을 막는 안전장치입니다.
 - **한도 감지:** 출력은 그대로 보여 주고, 종료 코드가 0이 아닐 때만 stderr 끝부분(16KB)과 stdout 마지막 20줄을 정규식과 비교합니다. 기본 정규식은 `usage limit`, `rate limit`, `limit reached/exceeded`, `too many requests`, `429`, `quota exceeded/exhausted`입니다(대소문자 무시). 각 CLI의 실제 메시지를 확인하지 않고 넓게 잡은 값입니다.
 - **감지 후 기록:** 한도 오류를 찾으면 기본 쿨다운(`cooldownMinutes`)을 기록합니다. 리셋 시각을 알면 `steward route report --reset`으로 고칩니다.
