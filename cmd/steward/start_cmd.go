@@ -75,7 +75,7 @@ func (a app) workerStart(args []string) int {
 	}
 	p, err := a.planStart(cfg, rest[0], *promptFile, *mode, *dryRun)
 	if err != nil {
-		if errors.Is(err, worker.ErrPromptOutsideNotes) || errors.Is(err, worker.ErrBadPrompt) || errors.Is(err, worker.ErrStartUnsupported) {
+		if errors.Is(err, worker.ErrPromptOutsideNotes) || errors.Is(err, worker.ErrBadPrompt) || errors.Is(err, worker.ErrStartUnsupported) || errors.Is(err, worker.ErrCommandNotAllowed) {
 			return a.usage("%v", err)
 		}
 		return a.fail(err)
@@ -152,6 +152,11 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 			return startPlan{}, err
 		}
 		p.argv = worker.WithSessionID(p.w.CLI, p.argv, p.promptIdx, p.sessionID)
+	}
+	// 조립한 명령이 실행 때 검사를 통과하는지 계획 단계에서 확인한다. dry-run과 terminal도 같은
+	// 검사를 거쳐, 실행 직전에야 거부되는 지시문(한 단어 영문 등)을 미리 알 수 있게 한다.
+	if err := worker.CheckCommand(p.w.CLI, p.argv, cfg.CLICommands, cfg.WorkerAllowedTools[p.w.CLI]...); err != nil {
+		return startPlan{}, err
 	}
 	// 메인 체크아웃·기록 없는 worktree에서는 띄우지 않는다(실행 때 worker run도 다시 확인한다).
 	rec, err := worktree.LookupWorker(context.Background(), p.w.Worktree, cfg.StateDir)

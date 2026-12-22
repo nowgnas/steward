@@ -12,7 +12,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 ## 할 수 있는 것
 
-- 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회는 저장소 설정의 외부 프로그램 실행을 막으려고 형태가 정해져 있다: `status`·`diff`·`ls-files`는 `-c core.fsmonitor=`를 붙인다(`git -c core.fsmonitor= status`, `git -c core.fsmonitor= diff --stat`, `git -c core.fsmonitor= ls-files`). 패치를 내는 `log`·`diff`·`show`(`-p`·`-U<n>`·`--cc`·`-m` 등, `--stat`과 함께여도)와 `log -S|-G`는 `--no-ext-diff --no-textconv`를 함께 붙인다. 패치 없이 보려면 `git -c core.fsmonitor= diff --stat`, `git -c log.showSignature=false show --stat --oneline HEAD`, `git -c log.showSignature=false log --oneline -20`. `log`·`show`는 `-c log.showSignature=false`와 명령줄에 명시한 형식(`--oneline`, 내장 `--pretty=<이름>`, `%G` 없는 `--format=`)이 둘 다 있어야 허용된다(저장소 설정의 서명 표시·형식에 든 `%G`가 gpg.program을 실행할 수 있어서). 작업 트리를 읽는 `status`·`diff`·`ls-files`는 저장소 설정의 clean/process filter도 실행할 수 있으니, 워커가 설정을 심었을 수 있으면 `git -c core.fsmonitor= diff --cached --stat`나 커밋끼리 비교하는 형태를 쓴다
+- 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`·`branch`·`tag` 목록·`worktree list`)는 평범한 형태 그대로 쓴다. 쓰기·위험 작업(commit·push·reset 등, `--output`, 외부 프로그램을 켜는 `--ext-diff`·`--textconv`·`--show-signature`와 임의 `-c`)만 승인 대상이다.
 - 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format`, `steward wt create|list|clean`, `steward repos [--json]`, `steward status [--compact|--json]`, `forge status|list|card|verify|task|confirm-plan`
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 

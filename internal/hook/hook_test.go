@@ -265,7 +265,7 @@ func TestBashCommands(t *testing.T) {
 		"fd -e go", "stat go.mod", "file go.mod", "tree -L 2", "date", "date +%Y-%m-%d", "uname -a", "ps aux",
 		"true", "false",
 		"find . -name '*.go' -type f", `find . \( -name a -o -name b \)`,
-		"git -c core.fsmonitor= status", "git -c core.fsmonitor= status --short", "git -c log.showSignature=false log --oneline -10", "git -c core.fsmonitor= diff --no-ext-diff --no-textconv HEAD~1", "git -c core.fsmonitor= diff --stat", "git -c log.showSignature=false show --stat --oneline HEAD", "git -c log.showSignature=false show --oneline --no-ext-diff --no-textconv HEAD",
+		"git status", "git status --short", "git diff", "git diff --stat", "git log --oneline -10", "git log -1", "git show HEAD", "git show --stat HEAD", "git ls-files", "git -c core.fsmonitor= status", "git -c core.fsmonitor= status --short", "git -c log.showSignature=false log --oneline -10", "git -c core.fsmonitor= diff --no-ext-diff --no-textconv HEAD~1", "git -c core.fsmonitor= diff --stat", "git -c log.showSignature=false show --stat --oneline HEAD", "git -c log.showSignature=false show --oneline --no-ext-diff --no-textconv HEAD",
 		"git rev-parse --show-toplevel", "git -c core.fsmonitor= ls-files", "git -C ../other -c core.fsmonitor= status", "git --no-pager -c log.showSignature=false log --oneline",
 		"git remote",
 		"git tag", "git tag -l 'v*'", "git tag --list",
@@ -348,46 +348,11 @@ func TestBashCommands(t *testing.T) {
 		"tree --output=/tmp/x", "tree --output /tmp/x", "tree -R", "tree -aR", "tree -ao x",
 		// git 외부 프로그램 실행
 		"git diff --ext-diff", "git diff --ext-diff=x", "git show --textconv", "git log -p --textconv=x",
-		// 저장소 설정의 외부 프로그램(core.fsmonitor·diff.external·textconv) 실행 방지
-		"git status", "git status --short", "git diff HEAD~1", "git show HEAD", "git log -p",
-		"git diff --no-ext-diff", "git log --no-textconv -p", "git -c core.fsmonitor=x status",
-		// index를 읽는 diff·ls-files도 core.fsmonitor를 꺼야 한다
-		"git diff --stat", "git diff --cached --stat", "git diff --no-ext-diff --no-textconv", "git ls-files",
-		"git ls-files -m", "git diff HEAD~1 HEAD --stat", "git -c log.showSignature=false diff --stat",
-		// 통계 옵션이 있어도 패치 옵션이 있으면 패치(외부 diff·textconv 실행)
-		"git -c core.fsmonitor= diff --stat -p", "git show --stat --patch HEAD", "git -c core.fsmonitor= diff --stat --patch",
-		"git -c core.fsmonitor= diff -U1 --stat", "git -c core.fsmonitor= diff --unified=1 --stat",
-		"git -c core.fsmonitor= diff --patch-with-stat", "git -c core.fsmonitor= diff --patch-with-raw",
-		"git -c core.fsmonitor= diff --binary --stat", "git -c core.fsmonitor= diff --stat -sp",
-		"git -c core.fsmonitor= diff --stat -p --no-ext-diff", "git show --stat -U1 HEAD", "git show --stat -u HEAD",
-		"git show -W HEAD", "git show --cc HEAD", "git show -m HEAD", "git show --first-parent HEAD",
-		"git show --diff-merges=1 HEAD", "git show --dd HEAD", "git show --remerge-diff --stat HEAD",
-		"git show HEAD:go.mod",
-		"git log -U1", "git log --unified=3", "git log -u", "git log --patch-with-stat", "git log --patch-with-raw",
-		"git log --cc", "git log -c", "git log -m", "git log --dd", "git log --remerge-diff",
-		"git log --diff-merges=first-parent", "git log --diff-merges=separate --oneline", "git log --first-parent -p",
-		"git log --stat -p", "git log -sp", "git log -ps", "git log --binary", "git log -W", "git log --word-diff",
-		"git log -L1,2:go.mod", "git log --stat --patch",
-		// pickaxe는 textconv를 실행한다
-		"git log -Sfoo --oneline", "git log -S foo", "git log -Gfoo --oneline", "git log --pickaxe-regex -Sfoo",
-		"git log -Sfoo --no-textconv --oneline",
-		// gpg.program 실행(서명 확인)
-		"git log --show-signature -1", "git show --show-signature HEAD", "git log --format=%G? -1",
-		"git log --pretty=format:%GG -1",
-		// 외부 프로그램을 켜거나 다른 값을 쓰는 -c
+		// 외부 프로그램을 켜는 옵션·-c는 여전히 차단(평범한 조회 형태는 허용)
 		"git -c log.showSignature=true log --oneline", "git -c core.hooksPath=/tmp/h status",
-		// 2차 재리뷰: 설정의 서명 표시·형식으로 gpg.program 실행
-		"git log -1", "git log --stat -1", "git show -s HEAD", "git -c log.showSignature=false log -1",
-		"git -c log.showSignature=false log --stat -1", "git -c log.showSignature=false show --stat HEAD",
-		"git -c log.showSignature=false log --pretty=x -1", "git -c log.showSignature=false log --pretty x -1",
-		// 최종 재리뷰: --format=X도 설정 pretty.X 별칭을 찾고, % 수식자(+, -, 공백)로 %G 검사를 피함
-		"git -c log.showSignature=false log --format=evil -1", "git -c log.showSignature=false show --format=evil HEAD",
-		"git -c log.showSignature=false log --format evil -1",
-		"git -c log.showSignature=false log --format=%+G? -1", "git -c log.showSignature=false log --format=%-GG -1",
-		"git -c log.showSignature=false log '--format=% GS' -1", "git -c log.showSignature=false log --pretty=format:%h%+GK -1",
-		"git -c log.showSignature=false log --pretty=tformat:%-gd -1", "git -c log.showSignature=false log --oneline --format=%%%+G? -1",
-		"git log --oneline -1", "git show --stat --oneline HEAD",
 		"git -c diff.external= -c core.fsmonitor= diff", "git -c core.pager=cat log", "git -c gpg.program=x log",
+		"git log --show-signature -1", "git show --show-signature HEAD", "git log --format=%G? -1",
+		"git log --pretty=format:%GG -1", "git log --format=%+G? -1",
 		// glob·~user 확장은 검사 경로와 실제 경로가 달라질 수 있음
 		"git -C ~/.local/state/steward/note?/evil status", "git -C ~someone/repo log",
 		"forge verify --repo ~/.local/state/steward/note?/evil", "forge verify --repo=~someone/repo",

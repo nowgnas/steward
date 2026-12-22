@@ -631,17 +631,8 @@ var gitReadSubcommands = map[string]bool{
 	"status": true, "log": true, "diff": true, "show": true, "rev-parse": true, "ls-files": true,
 }
 
-// gitIndexSubcommands는 작업 트리와 index를 비교해 저장소 설정의 core.fsmonitor 프로그램을
-// 실행할 수 있는 하위 명령이다(git 2.47 재현: status, diff --stat·--cached·--no-ext-diff, ls-files·-m에서
-// 실행되고 log·show·rev-parse에서는 실행되지 않음). diff는 커밋끼리 비교하는 형태(`diff A B`)에서는
-// 실행되지 않지만, 인자로 index를 읽는지 가리는 판정(pathspec·--no-index·--cached 조합)을 두지 않고
-// diff 전체에 요구한다. 판정이 틀리면 우회가 되고, 요구가 넓으면 `-c core.fsmonitor=`를 붙이기만 하면 된다.
-var gitIndexSubcommands = map[string]bool{"status": true, "diff": true, "ls-files": true}
-
 func allowGit(args []string) bool {
 	i := 0
-	fsmonitorOff := false
-	signatureOff := false
 	for i < len(args) {
 		a := args[i]
 		switch {
@@ -654,12 +645,6 @@ func allowGit(args []string) bool {
 		case a == "-c":
 			if i+1 >= len(args) || !gitSafeConfig[args[i+1]] {
 				return false
-			}
-			if args[i+1] == "core.fsmonitor=" {
-				fsmonitorOff = true
-			}
-			if args[i+1] == "log.showSignature=false" {
-				signatureOff = true
 			}
 			i += 2
 			continue
@@ -678,17 +663,9 @@ func allowGit(args []string) bool {
 	if anyArg(rest, func(a string) bool { return isLong(a, "--output") }) {
 		return false
 	}
-	// 저장소 설정의 core.fsmonitor 프로그램이 실행되지 않게 끈 형태만 허용한다.
-	// worktree는 .git/config를 공유하므로 워커가 심은 설정도 여기서 막힌다.
-	if gitIndexSubcommands[sub] && !fsmonitorOff {
-		return false
-	}
-	// log·show는 저장소 설정의 log.showSignature=true나 format.pretty/pretty.<이름>에 든 %G 때문에
-	// gpg.program을 실행할 수 있다(서명된 커밋이 있을 때). -c log.showSignature=false로 서명 표시를 끄고,
-	// 형식을 명령줄에서 명시해 설정된 형식이 쓰이지 않게 한 경우만 허용한다.
-	if (sub == "log" || sub == "show") && (!signatureOff || !gitExplicitSafeFormat(rest)) {
-		return false
-	}
+	// 읽기 전용 조회는 평범한 형태 그대로 허용한다. 저장소 설정이 정한 외부 프로그램(fsmonitor·
+	// diff.external·textconv·gpg.program)이 실행될 수 있는 것은 알려진 한계로 둔다(docs 참고).
+	// 위험한 작업(쓰기 하위 명령, --output, 외부 프로그램을 켜는 옵션·-c)만 승인 대상으로 남긴다.
 	switch {
 	case gitReadSubcommands[sub]:
 		// --ext-diff, --textconv는 설정된 외부 프로그램을, --show-signature와 서명 형식(%G?, %GG 등)은
@@ -698,12 +675,6 @@ func allowGit(args []string) bool {
 				gitFormatHasSignature(a)
 		}) {
 			return false
-		}
-		// 패치를 내거나 pickaxe(-S, -G)로 내용을 비교하는 형태는 저장소 설정의 diff.external·textconv
-		// 드라이버가 실행될 수 있어, 둘 다 끈 형태만 허용한다.
-		if gitRunsDiffDriver(sub, rest) {
-			return anyArg(rest, func(a string) bool { return a == "--no-ext-diff" }) &&
-				anyArg(rest, func(a string) bool { return a == "--no-textconv" })
 		}
 		return true
 	case sub == "remote":
@@ -718,68 +689,6 @@ func allowGit(args []string) bool {
 		})
 	}
 	return false
-}
-
-// gitBuiltinPretty는 설정 pretty.<이름> 별칭이 아니라 git 내장 형식인 --pretty 이름이다.
-var gitBuiltinPretty = map[string]bool{
-	"oneline": true, "short": true, "medium": true, "full": true, "fuller": true,
-	"reference": true, "email": true, "raw": true,
-}
-
-// gitExplicitSafeFormat은 log·show가 명령줄에서 형식을 명시했고 그 형식이 서명 정보(%G)를 찍지 않는지 본다.
-// 형식을 명시하지 않으면 저장소 설정의 format.pretty나 pretty.<이름> 별칭이 쓰일 수 있어 false다.
-// --oneline, 내장 이름의 --pretty, %G가 없는 형식 문자열(--format=..., --pretty=format:..., tformat:)만 받는다.
-// --pretty·--format이 값을 다음 인자로 받는 형태도 본다. --no-notes처럼 형식을 정하지 않는 옵션은 무시한다.
-func gitExplicitSafeFormat(rest []string) bool {
-	found := false
-	for i := 0; i < len(rest); i++ {
-		a := rest[i]
-		if a == "--" {
-			break
-		}
-		switch {
-		case a == "--oneline":
-			found = true
-		case a == "--pretty" || a == "--format":
-			if i+1 >= len(rest) {
-				// 값 없는 --pretty는 medium이다.
-				if a == "--format" {
-					return false
-				}
-				found = true
-				continue
-			}
-			if !gitSafeFormatValue(a, rest[i+1], false) {
-				return false
-			}
-			found = true
-			i++
-		case strings.HasPrefix(a, "--pretty=") || strings.HasPrefix(a, "--format="):
-			name, v, _ := strings.Cut(a, "=")
-			if !gitSafeFormatValue(name, v, true) {
-				return false
-			}
-			found = true
-		case strings.HasPrefix(a, "--pretty") || strings.HasPrefix(a, "--format") || strings.HasPrefix(a, "--oneline"):
-			// 붙여 쓴 다른 형태나 알 수 없는 변형은 판단하지 않는다.
-			return false
-		}
-	}
-	return found
-}
-
-// gitSafeFormatValue는 --pretty/--format의 값 v가 안전한지 본다. 내장 이름이나 format:/tformat: 형식,
-// %가 든 형식 문자열만 받는다. git은 --format=X도 --pretty=X와 똑같이 해석해서, %가 없는 X는 내장 이름이
-// 아니면 설정 pretty.<X> 별칭으로 찾는다(별칭 안의 %G로 gpg.program이 실행될 수 있음). 그래서 둘을 같게 본다.
-func gitSafeFormatValue(name, v string, inline bool) bool {
-	if gitFormatHasSignature(v) {
-		return false
-	}
-	if gitBuiltinPretty[v] || strings.HasPrefix(v, "format:") || strings.HasPrefix(v, "tformat:") {
-		return true
-	}
-	// --pretty=%h, --format=%h처럼 형식 문자열을 바로 쓴 경우.
-	return strings.Contains(v, "%")
 }
 
 // gitFormatHasSignature는 형식 문자열 s에 서명(%G…)이나 reflog(%g…) 자리표시자가 있는지 본다.
@@ -801,66 +710,6 @@ func gitFormatHasSignature(s string) bool {
 		if j < len(s) && (s[j] == 'G' || s[j] == 'g') {
 			return true
 		}
-	}
-	return false
-}
-
-// gitPatchLong은 패치 본문을 내게 하거나 내용 비교(pickaxe)를 하는 긴 옵션이다(= 앞 이름).
-// git 2.47에서 -U·--unified·--patch-with-stat·--patch-with-raw·--binary·-c·--cc·--dd·--remerge-diff가
-// --stat과 함께여도 textconv·외부 diff를 실행함을 확인했다. --word-diff·--color-words·-W·
-// --inter-hunk-context는 2.47에서 단독으로는 패치를 켜지 않았지만 패치 형식 옵션이라 함께 본다.
-var gitPatchLong = map[string]bool{
-	"--patch": true, "--unified": true, "--patch-with-raw": true, "--patch-with-stat": true,
-	"--cc": true, "--dd": true, "--combined-all-paths": true, "--remerge-diff": true, "--binary": true,
-	"--function-context": true, "--word-diff": true, "--color-words": true, "--inter-hunk-context": true,
-	"--pickaxe-regex": true, "--pickaxe-all": true,
-}
-
-// gitPatchShort는 짧은 옵션 묶음(-sp 등)에 들어 있으면 패치·내용 비교로 보는 글자다.
-// p·u(패치), U(문맥 줄 수), c·m(머지 diff), W(함수 문맥), L(줄 범위 이력), S·G(pickaxe).
-// 묶음 안의 값 글자까지 보므로(-Sexpr) 넓게 잡히지만, 넓게 잡히면 두 --no-* 옵션을 요구할 뿐이다.
-const gitPatchShort = "puUcmWLSG"
-
-// gitNonPatchLong은 diff·show의 기본 패치 출력을 통계·이름·요약으로 바꾸는 옵션이다(= 앞 이름).
-var gitNonPatchLong = map[string]bool{
-	"--stat": true, "--shortstat": true, "--numstat": true, "--dirstat": true, "--dirstat-by-file": true,
-	"--cumulative": true, "--name-only": true, "--name-status": true, "--summary": true,
-	"--compact-summary": true, "--raw": true, "--check": true, "--no-patch": true,
-}
-
-// gitRunsDiffDriver는 diff/show/log가 외부 diff·textconv 드라이버를 거칠 수 있는 형태인지 본다.
-// 패치를 내는 옵션이 하나라도 있으면 통계 옵션이 함께 있어도 패치로 본다(git diff --stat -p는 둘 다 낸다).
-// diff·show는 기본이 패치 출력이라, 패치 옵션 없이 통계·이름·요약 옵션(-s 포함)만 있을 때만 비패치다.
-// log·show의 머지 diff(--diff-merges=<off·none 외>)도 패치이고, show는 --first-parent도 머지 diff를 낸다.
-func gitRunsDiffDriver(sub string, rest []string) bool {
-	patch, nonPatch := false, false
-	for _, a := range rest {
-		if a == "--" {
-			break
-		}
-		name, value, _ := strings.Cut(a, "=")
-		switch {
-		case gitPatchLong[name]:
-			patch = true
-		case name == "--diff-merges":
-			patch = patch || (value != "off" && value != "none")
-		case sub == "show" && name == "--first-parent":
-			patch = true
-		case gitNonPatchLong[name]:
-			nonPatch = true
-		case len(a) > 1 && a[0] == '-' && a[1] != '-':
-			if strings.ContainsAny(a[1:], gitPatchShort) {
-				patch = true
-			} else if strings.ContainsRune(a[1:], 's') {
-				nonPatch = true
-			}
-		}
-	}
-	switch sub {
-	case "diff", "show":
-		return patch || !nonPatch
-	case "log":
-		return patch
 	}
 	return false
 }

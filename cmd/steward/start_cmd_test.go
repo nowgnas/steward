@@ -429,6 +429,9 @@ func TestWorkerStartRejects(t *testing.T) {
 	inState := filepath.Join(stateDir, "workers.json")
 	inWorktree := filepath.Join(wt, "p.md")
 	os.WriteFile(inWorktree, []byte("x"), 0o600)
+	oneWord := filepath.Join(stateDir, "notes", "one.md")
+	os.MkdirAll(filepath.Dir(oneWord), 0o700)
+	os.WriteFile(oneWord, []byte("fix\n"), 0o600)
 	if code, _, stderr := runAt(fixedNow, "worker", "add", "agyjob", "--cli", "agy", "--worktree", wt); code != exitOK {
 		t.Fatalf("worker add agy: %s", stderr)
 	}
@@ -445,6 +448,9 @@ func TestWorkerStartRejects(t *testing.T) {
 		{"모르는 모드", []string{"job", "--prompt-file", prompt, "--mode", "bg"}, exitUsage},
 		{"agy는 지원 안 함", []string{"agyjob", "--prompt-file", prompt, "--dry-run"}, exitUsage},
 		{"기록 없는 워커", []string{"nope", "--prompt-file", prompt, "--dry-run"}, exitError},
+		// 실행 때 거부될 한 단어 영문 지시문은 dry-run·terminal에서도 같은 단계에서 거부된다.
+		{"한 단어 지시문 headless dry-run", []string{"job2", "--prompt-file", oneWord, "--dry-run"}, exitUsage},
+		{"한 단어 지시문 terminal dry-run", []string{"job2", "--prompt-file", oneWord, "--mode", "terminal", "--dry-run"}, exitUsage},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
