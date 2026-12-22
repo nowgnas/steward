@@ -192,9 +192,9 @@ set -g status-interval 10
 ```
 
 - **관리 세션**: `steward hook pre-tool-use`가 도구 호출마다 입력의 `session_id`·`transcript_path`·`cwd`를 상태 폴더의 `sessions.json`에 남깁니다. `transcript_path`가 claude 세션 기록 루트(`sessionLogRoots.claude`) 아래일 때만 남기고, 같은 세션은 60초 안에 다시 쓰지 않으며, 잠금을 못 잡으면 기다리지 않고 건너뜁니다. 기록 실패는 hook 판정과 종료 코드에 영향을 주지 않고, hook은 기록 내용을 읽지 않습니다. `status`는 `lastSeen`이 30분 안인 관리 세션만 최근 순으로 보여 줍니다.
-- **워커 세션**: 완료가 아닌 워커마다 worktree 경로로 기록을 찾습니다. 워커 기록에 `session`이 있으면 그 id의 기록을 먼저 찾습니다.
-  - claude: `<claude 루트>/<worktree 경로의 영문·숫자 밖 글자를 -로 바꾼 이름>/` 아래 가장 최근 `.jsonl`(예전 서브에이전트 파일 `agent-*.jsonl`은 제외)
-  - codex: `<codex 루트>/YYYY/MM/DD/rollout-*.jsonl` 중 최근 7일 폴더에서 첫 줄 `session_meta.cwd`가 worktree인 가장 최근 파일
+- **워커 세션**: 완료가 아닌 워커마다 worktree 경로로 기록을 찾습니다. 워커 기록에 `session`이 있으면 그 id의 기록을 먼저 찾습니다. `worker start`가 띄운 claude·codex 워커는 `session`이 자동으로 기록되므로(아래 [worker start](#worker-start-관리-세션의-워커-띄우기)의 세션 id) 추정 없이 그 세션의 기록을 읽습니다. id가 없거나 그 기록을 못 찾으면 아래처럼 worktree 기준으로 추정합니다.
+  - claude: `<claude 루트>/<worktree 경로의 영문·숫자 밖 글자를 -로 바꾼 이름>/` 아래 `<session>.jsonl`, 없으면 가장 최근 `.jsonl`(예전 서브에이전트 파일 `agent-*.jsonl`은 제외)
+  - codex: `<codex 루트>/YYYY/MM/DD/rollout-*.jsonl` 중 최근 7일 폴더에서 파일 이름이 `-<session>.jsonl`로 끝나거나 첫 줄 `session_meta.id`가 `session`인 파일, 없으면 첫 줄 `session_meta.cwd`가 worktree인 가장 최근 파일
   - agy·cursor: `unknown`
 - **읽는 값**: 기록 끝 256KB만 읽어 claude는 마지막 assistant 줄의 `usage`(`input_tokens + cache_read_input_tokens + cache_creation_input_tokens`)와 모델, codex는 마지막 `token_count`의 `last_token_usage.input_tokens`와 `model_context_window`를 씁니다. 깨진 줄은 건너뜁니다. 메시지 본문은 화면·`--json`·상태 폴더 어디에도 옮기지 않습니다(숫자·모델 이름·시각·`~`로 줄인 경로만).
 - **창 크기**: 이름 끝 `[1m]`(워커 기록의 모델 포함)이면 1,000,000 → 설정 `contextWindows`(모델 이름 정확 일치) → codex는 기록의 `model_context_window` → claude 기본 표(200,000 토큰으로 확인된 `claude-opus-4-6`·`claude-opus-4-5`·`claude-opus-4-1`·`claude-opus-4`·`claude-sonnet-4-6`·`claude-sonnet-4-5`·`claude-sonnet-4`·`claude-haiku-4-5`·`claude-3-7-sonnet`·`claude-3-5-sonnet`·`claude-3-5-haiku`·`claude-3-opus`·`claude-3-haiku`, 날짜 접미사 포함) 순입니다. 토큰 수로 창 크기를 추정하지 않습니다(1M 창 세션은 모델 이름에 `[1m]`을 붙이거나 `contextWindows`로 지정). 표에 없는 모델은 추정하지 않고 토큰 수만 보여 주므로(`124k`), 비율이 필요하면 `contextWindows`에 넣습니다.
@@ -267,7 +267,7 @@ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-lo
 - **지시문 파일:** 심볼릭 링크를 푼 실제 경로가 상태 폴더 `notes/` 아래인 일반 파일만 받습니다(밖이면 사용법 오류 2). 100KiB 이하 UTF-8 텍스트이고 앞뒤 공백은 지웁니다. `-`로 시작하면 CLI가 옵션으로 읽으므로 거부합니다.
 - **headless(기본):** `worker run`과 같은 경로(명령·실행 파일 확인, 한도·모델 오류 감지, PID·이벤트 기록)로 실행하고 워커의 stdout·stderr는 상태 폴더 `logs/<slug>.log`(권한 600, 이어 쓰기)에 남깁니다. stdin은 비워 둡니다. 끝날 때까지 기다리고 워커의 종료 코드를 돌려줍니다(관리 세션은 Bash를 백그라운드로 실행).
   - codex: `codex exec -m <모델> --sandbox workspace-write <지시문>`
-  - claude: `claude -p <지시문> --model <모델> --permission-mode acceptEdits --allowedTools <목록>` (지시문을 `-p` 바로 뒤에 둬 `--allowedTools`·`--add-dir` 같은 가변 인자 옵션에 먹히지 않게 함)
+  - claude: `claude -p <지시문> --model <모델> --permission-mode acceptEdits --session-id <uuid> --allowedTools <목록>` (지시문을 `-p` 바로 뒤에 둬 `--allowedTools`·`--add-dir` 같은 가변 인자 옵션에 먹히지 않게 함)
 - **허용 도구(claude headless만):** `acceptEdits`는 파일 편집만 자동 허용해 `-p` 모드에서 검증·커밋 Bash가 승인 대기로 거부되므로, 아래 기본 목록을 쉼표로 이어 `--allowedTools` 값 하나로 덧붙입니다(`git push`는 넣지 않음). 설정 `workerAllowedTools.claude`가 있으면 기본 목록 대신 그 목록을 씁니다. claude terminal·codex·cursor에는 덧붙이지 않습니다.
   - 기본 목록: `Bash(git status)`, `Bash(git diff)`, `Bash(git diff --stat)`, `Bash(git diff --cached)`, `Bash(git log --oneline -20)`, `Bash(git show --stat HEAD)`, `Bash(git add -A)`, `Bash(git commit -m:*)`, `Bash(make test)`, `Bash(make vet)`, `Bash(go test ./...)`, `Bash(go vet ./...)`, `Bash(go build ./...)`, `Bash(gofmt -l .)`
   - 기본값은 Go 저장소를 예로 든 것입니다. 저장소에 맞게 설정 `workerAllowedTools.claude`로 바꿉니다. 검증 명령과 git 조회·add는 고정 인자로 둬, 옵션을 덧붙여 다른 실행 파일(`go test -exec` 등)을 쓰거나 바깥 경로에 쓰는(`git diff --output=<경로>` 등) 여지를 줄였습니다. 끝 와일드카드는 커밋 메시지가 필요한 `Bash(git commit -m:*)` 하나뿐입니다(이 항목의 한계는 아래 '보안 경계가 아닙니다' 참고).
@@ -275,8 +275,11 @@ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-lo
   - **보안 경계가 아닙니다.** 허용 목록은 `-p` 모드의 승인 질문을 줄이는 장치일 뿐 격리 경계가 아닙니다. `make test`·`go test ./...`를 허용하면 워커가 쓴 코드(테스트·Makefile)가 실행되므로, 그 코드가 worktree 밖에 쓰거나 `git push`를 하는 것을 막지 못합니다. `Bash(git commit -m:*)`도 뒤에 `--no-verify`를 붙이는 것을 막지 못합니다(반대로 `git -c k=v commit -m ...`처럼 전역 옵션이 앞에 오면 매칭되지 않아 승인 대기가 됩니다). 격리가 필요하면 샌드박스가 있는 CLI(예: codex `--sandbox workspace-write`)를 씁니다.
 - **forge 상태 폴더:** worktree가 forge에 연결된 저장소면 forge 상태 폴더는 steward가 자동으로 허용합니다. worktree에서 `forge state path`를 실행해 stdout 마지막 줄의 경로 하나만 `--add-dir <경로>`로 덧붙입니다(codex는 `exec` 바로 뒤·지시문 앞, claude는 명령 맨 끝). 워커가 `forge card update`·`forge verify`로 CARD.md·EVIDENCE/에 쓸 수 있습니다. forge가 없거나 실패하거나, 경로가 절대 경로가 아니거나 아직 없으면(만들지 않음) stderr에 경고 한 줄만 남기고 덧붙이지 않은 채 띄웁니다. cursor는 `--add-dir`가 샌드박스 쓰기 허용까지 넓히는지 확인하지 못해 덧붙이지 않습니다. terminal은 탭의 `worker run --forge-state`가 실행할 때 다시 찾습니다.
 - **git 쓰기 경로(codex만):** codex(`--sandbox workspace-write`)가 worktree에서 `git add`·`git commit`을 할 수 있도록, worktree 밖에 있는 git 메타데이터 중 worktree 전용 gitdir(`git rev-parse --absolute-git-dir`)과 공통 디렉터리(`--git-common-dir`)의 `objects`·`refs`·`logs`(있는 것만)를 forge 경로 다음에 `--add-dir`로 덧붙입니다. 공통 디렉터리 자체·`hooks`·`config`·`info`는 넣지 않습니다(워커가 메인 저장소 훅·설정을 바꿔 샌드박스 밖 실행으로 이어지지 않게). 메인 체크아웃처럼 gitdir이 worktree 안이면 덧붙이지 않고, git이 실패하면 경고 한 줄만 남깁니다. claude는 Bash에 파일 샌드박스가 없어, cursor는 forge와 같은 이유로 덧붙이지 않습니다. terminal은 탭의 `worker run --git-dirs`가 실행할 때 다시 찾습니다.
-- **terminal(macOS):** Rex Beta(없으면 Ghostty, `STEWARD_TERMINAL=rex|ghostty`로 고름) 새 탭을 worktree에서 열고 `steward worker run --cli <cli> --dir <worktree> -- codex -m <모델> "$(cat <사본>)"`(claude는 `claude --model <모델> "$(cat <사본>)"`)을 실행합니다. 지시문은 셸·AppleScript 문자열에 넣지 않고, 확인한 내용을 상태 폴더 `prompts/<slug>-*.md`(관리 세션은 쓸 수 없는 곳)에 사본으로 쓴 뒤 탭에서 읽습니다. 탭이 열리면 바로 돌아옵니다.
-- **`--dry-run`:** 워커를 실행하거나 파일을 쓰지 않고 모델 출처, 덧붙일 forge 상태 폴더(`forge:` 줄, `forge state path`는 실행함)·git 쓰기 경로(`git:` 줄), 덧붙일 허용 도구와 출처(`tools:` 줄, 기본값 또는 설정. 넓은 설정 항목은 그 아래 `경고:` 줄), 조립된 명령만 출력합니다.
+- **terminal(macOS):** Rex Beta(없으면 Ghostty, `STEWARD_TERMINAL=rex|ghostty`로 고름) 새 탭을 worktree에서 열고 `steward worker run --cli <cli> --dir <worktree> -- codex -m <모델> "$(cat <사본>)"`(claude는 `claude --model <모델> "$(cat <사본>)" --session-id <uuid>`)을 실행합니다. 지시문은 셸·AppleScript 문자열에 넣지 않고, 확인한 내용을 상태 폴더 `prompts/<slug>-*.md`(관리 세션은 쓸 수 없는 곳)에 사본으로 쓴 뒤 탭에서 읽습니다. 탭이 열리면 바로 돌아옵니다.
+- **세션 id(claude·codex):** `workers.json`의 워커 `session`에 세션 id를 자동으로 남겨 `status` Sessions가 추정 없이 그 세션의 컨텍스트 사용량을 읽게 합니다. 바꾸는 값은 그 워커의 `session`과 갱신 시각뿐이고(상태·PID 등은 그대로), 그 사이 워커 기록이 지워졌으면 쓰지 않습니다. 기록 실패는 경고만 남기고 워커 실행·종료 코드에 영향을 주지 않습니다.
+  - claude: 실행할 때마다 새 UUID v4를 만들어 `--session-id <uuid>`로 넘기고, headless는 워커 프로세스가 시작된 직후, terminal은 탭을 연 직후 기록합니다. `worker run`은 claude의 `--session-id` 값이 UUID가 아니면(경로·옵션 등) 사용법 오류(2)로 거부합니다.
+  - codex: id를 지정하는 옵션이 없어, 실행 직전에 codex 세션 기록 루트의 rollout 목록을 찍어 두고 그 뒤에 생긴(수정 시각도 실행 시작 이후인) rollout 중 첫 줄 `session_meta.cwd`가 worktree인 파일의 `session_meta.id`를 기록합니다. 실행 전부터 있던 같은 worktree의 이전 rollout은 고르지 않습니다. headless는 워커가 도는 동안 0.5초마다 찾고 워커가 끝난 직후 한 번 더 확인합니다. terminal은 탭을 연 뒤 최대 8초만 찾고, 못 찾아도 실패가 아닙니다(`status`가 worktree 기준으로 추정).
+- **`--dry-run`:** 워커를 실행하거나 파일을 쓰지 않고(`workers.json`의 세션 id도 쓰지 않음) 모델 출처, 넘길 세션 id(`세션:` 줄. codex는 실행 후 자동 기록 안내), 덧붙일 forge 상태 폴더(`forge:` 줄, `forge state path`는 실행함)·git 쓰기 경로(`git:` 줄), 덧붙일 허용 도구와 출처(`tools:` 줄, 기본값 또는 설정. 넓은 설정 항목은 그 아래 `경고:` 줄), 조립된 명령만 출력합니다.
 
 ```text
 $ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md --dry-run
@@ -284,6 +287,7 @@ $ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-
 모델:     gpt-6.1-sol (출처: route 추천(default))
 worktree: /Users/me/work/app-wt/fix-login
 지시문:   /Users/me/.local/state/steward/notes/fix-login/task.md (42바이트)
+세션:     실행 후 새 rollout의 session_meta.id를 찾아 workers.json에 자동 기록
 forge:    /Users/me/.local/state/forge/app-1a2b3c (--add-dir로 쓰기 허용)
 git:      /Users/me/work/app/.git/worktrees/fix-login, /Users/me/work/app/.git/objects, /Users/me/work/app/.git/refs, /Users/me/work/app/.git/logs (--add-dir로 쓰기 허용)
 tools:    codex headless에는 허용 도구를 덧붙이지 않습니다
