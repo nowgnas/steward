@@ -52,6 +52,8 @@ type startPlan struct {
 	gitDirs []string
 	// shownArgv는 headless에서 forge 상태 폴더·git 경로까지 덧붙인 실제 실행 명령이다(dry-run 출력용).
 	shownArgv []string
+	// sessionID는 claude 워커에 --session-id로 넘기는 새 세션 id다(claude만, 그 밖에는 빈 값).
+	sessionID string
 }
 
 func (a app) workerStart(args []string) int {
@@ -89,7 +91,7 @@ func (a app) workerStart(args []string) int {
 		fmt.Fprintf(a.stderr, "steward: 경고: %s\n", w)
 	}
 	if p.mode == worker.ModeTerminal {
-		return a.startTerminal(p)
+		return a.startTerminal(cfg, p)
 	}
 	return a.startHeadless(cfg, p)
 }
@@ -145,6 +147,13 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	p.argv, p.promptIdx, err = worker.StartArgv(p.w.CLI, mode, p.model, p.prompt, p.tools)
 	if err != nil {
 		return startPlan{}, err
+	}
+	// claude는 세션 id를 미리 정해 넘기고, 실행하면 그 id를 워커 기록에 남긴다(status가 추정 없이 그 기록을 읽음).
+	if worker.SupportsSessionID(p.w.CLI) {
+		if p.sessionID, err = a.makeSessionID(); err != nil {
+			return startPlan{}, err
+		}
+		p.argv = worker.WithSessionID(p.w.CLI, p.argv, p.promptIdx, p.sessionID)
 	}
 	// 메인 체크아웃·기록 없는 worktree에서는 띄우지 않는다(실행 때 worker run도 다시 확인한다).
 	rec, err := worktree.LookupWorker(context.Background(), p.w.Worktree, cfg.StateDir)
@@ -302,6 +311,14 @@ func (a app) printPlan(p startPlan) {
 	fmt.Fprintf(a.stdout, "worktree: %s\n", p.w.Worktree)
 	fmt.Fprintf(a.stdout, "지시문:   %s (%d바이트)\n", p.promptPath, len(p.prompt))
 	switch {
+	case p.sessionID != "":
+		fmt.Fprintf(a.stdout, "세션:     %s (--session-id로 지정, 실행하면 workers.json에 기록)\n", p.sessionID)
+	case p.w.CLI == config.CLICodex:
+		fmt.Fprintln(a.stdout, "세션:     실행 후 새 rollout의 session_meta.id를 찾아 workers.json에 자동 기록")
+	default:
+		fmt.Fprintf(a.stdout, "세션:     %s는 세션 id를 기록하지 않습니다\n", p.w.CLI)
+	}
+	switch {
 	case !worker.SupportsForgeStateDir(p.w.CLI):
 		fmt.Fprintf(a.stdout, "forge:    %s는 쓰기 허용 경로를 덧붙이지 않습니다\n", p.w.CLI)
 	case p.forgeStateDir != "":
@@ -350,25 +367,63 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 	defer logf.Close()
 	fmt.Fprintf(logf, "=== %s worker start %s (%s, %s) ===\n", route.FormatKST(a.clock()), p.w.Slug, p.w.CLI, p.model)
 	fmt.Fprintf(a.stdout, "워커 %s(%s, %s)를 헤드리스로 실행합니다. 로그: %s\n", p.w.Slug, p.w.CLI, p.model, p.logPath)
+	// 세션 id: claude는 워커가 시작되면 미리 정한 id를, codex는 워커가 도는 동안 새 rollout에서 찾은 id를 기록한다.
+	// codex 스냅샷은 실행 직전에 찍어 실행 전에 있던 rollout을 고르지 않고, 찾기·기록은 워커 프로세스가 시작된
+	// 뒤에만 한다(명령 확인·잠금 등에서 막혀 시작하지 못하면 다른 프로세스의 rollout을 기록하지 않음).
+	var onStarted func()
+	var stopCodex func() sessionResult
+	switch {
+	case p.sessionID != "":
+		onStarted = func() { a.reportWorkerSession(cfg, p.w, p.sessionID) }
+	case p.w.CLI == config.CLICodex:
+		cw := newCodexWatch(cfg, p.w)
+		onStarted = func() { stopCodex = a.watchCodexSession(cfg, p.w, cw) }
+	}
 	// stdin은 비워 둔다(claude -p 등이 관리 세션의 입력을 기다리지 않게).
 	code := a.execWorker(cfg, workerExec{
 		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv, forgeStateDir: p.forgeStateDir, gitDirs: p.gitDirs,
-		stdin: strings.NewReader(""), stdout: logf, stderr: logf,
+		stdin: strings.NewReader(""), stdout: logf, stderr: logf, onStarted: onStarted,
 	})
+	// onStarted는 execWorker 안에서(같은 고루틴) 불리므로 여기서 stopCodex를 읽어도 된다. 시작하지 못했으면 nil이다.
+	if stopCodex != nil {
+		a.reportCodexSession(p.w, stopCodex())
+	}
 	fmt.Fprintf(logf, "=== 종료 코드 %d ===\n", code)
 	fmt.Fprintf(a.stdout, "워커 %s 종료 코드 %d (로그: %s)\n", p.w.Slug, code, p.logPath)
 	return code
 }
 
-// startTerminal은 터미널 앱 새 탭에서 대화형 워커를 띄운다. 탭이 열리면 바로 돌아온다.
-func (a app) startTerminal(p startPlan) int {
-	if runtime.GOOS != "darwin" {
-		return a.fail(errors.New("--mode terminal은 macOS에서만 쓸 수 있습니다(--mode headless를 쓰세요)"))
+// startTerminal은 터미널 앱 새 탭에서 대화형 워커를 띄운다. 탭이 열리면 세션 id를 기록하고 돌아온다.
+// claude는 미리 정한 id를 바로 기록하고, codex는 짧은 시간(sessionWait)만 새 rollout을 찾는다.
+// 못 찾아도 실패가 아니다(status는 worktree 기준으로 추정한다).
+func (a app) startTerminal(cfg config.Config, p startPlan) int {
+	launch := a.launch
+	if launch == nil {
+		if runtime.GOOS != "darwin" {
+			return a.fail(errors.New("--mode terminal은 macOS에서만 쓸 수 있습니다(--mode headless를 쓰세요)"))
+		}
+		launch = func(argv []string) ([]byte, error) { return exec.Command(argv[0], argv[1:]...).CombinedOutput() }
 	}
-	out, err := exec.Command(p.launcher[0], p.launcher[1:]...).CombinedOutput()
+	var cw codexWatch
+	if p.w.CLI == config.CLICodex {
+		cw = newCodexWatch(cfg, p.w)
+	}
+	out, err := launch(p.launcher)
 	if err != nil {
 		return a.fail(fmt.Errorf("터미널 탭을 열지 못했습니다(%s): %v %s", p.term, err, strings.TrimSpace(string(out))))
 	}
 	fmt.Fprintf(a.stdout, "워커 %s(%s, %s)를 %s 새 탭에서 열었습니다: %s\n", p.w.Slug, p.w.CLI, p.model, p.term, p.w.Worktree)
+	switch {
+	case p.sessionID != "":
+		a.reportWorkerSession(cfg, p.w, p.sessionID)
+	case p.w.CLI == config.CLICodex:
+		ctx, cancel := context.WithTimeout(context.Background(), a.sessionWaitTimeout())
+		var res sessionResult
+		if res.id = pollSession(ctx, a.sessionPollInterval(), cw.find); res.id != "" {
+			res.ok, res.err = a.recordWorkerSession(cfg, p.w, res.id)
+		}
+		cancel()
+		a.reportCodexSession(p.w, res)
+	}
 	return exitOK
 }

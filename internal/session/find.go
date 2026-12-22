@@ -184,7 +184,8 @@ func findClaude(root, worktree, sessionID string) string {
 }
 
 // findCodex는 최근 codexScanDays일의 YYYY/MM/DD 폴더에서 첫 줄 session_meta.cwd가 worktree인
-// 가장 최근 rollout을 찾는다. sessionID가 있으면 파일 이름이 -<id>.jsonl로 끝나는 rollout을 먼저 찾는다.
+// 가장 최근 rollout을 찾는다. sessionID가 있으면 파일 이름이 -<id>.jsonl로 끝나거나 첫 줄 session_meta.id가
+// sessionID인(cwd도 같은) rollout을 먼저 찾는다.
 func (c *Cache) findCodex(root, worktree, sessionID string, now time.Time) string {
 	wts := pathVariants(worktree)
 	idSuffix := "-" + sessionID + ".jsonl"
@@ -216,18 +217,22 @@ func (c *Cache) findCodex(root, worktree, sessionID string, now time.Time) strin
 				byID, idMod = p, info.ModTime()
 				continue
 			}
-			if byCwd != "" && !info.ModTime().After(cwdMod) {
+			newerID := sessionID != "" && (byID == "" || info.ModTime().After(idMod))
+			newerCwd := byCwd == "" || info.ModTime().After(cwdMod)
+			// id로 찾을 때는 더 최근 cwd 후보가 이미 있어도 첫 줄을 읽어야 오래된 id 일치 rollout을 놓치지 않는다.
+			if !newerID && !newerCwd {
 				continue
 			}
 			meta, ok := c.codexMeta(root, p)
-			if !ok {
+			if !ok || !matchCwd(meta.Cwd, wts) {
 				continue
 			}
-			for _, wt := range wts {
-				if meta.Cwd != "" && filepath.Clean(meta.Cwd) == wt {
-					byCwd, cwdMod = p, info.ModTime()
-					break
-				}
+			// 파일 이름에 id가 없어도 첫 줄 session_meta.id가 같으면 그 세션의 기록이다.
+			if newerID && meta.ID == sessionID {
+				byID, idMod = p, info.ModTime()
+			}
+			if newerCwd {
+				byCwd, cwdMod = p, info.ModTime()
 			}
 		}
 	}
@@ -235,6 +240,89 @@ func (c *Cache) findCodex(root, worktree, sessionID string, now time.Time) strin
 		return byID
 	}
 	return byCwd
+}
+
+func matchCwd(cwd string, wts []string) bool {
+	if cwd == "" {
+		return false
+	}
+	for _, wt := range wts {
+		if filepath.Clean(cwd) == wt {
+			return true
+		}
+	}
+	return false
+}
+
+// newRolloutSlack은 새 rollout의 수정 시각을 실행 시작 시각과 비교할 때 두는 여유다(파일 시스템 시각의 거칠기).
+const newRolloutSlack = 2 * time.Second
+
+// CodexSnapshot은 codex 워커를 띄우기 직전의 rollout 목록이다. 실행 뒤 새로 생긴 rollout만 보려고 쓴다.
+type CodexSnapshot struct {
+	root   string
+	since  time.Time
+	before map[string]bool
+}
+
+// SnapshotCodex는 root 아래 최근 이틀(now 기준 날짜 폴더)의 rollout 경로와 시각 now를 기억한다.
+func SnapshotCodex(root string, now time.Time) CodexSnapshot {
+	s := CodexSnapshot{root: root, since: now, before: map[string]bool{}}
+	eachRollout(root, now, now, func(p string, _ os.FileInfo) { s.before[p] = true })
+	return s
+}
+
+// FindNew는 스냅샷 뒤에 생겼고 수정 시각이 스냅샷 시각 이후이며 첫 줄 session_meta.cwd가 worktree인
+// rollout 중 가장 최근 것의 session_meta.id를 돌려준다. id가 SafeID가 아니거나 찾지 못하면 빈 값이다.
+// 실행 전에 있던 같은 worktree의 rollout(이전 세션)은 고르지 않는다.
+func (s CodexSnapshot) FindNew(worktree string, now time.Time) string {
+	if s.root == "" || worktree == "" || !filepath.IsAbs(worktree) {
+		return ""
+	}
+	wts := pathVariants(worktree)
+	var id string
+	var mod time.Time
+	eachRollout(s.root, s.since, now, func(p string, info os.FileInfo) {
+		if s.before[p] || info.ModTime().Before(s.since.Add(-newRolloutSlack)) {
+			return
+		}
+		if id != "" && !info.ModTime().After(mod) {
+			return
+		}
+		meta, ok := readCodexMetaFile(s.root, p)
+		if !ok || !SafeID(meta.ID) || !matchCwd(meta.Cwd, wts) {
+			return
+		}
+		id, mod = meta.ID, info.ModTime()
+	})
+	return id
+}
+
+// eachRollout은 from 전날부터 to까지의 YYYY/MM/DD 폴더에 있는 rollout 일반 파일을 fn에 넘긴다.
+func eachRollout(root string, from, to time.Time, fn func(path string, info os.FileInfo)) {
+	if root == "" {
+		return
+	}
+	seen := map[string]bool{}
+	for day := from.AddDate(0, 0, -1); !day.After(to.AddDate(0, 0, 1)); day = day.AddDate(0, 0, 1) {
+		dir := filepath.Join(root, day.Format("2006"), day.Format("01"), day.Format("02"))
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasPrefix(name, "rollout-") || filepath.Ext(name) != ".jsonl" || !e.Type().IsRegular() {
+				continue
+			}
+			if info, err := e.Info(); err == nil {
+				fn(filepath.Join(dir, name), info)
+			}
+		}
+	}
 }
 
 // codexMeta는 rollout 첫 줄 값을 읽는다. 첫 줄은 바뀌지 않으므로 경로별로 기억한다.
@@ -248,6 +336,29 @@ func (c *Cache) codexMeta(root, path string) (codexMeta, bool) {
 			return m, true
 		}
 	}
+	m, ok := readCodexMetaFile(root, path)
+	if !ok {
+		return codexMeta{}, false
+	}
+	if c != nil {
+		c.mu.Lock()
+		c.meta[path] = m
+		c.mu.Unlock()
+	}
+	return m, true
+}
+
+// CodexSessionID는 root 아래 rollout path의 첫 줄 session_meta.id다. 읽지 못했거나 SafeID가 아니면 빈 값이다.
+func (c *Cache) CodexSessionID(root, path string) string {
+	meta, ok := c.codexMeta(root, path)
+	if !ok || !SafeID(meta.ID) {
+		return ""
+	}
+	return meta.ID
+}
+
+// readCodexMetaFile은 캐시 없이 root 아래 rollout path의 첫 줄 값을 읽는다.
+func readCodexMetaFile(root, path string) (codexMeta, bool) {
 	f, _, err := openUnder(root, path)
 	if err != nil {
 		return codexMeta{}, false
@@ -256,11 +367,6 @@ func (c *Cache) codexMeta(root, path string) (codexMeta, bool) {
 	m, err := readCodexMeta(f)
 	if err != nil {
 		return codexMeta{}, false
-	}
-	if c != nil {
-		c.mu.Lock()
-		c.meta[path] = m
-		c.mu.Unlock()
 	}
 	return m, true
 }

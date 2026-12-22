@@ -388,6 +388,38 @@ func TestSessionsWorkerIDFollowsReadRecord(t *testing.T) {
 	}
 }
 
+// TestSessionsCodexWorkerIDFromMeta는 파일 이름에 id가 없는 rollout을 session_meta.id로 찾았을 때
+// 파일 이름 접미사가 아니라 기록된 세션 id를 보여 주는지 확인한다.
+func TestSessionsCodexWorkerIDFromMeta(t *testing.T) {
+	gitEnv(t)
+	f := newSessionFixture(t, 170000)
+	store := state.Open(f.stateDir)
+	var wt string
+	err := store.UpdateWorkers(func(list []state.Worker) ([]state.Worker, error) {
+		for i := range list {
+			if list[i].Slug == "add-api" {
+				list[i].Session = "0199-renamed-id"
+				wt = list[i].Worktree
+			}
+		}
+		return list, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := writeLog(t, filepath.Join(f.codexRoot, now.Format("2006/01/02"), "rollout-2026-12-21T09-00-00-copy.jsonl"),
+		`{"type":"session_meta","payload":{"id":"0199-renamed-id","cwd":"`+wt+`"}}`+"\n"+
+			`{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000},"model_context_window":272000}}}`+"\n")
+	old := now.Add(-time.Hour)
+	os.Chtimes(renamed, old, old)
+
+	s := Collect(context.Background(), f.input())
+	w := sessionBySlug(t, s.Sessions, "worker", "add-api")
+	if w.SessionID != "0199-renamed-id" || !strings.HasSuffix(w.TranscriptPath, "-copy.jsonl") {
+		t.Fatalf("session_meta.id여야 함: %+v", w)
+	}
+}
+
 func TestSessionsNoWindowGuessFromTokens(t *testing.T) {
 	gitEnv(t)
 	f := newSessionFixture(t, 250000) // 200k 표 모델인데 200k를 넘음: 1M으로 추정하지 않는다

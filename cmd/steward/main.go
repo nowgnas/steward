@@ -98,6 +98,12 @@ type app struct {
 	forgeState worker.ForgeStateFunc
 	// gitDirs는 worktree에서 gitdir·공통 디렉터리를 찾는다(nil이면 PATH의 git).
 	gitDirs worker.GitDirsFunc
+	// newSessionID는 claude 워커의 세션 id를 만든다(nil이면 worker.NewSessionID).
+	newSessionID func() (string, error)
+	// launch는 터미널 탭을 여는 명령을 실행한다(nil이면 macOS에서만 실제 명령 실행).
+	launch func(argv []string) ([]byte, error)
+	// sessionPoll·sessionWait은 codex 세션 id를 찾는 간격과 terminal 탭을 연 뒤 기다리는 최대 시간이다(0이면 기본값).
+	sessionPoll, sessionWait time.Duration
 }
 
 func (a app) clock() time.Time {
@@ -638,6 +644,8 @@ type workerExec struct {
 	discardUnsafeStdin bool
 	stdin              io.Reader
 	stdout, stderr     io.Writer
+	// onStarted는 워커 프로세스가 시작되고 PID를 기록한 직후 불린다(worker start가 세션 id 기록에 씀). 비어도 된다.
+	onStarted func()
 }
 
 // execWorker는 명령 확인 → worktree 확인 → 실행 파일 확인 → 실행 → 한도·모델 오류 기록 순서로
@@ -699,6 +707,9 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		}
 		for _, slug := range eventSlugs {
 			a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunStarted, Slug: slug, CLI: x.cli})
+		}
+		if x.onStarted != nil {
+			x.onStarted()
 		}
 	}
 	interactive := worker.IsTerminal(x.stdout)
