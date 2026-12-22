@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -234,5 +235,31 @@ func TestEventsListReadsRotatedFile(t *testing.T) {
 	all, _ := s.ListEvents(0)
 	if len(all) != n || all[0].Slug != "w0" {
 		t.Fatalf("n=0이면 두 파일을 모두 읽어야 함: %d/%d", len(all), n)
+	}
+}
+
+func TestTryAppendEventBusy(t *testing.T) {
+	s := Open(t.TempDir())
+	lock, err := s.lockFile(eventsFile, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	done := make(chan error, 1)
+	go func() { done <- s.TryAppendEvent(Event{Type: EventHookDenied, Tool: "Write", Detail: "write_tool"}) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected busy lock")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waited for event lock")
+	}
+}
+
+func TestDurationPresence(t *testing.T) {
+	events := parseEvents([]byte("{\"version\":1,\"type\":\"worker_run_completed\"}\n{\"version\":1,\"type\":\"worker_run_completed\",\"durationSec\":0}\n"))
+	if len(events) != 2 || events[0].DurationKnown || !events[1].DurationKnown {
+		t.Fatal(events)
 	}
 }

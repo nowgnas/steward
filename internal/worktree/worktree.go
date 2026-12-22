@@ -390,13 +390,15 @@ const (
 
 // CleanItem은 worktree 하나의 정리 판단이다.
 type CleanItem struct {
-	Path   string `json:"path"`
-	Branch string `json:"branch,omitempty"`
-	Head   string `json:"head,omitempty"`
-	Action string `json:"action"`
-	Reason string `json:"reason"`
-	Done   bool   `json:"done"`
-	Error  string `json:"error,omitempty"`
+	ReasonCode string `json:"-"`
+	EventDone  bool   `json:"-"`
+	Path       string `json:"path"`
+	Branch     string `json:"branch,omitempty"`
+	Head       string `json:"head,omitempty"`
+	Action     string `json:"action"`
+	Reason     string `json:"reason"`
+	Done       bool   `json:"done"`
+	Error      string `json:"error,omitempty"`
 }
 
 // CleanReport는 `wt clean` 결과다.
@@ -438,7 +440,7 @@ func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport
 			foreignPrunable = true
 		}
 		item := CleanItem{Path: w.Path, Branch: w.Branch, Head: w.Head}
-		item.Action, item.Reason = m.decide(ctx, w, opts.IncludeFresh)
+		item.Action, item.Reason, item.ReasonCode = m.decideReason(ctx, w, opts.IncludeFresh)
 		rep.Items = append(rep.Items, item)
 	}
 	// git worktree prune은 저장소의 prunable 항목을 모두 정리한다. steward/가 아닌 고아가
@@ -466,6 +468,7 @@ func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport
 				continue
 			}
 			it.Done = true
+			it.EventDone = true
 		case ActionPrune:
 			if !pruned {
 				if _, err := git(ctx, m.mainRoot, "worktree", "prune"); err != nil {
@@ -497,6 +500,7 @@ func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport
 				continue
 			}
 			it.Done = true
+			it.EventDone = true
 		}
 	}
 	return rep, nil
@@ -504,45 +508,49 @@ func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport
 
 // decide는 삭제 조건을 하나라도 만족하지 못하면 skip과 사유를 돌려준다.
 func (m *Manager) decide(ctx context.Context, w Info, includeFresh bool) (string, string) {
+	action, reason, _ := m.decideReason(ctx, w, includeFresh)
+	return action, reason
+}
+func (m *Manager) decideReason(ctx context.Context, w Info, includeFresh bool) (string, string, string) {
 	if !w.Steward {
 		if w.Orphan {
-			return ActionSkip, "orphan worktree not on a steward/ branch (check and clean manually)"
+			return ActionSkip, "orphan worktree not on a steward/ branch (check and clean manually)", ""
 		}
-		return ActionSkip, "not a steward/ branch"
+		return ActionSkip, "not a steward/ branch", ""
 	}
 	if w.Orphan {
 		switch {
 		case w.Locked:
-			return ActionSkip, "orphan worktree is locked (git worktree unlock, then prune)"
+			return ActionSkip, "orphan worktree is locked (git worktree unlock, then prune)", ""
 		case !w.Prunable:
-			return ActionSkip, "folder missing but git does not mark it prunable (check manually)"
+			return ActionSkip, "folder missing but git does not mark it prunable (check manually)", ""
 		}
-		return ActionPrune, "orphan worktree (folder missing or prunable): will git worktree prune"
+		return ActionPrune, "orphan worktree (folder missing or prunable): will git worktree prune", "prune"
 	}
 	switch {
 	case w.Locked:
-		return ActionSkip, "locked worktree"
+		return ActionSkip, "locked worktree", ""
 	case w.Error != "":
-		return ActionSkip, w.Error
+		return ActionSkip, w.Error, ""
 	case w.Dirty:
-		return ActionSkip, "uncommitted changes (including untracked files)"
+		return ActionSkip, "uncommitted changes (including untracked files)", ""
 	case !w.Merged:
-		return ActionSkip, fmt.Sprintf("not merged into %s", m.base)
+		return ActionSkip, fmt.Sprintf("not merged into %s", m.base), ""
 	}
 	freshReason := ""
 	if fresh, why, certain := m.isFresh(ctx, w); fresh {
 		if !includeFresh || !certain {
-			return ActionSkip, why
+			return ActionSkip, why, ""
 		}
 		if busy := m.activeWorker(w); busy != "" {
-			return ActionSkip, why + " — " + busy
+			return ActionSkip, why + " — " + busy, ""
 		}
 		freshReason = why + " — cleaned via --include-fresh"
 	}
 	// git branch -d는 메인 worktree의 HEAD 기준으로 머지 여부를 본다. dry-run과 apply의
 	// 결과가 같도록 판단 단계에서 같은 조건을 확인한다.
 	if !m.isAncestor(ctx, w.Head, "HEAD") {
-		return ActionSkip, "merged on origin but not in the main worktree HEAD, so git branch -d would refuse (update the local base branch, then rerun)"
+		return ActionSkip, "merged on origin but not in the main worktree HEAD, so git branch -d would refuse (update the local base branch, then rerun)", ""
 	}
 	reason := fmt.Sprintf("merged into %s (%s)", m.base, strings.Join(w.MergedInto, ", "))
 	if freshReason != "" {
@@ -554,7 +562,11 @@ func (m *Manager) decide(ctx context.Context, w Info, includeFresh bool) (string
 	case w.Ignored < 0:
 		reason += " — could not count ignored files"
 	}
-	return ActionRemove, reason
+	code := "merged"
+	if freshReason != "" {
+		code = "fresh"
+	}
+	return ActionRemove, reason, code
 }
 
 // activeWorker는 이 worktree를 쓰는 완료가 아닌 워커 기록이 있으면 그 설명을 돌려준다.
@@ -642,6 +654,7 @@ func (m *Manager) remove(ctx context.Context, it *CleanItem) error {
 	if _, err := git(ctx, m.mainRoot, "worktree", "remove", it.Path); err != nil {
 		return fmt.Errorf("worktree 삭제 실패: %w", err)
 	}
+	it.EventDone = true // The worktree is gone even if branch/state cleanup fails.
 	if _, err := git(ctx, m.mainRoot, "branch", "-d", it.Branch); err != nil {
 		return fmt.Errorf("worktree는 지웠지만 브랜치 삭제 실패: %w", err)
 	}

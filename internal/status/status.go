@@ -191,12 +191,18 @@ func Collect(ctx context.Context, in Input) Snapshot {
 		s.addError("event log", err)
 	}
 	if in.Events > 0 {
-		start := len(events) - in.Events
+		visible := make([]state.Event, 0, len(events))
+		for _, e := range events {
+			if e.Type != state.EventHookDenied {
+				visible = append(visible, e)
+			}
+		}
+		start := len(visible) - in.Events
 		if start < 0 {
 			start = 0
 		}
-		for i := len(events) - 1; i >= start; i-- {
-			s.Events = append(s.Events, events[i])
+		for i := len(visible) - 1; i >= start; i-- {
+			s.Events = append(s.Events, visible[i])
 		}
 	}
 

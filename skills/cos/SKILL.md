@@ -138,3 +138,5 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 - 사람에게 지시문 복사·붙여넣기를 요구하는 것
 - 메인 체크아웃에서 워커를 띄우는 것
 - 상위 티어 모델 사용(sangwon이 요청할 때만)
+
+- 워커가 못 해서 관리 쪽이 대신 테스트·커밋·수정을 했으면 `steward worker intervene <slug> --kind <test|commit|fix|rerun|other>`로 남긴다.

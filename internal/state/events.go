@@ -24,6 +24,9 @@ const maxEventDetail = 120
 
 // 이벤트 종류.
 const (
+	EventHookDenied         = "hook_denied"
+	EventWorkerIntervened   = "worker_intervened"
+	EventWorktreeCleaned    = "worktree_cleaned"
 	EventWorkerAdded        = "worker_added"
 	EventWorkerUpdated      = "worker_updated"
 	EventWorkerRemoved      = "worker_removed"
@@ -43,18 +46,31 @@ const (
 
 // Event는 events.jsonl의 한 줄이다. 소스 코드·토큰·로컬 경로는 넣지 않는다(Detail은 짧은 비민감 요약).
 type Event struct {
-	Version int       `json:"version"`
-	At      time.Time `json:"at"`
-	Type    string    `json:"type"`
-	Slug    string    `json:"slug,omitempty"`
-	CLI     string    `json:"cli,omitempty"`
-	Status  string    `json:"status,omitempty"`
-	Detail  string    `json:"detail,omitempty"`
+	Version       int       `json:"version"`
+	DurationKnown bool      `json:"-"`
+	Tool          string    `json:"tool,omitempty"`
+	Kind          string    `json:"kind,omitempty"`
+	DurationSec   float64   `json:"durationSec,omitempty"`
+	At            time.Time `json:"at"`
+	Type          string    `json:"type"`
+	Slug          string    `json:"slug,omitempty"`
+	CLI           string    `json:"cli,omitempty"`
+	Status        string    `json:"status,omitempty"`
+	Detail        string    `json:"detail,omitempty"`
 }
 
 // AppendEvent는 이벤트 한 줄을 events.jsonl 끝에 더한다. At이 비면 지금(UTC, 초 단위)을 쓴다.
 // 호출하는 쪽은 실패를 경고로만 다뤄야 한다(이벤트 기록이 본 작업을 실패로 만들지 않음).
 func (s *Store) AppendEvent(e Event) error {
+	return s.appendEvent(e, syscall.LOCK_EX)
+}
+
+// TryAppendEvent never waits for another event writer.
+func (s *Store) TryAppendEvent(e Event) error {
+	return s.appendEvent(e, syscall.LOCK_EX|syscall.LOCK_NB)
+}
+
+func (s *Store) appendEvent(e Event, how int) error {
 	if strings.TrimSpace(e.Type) == "" {
 		return errors.New("이벤트 종류가 비어 있습니다")
 	}
@@ -69,7 +85,7 @@ func (s *Store) AppendEvent(e Event) error {
 		return err
 	}
 	line = append(line, '\n')
-	return s.withLock(eventsFile, syscall.LOCK_EX, func() error {
+	return s.withLock(eventsFile, how, func() error {
 		path := filepath.Join(s.dir, eventsFile)
 		if fi, err := os.Stat(path); err == nil && fi.Size()+int64(len(line)) > maxEventsBytes {
 			if err := os.Rename(path, path+".1"); err != nil {
@@ -168,4 +184,22 @@ func oneLine(s string, n int) string {
 		return string(r)
 	}
 	return string(r[:n]) + "…"
+}
+
+// UnmarshalJSON preserves whether legacy events actually supplied a duration.
+func (e *Event) UnmarshalJSON(data []byte) error {
+	type eventAlias Event
+	var v struct {
+		*eventAlias
+		Duration *float64 `json:"durationSec"`
+	}
+	v.eventAlias = (*eventAlias)(e)
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	e.DurationKnown = v.Duration != nil
+	if v.Duration != nil {
+		e.DurationSec = *v.Duration
+	}
+	return nil
 }

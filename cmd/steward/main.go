@@ -56,6 +56,8 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             (reviewing=에이전트 교차 리뷰 중, review=사람 리뷰 대기)
                                             (완료·사람 리뷰·막힘으로 바뀌면 설정 notify에 따라 Slack 알림.
                                             에이전트 리뷰는 알리지 않음)
+  steward worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]
+                                            --note에 경로·비밀을 넣지 마세요
   steward worker list [--json]              워커 기록 목록
   steward worker stale [--idle <기간>] [--json]
                                             완료됐거나 오래 갱신되지 않은 워커 목록(종료는 하지 않음)
@@ -69,6 +71,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--repo <경로>] [--base <브랜치>] [--json]
+  steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
   steward status [--watch|-w [--interval <기간>]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
   steward repos [--limit <N>] [--json]
                                             확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
@@ -125,6 +128,8 @@ func (a app) run(args []string) int {
 		return a.runWorker(args[1:])
 	case "review":
 		return a.runReview(args[1:])
+	case "report":
+		return a.runReport(args[1:])
 	case "status":
 		return a.runStatus(args[1:])
 	case "repos":
@@ -506,6 +511,16 @@ func (a app) wtClean(ctx context.Context, m *worktree.Manager, opts worktree.Cle
 	if err != nil {
 		return a.fail(err)
 	}
+	if apply {
+		if cfg, err := config.Load(); err == nil {
+			for _, it := range rep.Items {
+				if !it.EventDone || it.Action == worktree.ActionSkip || !strings.HasPrefix(it.Branch, worktree.BranchPrefix) {
+					continue
+				}
+				a.recordEvent(cfg, state.Event{Type: state.EventWorktreeCleaned, Slug: strings.TrimPrefix(it.Branch, worktree.BranchPrefix), Detail: it.ReasonCode})
+			}
+		}
+	}
 	code := exitOK
 	if rep.Failed > 0 {
 		code = exitError
@@ -693,13 +708,20 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		stdin = nil
 		fmt.Fprintln(x.stderr, "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin")
 	}
+	runStart := time.Now()
 	res, err := worker.Run(ctx, worker.Options{
 		Argv: argv, Dir: x.dir, Stdin: stdin, Stdout: x.stdout, Stderr: x.stderr,
 		Interactive: interactive, StdinIsTerminal: stdinIsTerminal, Patterns: pats,
 		Started: started,
 	})
+	durationSec := time.Since(runStart).Seconds()
 	if err != nil {
-		a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunFailed, Slug: rec.Slug, CLI: x.cli, Detail: "start failed"})
+		if slugs := a.touchWorker(cfg, rec, nil); len(slugs) > 0 {
+			eventSlugs = slugs
+		}
+		for _, slug := range eventSlugs {
+			a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunFailed, Slug: slug, CLI: x.cli, DurationSec: durationSec, Detail: "start failed"})
+		}
 		return a.fail(err)
 	}
 	a.recordWorkerResult(cfg, x.cli, eventSlugs, res, interactive)
@@ -713,7 +735,7 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		detail = "model unsupported · " + detail
 	}
 	for _, slug := range eventSlugs {
-		a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: x.cli, Detail: detail})
+		a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: x.cli, Detail: detail, DurationSec: durationSec})
 	}
 	return res.ExitCode
 }
