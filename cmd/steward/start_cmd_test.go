@@ -221,7 +221,7 @@ func TestWorkerRunGitDirs(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 	code, out, stderr := run("codex", "--git-dirs", "--", "codex", "-m", "m", "지시문")
-	if code != exitOK || stderr != "" {
+	if code != exitOK || stderr != "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin\n" {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
 	if !strings.HasPrefix(out, "[--add-dir]\n[") || !strings.HasSuffix(out, "/.git/logs]\n[-m]\n[m]\n[지시문]\n") ||
