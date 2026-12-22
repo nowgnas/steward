@@ -44,11 +44,11 @@ type startPlan struct {
 	tabCmd       string // terminal
 	snapshot     string // terminal: 지시문 사본 경로(dry-run이면 예정 경로)
 	launcher     []string
-	// forgeStateDir는 쓰기 허용으로 덧붙일 forge 상태 폴더다(없으면 빈 값).
-	forgeStateDir string
+	// writableDirs는 쓰기 허용으로 덧붙일 설정 workerWritableDirs 경로다(없으면 nil).
+	writableDirs []string
 	// gitDirs는 codex에 쓰기 허용으로 덧붙일 worktree의 git 경로다(없으면 nil).
 	gitDirs []string
-	// shownArgv는 headless에서 forge 상태 폴더·git 경로까지 덧붙인 실제 실행 명령이다(dry-run 출력용).
+	// shownArgv는 headless에서 workerWritableDirs·git 경로까지 덧붙인 실제 실행 명령이다(dry-run 출력용).
 	shownArgv []string
 	// sessionID는 claude 워커에 --session-id로 넘기는 새 세션 id다(claude만, 그 밖에는 빈 값).
 	sessionID string
@@ -163,8 +163,8 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if err != nil {
 		return startPlan{}, err
 	}
-	// worktree가 forge에 연결돼 있으면 forge 상태 폴더 하나만 쓰기 허용 경로로 덧붙인다(dry-run에도 보임).
-	p.forgeStateDir = a.findForgeStateDir(p.w.CLI, p.w.Worktree, untrustedRoots(cfg, rec))
+	// 설정 workerWritableDirs의 경로를 쓰기 허용 경로로 덧붙인다(dry-run에도 보임. command는 dry-run에서도 실행).
+	p.writableDirs = a.findWritableDirs(cfg, p.w.CLI, p.w.Worktree, rec, untrustedRoots(cfg, rec))
 	// codex는 worktree 밖 git 메타데이터(gitdir·objects·refs·logs)도 쓰기 허용해야 커밋할 수 있다.
 	p.gitDirs = a.findGitDirs(p.w.CLI, p.w.Worktree, untrustedRoots(cfg, rec))
 
@@ -172,7 +172,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 		p.logPath = config.WorkerLogPath(cfg.StateDir, slug)
 		// 실행할 때는 execWorker가 명령 확인 뒤 같은 경로를 덧붙인다. 여기 argv는 보여 주기용이다.
 		p.shownArgv, _ = worker.AddWritableDirs(p.w.CLI, p.argv, p.promptIdx,
-			append([]string{p.forgeStateDir}, p.gitDirs...))
+			append(append([]string{}, p.writableDirs...), p.gitDirs...))
 		return p, nil
 	}
 	exists := a.appExists
@@ -195,9 +195,9 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 			return startPlan{}, err
 		}
 	}
-	// 탭의 worker run은 실행할 때 forge 상태 폴더(--forge-state)·git 쓰기 경로(--git-dirs)를 다시 찾아 덧붙인다.
+	// 탭의 worker run은 실행할 때 설정 workerWritableDirs(--writable-dirs)·git 쓰기 경로(--git-dirs)를 다시 찾아 덧붙인다.
 	if p.tabCmd, err = worker.TabCommand(exe, p.w.CLI, p.w.Worktree, p.argv, p.promptIdx, p.snapshot,
-		worker.SupportsForgeStateDir(p.w.CLI), worker.SupportsGitDirs(p.w.CLI)); err != nil {
+		worker.SupportsWritableDirs(p.w.CLI) && len(cfg.WorkerWritableDirs) > 0, worker.SupportsGitDirs(p.w.CLI)); err != nil {
 		return startPlan{}, err
 	}
 	p.launcher = worker.TerminalLauncher(p.term, "worker:"+slug, p.w.Worktree, p.tabCmd)
@@ -205,33 +205,43 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 }
 
 // untrustedRoots는 관리 세션(상태 폴더·allowedWritePaths)이나 워커(저장소·worktree)가 쓸 수 있는 곳이다.
-// 그 아래의 실행 파일(워커 CLI·forge)은 쓰지 않는다.
+// 그 아래의 실행 파일(워커 CLI·workerWritableDirs의 command)은 쓰지 않는다.
 func untrustedRoots(cfg config.Config, rec state.Worktree) []string {
 	return append([]string{cfg.StateDir, rec.RepoRoot, filepath.Dir(rec.Path), cfg.WorktreeDir}, cfg.AllowedWritePaths...)
 }
 
-// findForgeStateDir는 dir(worktree)의 forge 상태 폴더를 찾는다. cli가 지원하지 않으면 찾지 않는다.
-// forge가 없거나 실패하거나 경로를 쓸 수 없으면 stderr에 경고 한 줄만 남기고 빈 값을 돌려준다(워커는 그대로 띄움).
-func (a app) findForgeStateDir(cli, dir string, untrusted []string) string {
-	if !worker.SupportsForgeStateDir(cli) {
-		return ""
+// findWritableDirs는 설정 workerWritableDirs를 dir(worktree)에서 풀어 덧붙일 경로를 돌려준다.
+// cli가 지원하지 않거나 설정이 없으면 찾지 않는다. 상태 폴더·설정 폴더·저장소와 겹치는 경로는 받지 않는다
+// (워커가 steward 기록·설정이나 메인 저장소의 훅·설정을 고칠 수 있게 됨). 쓸 수 없는 항목은 stderr에
+// 경고 한 줄씩 남기고 건너뛴다(워커는 그대로 띄움).
+func (a app) findWritableDirs(cfg config.Config, cli, dir string, rec state.Worktree, untrusted []string) []string {
+	if !worker.SupportsWritableDirs(cli) || len(cfg.WorkerWritableDirs) == 0 {
+		return nil
 	}
-	run := a.forgeState
+	run := a.dirCommand
 	if run == nil {
-		run = func(dir string) (string, error) {
-			exe, err := worker.ResolveCommand("forge", untrusted, nil)
+		run = func(dir string, argv []string) (string, error) {
+			exe, err := worker.ResolveCommand(argv[0], untrusted, nil)
 			if err != nil {
 				return "", err
 			}
-			return worker.RunForgeStatePath(exe, dir)
+			return worker.RunDirCommand(exe, argv[1:], dir)
 		}
 	}
-	p, err := worker.ForgeStateDir(dir, run)
-	if err != nil {
-		fmt.Fprintf(a.stderr, "steward: forge 상태 폴더를 쓰기 허용하지 않습니다: %v\n", err)
-		return ""
+	check := func(p string) error {
+		if err := cfg.CheckWorkerWritableDir(p); err != nil {
+			return err
+		}
+		if worker.Overlaps(p, rec.RepoRoot) {
+			return fmt.Errorf("저장소(%s)와 겹칩니다: %s", rec.RepoRoot, p)
+		}
+		return nil
 	}
-	return p
+	dirs, warns := worker.WritableDirs(dir, cfg.WorkerWritableDirs, run, check)
+	for _, w := range warns {
+		fmt.Fprintf(a.stderr, "steward: 쓰기 허용하지 않습니다: %s\n", w)
+	}
+	return dirs
 }
 
 // findGitDirs는 dir(worktree)에서 codex가 git 커밋에 쓰는 worktree 밖 경로를 찾는다. codex가 아니면 찾지 않는다.
@@ -322,12 +332,12 @@ func (a app) printPlan(p startPlan) {
 		fmt.Fprintf(a.stdout, "세션:     %s는 세션 id를 기록하지 않습니다\n", p.w.CLI)
 	}
 	switch {
-	case !worker.SupportsForgeStateDir(p.w.CLI):
-		fmt.Fprintf(a.stdout, "forge:    %s는 쓰기 허용 경로를 덧붙이지 않습니다\n", p.w.CLI)
-	case p.forgeStateDir != "":
-		fmt.Fprintf(a.stdout, "forge:    %s (--add-dir로 쓰기 허용)\n", p.forgeStateDir)
+	case !worker.SupportsWritableDirs(p.w.CLI):
+		fmt.Fprintf(a.stdout, "쓰기:     %s는 쓰기 허용 경로를 덧붙이지 않습니다\n", p.w.CLI)
+	case len(p.writableDirs) > 0:
+		fmt.Fprintf(a.stdout, "쓰기:     %s (--add-dir로 쓰기 허용)\n", strings.Join(p.writableDirs, ", "))
 	default:
-		fmt.Fprintln(a.stdout, "forge:    없음(덧붙이지 않음)")
+		fmt.Fprintln(a.stdout, "쓰기:     없음(설정 workerWritableDirs에서 덧붙일 경로 없음)")
 	}
 	switch {
 	case !worker.SupportsGitDirs(p.w.CLI):
@@ -384,7 +394,7 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 	}
 	// stdin은 비워 둔다(claude -p 등이 관리 세션의 입력을 기다리지 않게).
 	code := a.execWorker(cfg, workerExec{
-		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv, forgeStateDir: p.forgeStateDir, gitDirs: p.gitDirs,
+		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv, writableDirs: p.writableDirs, gitDirs: p.gitDirs,
 		stdin: strings.NewReader(""), stdout: logf, stderr: logf, onStarted: onStarted,
 	})
 	// onStarted는 execWorker 안에서(같은 고루틴) 불리므로 여기서 stopCodex를 읽어도 된다. 시작하지 못했으면 nil이다.

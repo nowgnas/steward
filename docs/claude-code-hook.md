@@ -40,9 +40,13 @@
 - `git`: 읽기 전용 조회(`status`, `diff`, `log`, `show`, `ls-files`, `rev-parse`, `remote` 이름 목록, `tag`·`branch` 목록, `worktree list`)는 평범한 형태 그대로 허용합니다. 위험한 작업만 승인 대상으로 남깁니다: 쓰기 하위 명령(commit·push·reset·checkout 등), `--output`, 외부 프로그램을 켜는 `--ext-diff`·`--textconv`·`--show-signature`·서명 형식(`%G`가 든 인자), 서명을 읽는 `branch --format=%(signature…)`·`--sort=signature`, 임의 `-c`(`core.pager` 등. 외부 프로그램을 끄는 `-c core.fsmonitor=`·`-c log.showSignature=false`·`-c core.hooksPath=/dev/null`은 허용), 토큰이 든 URL을 출력하는 `remote -v`·`show`·`get-url`.
   - 알려진 한계: 평범한 조회에서는 저장소 설정(워커가 바꿀 수 있음)의 `core.fsmonitor`, `diff.external`, textconv, `.gitattributes`의 clean/process filter, `log.showSignature`·형식 별칭으로 인한 gpg.program, 부분 클론의 지연 가져오기가 실행될 수 있습니다. 이것들을 끈 채로 조회하는 `steward git`이 있고, 방법은 README의 [git](../README.md#git-관리-세션의-git-조회)에 있습니다.
   - 전역 옵션은 `-C <dir>`, `--no-pager` 등 읽기용과 위 `-c` 값만 허용합니다. 경로 인자에 glob(`*?[...]`)이나 `~user`가 있으면 셸 확장과 검사 경로가 달라질 수 있어 차단합니다.
-  - `git`·`steward git`의 `cwd`·`-C` 대상과 `forge`의 경로 인자·`cwd`가 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다. `forge`의 경로 인자는 경로 옵션(`--repo`·`--dir`·`--path`처럼 이름에 repo·dir·path·root·file·cwd·state·vault·out·config가 든 긴 옵션과 `-C`)의 값과, `/`·`~`가 들었거나 `.`으로 시작하는 인자(`k=v`의 `v` 포함)입니다. 이 값에 glob(`*?[...]`)이나 `~user`가 있으면 차단하고, 제목 같은 다른 인자(`forge task add 'why?'`)는 보지 않습니다.
+  - `git`·`steward git`의 `cwd`·`-C` 대상이 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다.
 - `gh`: `issue view|list`, `pr view|list|diff|checks|status`, `repo view`, `run view|list`
-- `steward`(모든 하위 명령, `steward status`·`steward git` 포함. `steward git`의 인자 검사는 명령 자신이 합니다), `forge status|list|card|verify|task|confirm-plan`
+- `steward`(모든 하위 명령, `steward status`·`steward git` 포함. `steward git`의 인자 검사는 명령 자신이 합니다)
+- 설정 `managerCommands`로 추가한 명령: 첫 인자가 그 항목의 `subcommands` 중 하나일 때만 허용합니다. 기본값은 없습니다(예전 버전의 `forge` 내장 허용은 이 설정으로 옮겼습니다. README의 [forge에서 옮기기](../README.md#forge에서-옮기기) 참고).
+  - `cwd`와 경로 인자가 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다. 경로 인자는 경로 옵션(`--repo`·`--dir`·`--path`처럼 이름에 repo·dir·path·root·file·cwd·state·vault·out·config가 든 긴 옵션과 `-C`)의 값과, `/`·`~`가 들었거나 `.`으로 시작하는 인자(`k=v`의 `v` 포함)입니다. 이 값에 glob(`*?[...]`)이나 `~user`가 있거나, 인자 전체가 glob(`*`, `?`, `[ab]*`)이면 차단하고, 제목 같은 다른 인자(`tool task add 'why?'`)는 보지 않습니다.
+  - 이 검사는 같은 명령을 `allowedBashPrefixes`로 허용할 때도 그대로 받습니다.
+  - 셸·간접 실행 명령과 `git`·`gh`·`steward`는 이 설정에 넣을 수 없습니다(설정 오류).
 - 리다이렉션은 `>/dev/null`, `1>/dev/null`, `2>/dev/null`, `&>/dev/null`, `2>&1`, `1>&2`, `>&1`, `>&2`만 허용합니다.
 - 명령 치환(`$(`, 백틱), 프로세스 치환(`<(`, `>(`), 변수 확장(`$VAR`), 개행, 백그라운드 `&`, 서브셸 `( )`, 따옴표 밖의 중괄호 `{ }`(중괄호 확장), `sh -c`·`bash -c`·`xargs`·`eval`·`exec`·`source`·`.`는 차단합니다.
 

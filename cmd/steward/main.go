@@ -42,7 +42,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward route --table [--markdown]        작업 유형 × CLI 배정표
   steward route report --cli <claude|codex|agy|cursor> --status <ok|limited> [--reset <RFC3339>] [--json]
                                             실행 결과(한도·리셋 시각)를 쿨다운 기록에 반영
-  steward worker run --cli <claude|codex|agy|cursor> [--dir <worktree>] [--forge-state] [--git-dirs] [--stdin] -- <명령...>
+  steward worker run --cli <claude|codex|agy|cursor> [--dir <worktree>] [--writable-dirs] [--git-dirs] [--stdin] -- <명령...>
                                             기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
                                             (종료 코드는 워커 명령의 값을 그대로 돌려줌. 모델 미지원 오류는 한도와 구분해 알림)
   steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--dry-run]
@@ -98,8 +98,8 @@ type app struct {
 	notifyEndpoint string               // Slack API 주소(빈 값이면 실제 주소)
 	notifyClient   notify.Doer          // Slack 전송기(nil이면 기본 클라이언트)
 	appExists      func(string) bool    // 터미널 앱 설치 여부(nil이면 os.Stat)
-	// forgeState는 worktree에서 `forge state path`를 실행한다(nil이면 PATH의 forge).
-	forgeState worker.ForgeStateFunc
+	// dirCommand는 worktree에서 설정 workerWritableDirs의 command를 실행한다(nil이면 PATH에서 실행 파일을 찾음).
+	dirCommand worker.DirCommandFunc
 	// gitDirs는 worktree에서 gitdir·공통 디렉터리를 찾는다(nil이면 PATH의 git).
 	gitDirs worker.GitDirsFunc
 	// newSessionID는 claude 워커의 세션 id를 만든다(nil이면 worker.NewSessionID).
@@ -598,8 +598,10 @@ func (a app) runWorkerRun(args []string) int {
 	cli := fs.String("cli", "", "")
 	dir := fs.String("dir", "", "")
 	passStdin := fs.Bool("stdin", false, "")
-	// --forge-state: worktree의 forge 상태 폴더를 찾아 쓰기 허용 경로로 덧붙인다(worker start terminal이 씀).
-	// 경로는 받지 않고 steward가 직접 찾는다(임의 경로 허용 아님).
+	// --writable-dirs: 설정 workerWritableDirs를 worktree에서 풀어 쓰기 허용 경로로 덧붙인다(worker start terminal이 씀).
+	// 경로는 받지 않고 steward가 설정에서 직접 찾는다(임의 경로 허용 아님).
+	writableDirs := fs.Bool("writable-dirs", false, "")
+	// --forge-state는 --writable-dirs의 이전 이름이다. 이미 열린 탭·스크립트가 깨지지 않게 같은 동작으로 받는다.
 	forgeState := fs.Bool("forge-state", false, "")
 	// --git-dirs: codex면 worktree의 git 쓰기 경로(gitdir·objects·refs·logs)를 찾아 덧붙인다(worker start terminal이 씀).
 	// 역시 경로는 받지 않고 steward가 직접 찾는다.
@@ -628,7 +630,10 @@ func (a app) runWorkerRun(args []string) int {
 	} else if !filepath.IsAbs(wd) {
 		return a.usage("--dir은 절대 경로여야 합니다: %q", wd)
 	}
-	return a.execWorker(cfg, workerExec{cli: *cli, dir: wd, argv: argv, findForgeState: *forgeState,
+	if *forgeState {
+		fmt.Fprintln(a.stderr, "steward: --forge-state는 --writable-dirs로 바뀌었습니다. forge 상태 폴더는 설정 workerWritableDirs에 적어야 덧붙입니다")
+	}
+	return a.execWorker(cfg, workerExec{cli: *cli, dir: wd, argv: argv, findWritableDirs: *writableDirs || *forgeState,
 		findGitDirs: *gitDirs, stdin: a.stdin, discardUnsafeStdin: !*passStdin, stdout: a.stdout, stderr: a.stderr})
 }
 
@@ -637,11 +642,11 @@ type workerExec struct {
 	cli  string
 	dir  string   // 절대 경로. steward wt create로 만든 worktree 안이어야 한다
 	argv []string // argv[0]은 경로 없는 CLI 실행 파일 이름
-	// forgeStateDir는 명령 확인 뒤 `--add-dir`로 덧붙일 forge 상태 폴더다(worker start가 미리 찾은 값, 비면 없음).
-	forgeStateDir string
-	// findForgeState면 forgeStateDir 대신 실행 직전에 forge 상태 폴더를 찾는다(worker run --forge-state).
-	findForgeState bool
-	// gitDirs는 forge 상태 폴더 다음에 `--add-dir`로 덧붙일 git 쓰기 경로다(worker start가 미리 찾은 값).
+	// writableDirs는 명령 확인 뒤 `--add-dir`로 덧붙일 설정 workerWritableDirs 경로다(worker start가 미리 찾은 값).
+	writableDirs []string
+	// findWritableDirs면 writableDirs 대신 실행 직전에 설정 workerWritableDirs를 푼다(worker run --writable-dirs).
+	findWritableDirs bool
+	// gitDirs는 writableDirs 다음에 `--add-dir`로 덧붙일 git 쓰기 경로다(worker start가 미리 찾은 값).
 	gitDirs []string
 	// findGitDirs면 gitDirs 대신 실행 직전에 git 쓰기 경로를 찾는다(worker run --git-dirs).
 	findGitDirs bool
@@ -680,16 +685,16 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		return a.fail(err)
 	}
 	argv = append([]string{exe}, argv[1:]...)
-	// 명령 확인(CheckCommand)을 마친 뒤 steward가 스스로 찾은 forge 상태 폴더·git 쓰기 경로만 덧붙인다.
-	forgeDir := x.forgeStateDir
-	if x.findForgeState {
-		forgeDir = a.findForgeStateDir(x.cli, x.dir, untrusted)
+	// 명령 확인(CheckCommand)을 마친 뒤 steward가 스스로 찾은 설정 workerWritableDirs·git 쓰기 경로만 덧붙인다.
+	extraDirs := x.writableDirs
+	if x.findWritableDirs {
+		extraDirs = a.findWritableDirs(cfg, x.cli, x.dir, rec, untrusted)
 	}
 	gitDirs := x.gitDirs
 	if x.findGitDirs {
 		gitDirs = a.findGitDirs(x.cli, x.dir, untrusted)
 	}
-	argv, _ = worker.AddWritableDirs(x.cli, argv, -1, append([]string{forgeDir}, gitDirs...))
+	argv, _ = worker.AddWritableDirs(x.cli, argv, -1, append(append([]string{}, extraDirs...), gitDirs...))
 
 	// 같은 worktree에 워커가 둘 뜨지 않게 실행 잠금을 잡고, 잠금 안에서 기록된 PID가 살아 있는지 본다.
 	// 잠금은 PID 기록(started)부터 정리(finishWorker)까지 쥐고 있어 확인과 기록 사이에 다른 실행이 끼지 못한다.

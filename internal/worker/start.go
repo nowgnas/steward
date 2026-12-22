@@ -199,65 +199,103 @@ func WorkerAllowedTools(cli, mode string, configured map[string][]string) ([]str
 	return append([]string{}, DefaultClaudeAllowedTools...), ToolsSourceDefault
 }
 
-// forgeStateTimeout은 `forge state path`를 기다리는 최대 시간이다.
-const forgeStateTimeout = 10 * time.Second
+// dirCommandTimeout은 workerWritableDirs의 command를 기다리는 최대 시간이다.
+const dirCommandTimeout = 10 * time.Second
 
-// ForgeStateFunc는 dir(worktree)에서 `forge state path`를 실행하고 stdout을 돌려준다.
-// 테스트에서 실제 forge 없이 바꿔 끼운다.
-type ForgeStateFunc func(dir string) (string, error)
+// DirCommandFunc는 dir(worktree)에서 argv(workerWritableDirs의 command)를 실행하고 stdout을 돌려준다.
+// 테스트에서 실제 명령 없이 바꿔 끼운다.
+type DirCommandFunc func(dir string, argv []string) (string, error)
 
-// SupportsForgeStateDir는 cli가 forge 상태 폴더를 쓰기 허용 경로로 받을 수 있는지다.
+// SupportsWritableDirs는 cli가 추가 쓰기 허용 경로(`--add-dir`)를 받을 수 있는지다.
 //
 // cursor는 넣지 않는다. cursor-agent의 --add-dir(worker run이 막는 옵션)가 샌드박스(--sandbox enabled)의
 // 쓰기 허용 경로까지 넓히는지 확인하지 못했고, --force 없이 worktree 밖 쓰기는 실행 전에 거부되므로
-// 효과 없는 옵션을 넣지 않는다. 확인되면 AddForgeStateDir에 위치를 정해 추가한다.
-func SupportsForgeStateDir(cli string) bool {
+// 효과 없는 옵션을 넣지 않는다. 확인되면 AddWritableDirs에 위치를 정해 추가한다.
+func SupportsWritableDirs(cli string) bool {
 	return cli == config.CLICodex || cli == config.CLIClaude
 }
 
-// RunForgeStatePath는 forgeExe(절대 경로)로 dir에서 `forge state path`를 실행해 stdout을 돌려준다.
-// stderr(출처 줄)는 버린다. stdin은 비운다.
-func RunForgeStatePath(forgeExe, dir string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), forgeStateTimeout)
+// RunDirCommand는 exe(절대 경로)로 dir에서 args를 인자로 실행해 stdout을 돌려준다.
+// stderr는 버리고 stdin은 비운다.
+func RunDirCommand(exe string, args []string, dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), dirCommandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, forgeExe, "state", "path")
+	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir = dir
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("forge state path 실패: %w", err)
+		return "", fmt.Errorf("%s 실패: %w", filepath.Base(exe), err)
 	}
 	return out.String(), nil
 }
 
-// ForgeStateDir는 run으로 dir의 forge 상태 폴더 경로를 얻는다. stdout의 마지막 비어 있지 않은 줄을 쓰고,
-// 절대 경로이며 이미 있는 폴더여야 한다(만들지 않는다). worktree 자신이나 그 상위 폴더(예: /, 홈)는
-// 쓰기 허용을 너무 넓히므로 받지 않는다. 쓸 수 없으면 빈 문자열과 이유를 돌려준다(워커 실행은 막지 않음).
-func ForgeStateDir(dir string, run ForgeStateFunc) (string, error) {
-	out, err := run(dir)
-	if err != nil {
-		return "", err
-	}
+// LastLine은 명령 출력의 마지막 비어 있지 않은 줄이다(앞뒤 공백 제거).
+func LastLine(out string) string {
 	line := ""
 	for _, l := range strings.Split(out, "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			line = l
 		}
 	}
+	return line
+}
+
+// CheckWritableDir는 p가 worktree dir에 덧붙일 수 있는 쓰기 허용 폴더인지 보고 정리한 경로를 돌려준다.
+// 절대 경로이며 이미 있는 폴더여야 한다(만들지 않는다). worktree 자신이나 그 상위 폴더(예: /, 홈)는
+// 쓰기 허용을 너무 넓히므로 받지 않는다.
+func CheckWritableDir(p, dir string) (string, error) {
 	switch {
-	case line == "":
-		return "", errors.New("forge state path 출력이 비었습니다")
-	case !filepath.IsAbs(line) || strings.ContainsAny(line, "\x00\r"):
-		return "", fmt.Errorf("forge state path 출력이 절대 경로가 아닙니다: %q", line)
+	case p == "":
+		return "", errors.New("경로가 비었습니다")
+	case !filepath.IsAbs(p) || strings.ContainsAny(p, "\x00\r\n"):
+		return "", fmt.Errorf("절대 경로가 아닙니다: %q", p)
 	}
-	p := filepath.Clean(line)
+	p = filepath.Clean(p)
 	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
-		return "", fmt.Errorf("forge 상태 폴더가 아직 없습니다: %s", p)
+		return "", fmt.Errorf("폴더가 아직 없습니다: %s", p)
 	}
 	if under(p, dir) || under(realOr(p), realOr(dir)) {
-		return "", fmt.Errorf("forge 상태 폴더가 worktree를 포함합니다: %s", p)
+		return "", fmt.Errorf("worktree를 포함합니다: %s", p)
 	}
 	return p, nil
+}
+
+// WritableDirs는 설정 workerWritableDirs를 차례대로 풀어 worktree dir에 덧붙일 쓰기 허용 폴더를 돌려준다.
+// path는 그대로, command는 run으로 dir에서 실행해 stdout 마지막 줄을 쓴다. 각 경로는 CheckWritableDir와
+// check(상태 폴더·설정 폴더·저장소와 겹치는지 등)를 통과해야 한다. 쓸 수 없는 항목은 건너뛰고 그 이유를
+// warns로 돌려준다(워커 실행은 막지 않는다).
+func WritableDirs(dir string, entries []config.WorkerWritableDir, run DirCommandFunc, check func(string) error) (dirs []string, warns []string) {
+	for i, e := range entries {
+		label := fmt.Sprintf("workerWritableDirs[%d]", i)
+		p := e.Path
+		if len(e.Command) > 0 {
+			label += " (" + strings.Join(e.Command, " ") + ")"
+			if run == nil {
+				warns = append(warns, label+": 명령을 실행할 수 없습니다")
+				continue
+			}
+			out, err := run(dir, e.Command)
+			if err != nil {
+				warns = append(warns, fmt.Sprintf("%s: %v", label, err))
+				continue
+			}
+			if p = LastLine(out); p == "" {
+				warns = append(warns, label+": 출력이 비었습니다")
+				continue
+			}
+		}
+		clean, err := CheckWritableDir(p, dir)
+		if err == nil && check != nil {
+			err = check(clean)
+		}
+		if err != nil {
+			warns = append(warns, fmt.Sprintf("%s: %v", label, err))
+			continue
+		}
+		dirs = append(dirs, clean)
+	}
+	return dirs, warns
 }
 
 // gitDirsTimeout은 `git rev-parse`를 기다리는 최대 시간이다.
@@ -271,7 +309,7 @@ type GitDirsFunc func(dir string) (gitDir, commonDir string, err error)
 //
 // codex만 넣는다. codex(--sandbox workspace-write)는 worktree 밖의 git 메타데이터에 쓰지 못해
 // git add·commit이 실패한다. claude는 Bash 명령에 파일 샌드박스가 없어 필요 없고, cursor는
-// SupportsForgeStateDir와 같은 이유(--add-dir 효과를 확인하지 못함)로 넣지 않는다.
+// SupportsWritableDirs와 같은 이유(--add-dir 효과를 확인하지 못함)로 넣지 않는다.
 func SupportsGitDirs(cli string) bool { return cli == config.CLICodex }
 
 // RunGitDirs는 gitExe(절대 경로)로 dir에서 `git rev-parse --absolute-git-dir --path-format=absolute
@@ -343,24 +381,18 @@ func GitWritableDirs(dir string, run GitDirsFunc) ([]string, error) {
 	return dirs, nil
 }
 
-// AddForgeStateDir는 argv에 `--add-dir <stateDir>`를 넣은 새 명령과 바뀐 지시문 위치를 돌려준다.
-// stateDir가 비었거나 cli가 지원하지 않으면 그대로 돌려준다. promptIdx가 음수면(모름) 그대로 둔다.
+// AddWritableDirs는 argv에 dirs를 `--add-dir <경로>`로 차례대로 넣은 새 명령과 바뀐 지시문 위치를 돌려준다.
+// 빈 값은 건너뛰고 같은 경로는 한 번만 넣는다. dirs가 비었거나 cli가 지원하지 않으면 그대로 돌려준다.
+// promptIdx가 음수면(모름) 그대로 둔다.
 //
 // worker run(CheckCommand)은 사용자가 넘긴 --add-dir를 막는다. 이 함수는 steward가 확인을 마친 명령에
-// forge 상태 폴더 하나만 스스로 덧붙이는 예외이며, CheckCommand 뒤에만 부른다.
+// 스스로 찾은 경로(설정 workerWritableDirs·git 쓰기 경로)만 덧붙이는 예외이며, CheckCommand 뒤에만 부른다.
 //
 //   - codex: 지시문(위치 인자)보다 앞, `exec` 뒤(대화형이면 실행 파일 바로 뒤)에 둔다.
 //   - claude: --add-dir는 값을 여러 개 받으므로 지시문 앞에 두면 지시문을 폴더로 먹는다. 맨 끝에 둔다
 //     (headless는 지시문이 -p 바로 뒤, terminal은 지시문 뒤라 먹히지 않는다).
-func AddForgeStateDir(cli string, argv []string, promptIdx int, stateDir string) ([]string, int) {
-	return AddWritableDirs(cli, argv, promptIdx, []string{stateDir})
-}
-
-// AddWritableDirs는 AddForgeStateDir와 같은 위치에 dirs를 `--add-dir <경로>`로 차례대로 넣는다.
-// 빈 값은 건너뛰고 같은 경로는 한 번만 넣는다. steward가 스스로 찾은 경로(forge 상태 폴더·git 쓰기 경로)만
-// 넘기며, CheckCommand 뒤에만 부른다.
 func AddWritableDirs(cli string, argv []string, promptIdx int, dirs []string) ([]string, int) {
-	if len(argv) == 0 || !SupportsForgeStateDir(cli) {
+	if len(argv) == 0 || !SupportsWritableDirs(cli) {
 		return argv, promptIdx
 	}
 	var flag []string
@@ -393,18 +425,18 @@ func AddWritableDirs(cli string, argv []string, promptIdx int, dirs []string) ([
 // TabCommand는 터미널 새 탭에서 실행할 셸 명령이다. 워커는 stewardExe의 `worker run`으로 감싸
 // worktree 확인·PID·이벤트 기록을 거친다. 지시문은 인용하지 않고 promptFile에서 "$(cat ...)"로 읽어
 // 셸·AppleScript 인용 문제가 생기지 않게 한다. argv[promptIdx]는 이 자리로 바뀐다.
-// forgeState면 `--forge-state`를 붙여 worker run이 실행할 때 forge 상태 폴더를 다시 찾아 허용하게 한다.
+// writableDirs면 `--writable-dirs`를 붙여 worker run이 실행할 때 설정 workerWritableDirs를 다시 풀어 허용하게 한다.
 // gitDirs면 `--git-dirs`를 붙여 worker run이 실행할 때 worktree의 git 쓰기 경로를 다시 찾아 허용하게 한다.
 func TabCommand(stewardExe, cli, dir string, argv []string, promptIdx int, promptFile string,
-	forgeState, gitDirs bool) (string, error) {
+	writableDirs, gitDirs bool) (string, error) {
 	for _, v := range []string{stewardExe, dir, promptFile} {
 		if strings.ContainsAny(v, "\x00\n\r") {
 			return "", fmt.Errorf("%w: 경로에 줄바꿈이 있습니다: %q", ErrStartUnsupported, v)
 		}
 	}
 	parts := []string{ShellQuote(stewardExe), "worker", "run", "--cli", cli, "--dir", ShellQuote(dir)}
-	if forgeState {
-		parts = append(parts, "--forge-state")
+	if writableDirs {
+		parts = append(parts, "--writable-dirs")
 	}
 	if gitDirs {
 		parts = append(parts, "--git-dirs")
@@ -473,4 +505,14 @@ func ShellJoin(argv []string) string {
 		parts[i] = ShellQuote(a)
 	}
 	return strings.Join(parts, " ")
+}
+
+// Overlaps는 a와 b가 같거나 한쪽이 다른 쪽 아래인지 본다(심볼릭 링크를 푼 경로로도 비교). 둘 중 하나라도
+// 비어 있으면 false다.
+func Overlaps(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ra, rb := realOr(a), realOr(b)
+	return under(a, b) || under(b, a) || under(ra, rb) || under(rb, ra)
 }

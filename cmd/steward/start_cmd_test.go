@@ -16,9 +16,9 @@ import (
 	"github.com/nowgnas/steward/internal/worker"
 )
 
-// noForge는 forge가 없는 PC처럼 동작한다(이 PC의 실제 forge를 테스트에서 실행하지 않게 한다).
-func noForge(string) (string, error) {
-	return "", errors.New("PATH에서 forge를 찾을 수 없습니다")
+// noDirCommand는 설정 workerWritableDirs의 command를 실행하지 않는다(이 PC의 실제 명령을 테스트에서 실행하지 않게 한다).
+func noDirCommand(string, []string) (string, error) {
+	return "", errors.New("PATH에서 명령을 찾을 수 없습니다")
 }
 
 // testSessionID는 테스트에서 claude 워커에 넘기는 고정 세션 id다.
@@ -27,54 +27,80 @@ const testSessionID = "123e4567-e89b-42d3-a456-426614174000"
 func fixedSessionID() (string, error) { return testSessionID, nil }
 
 func runStart(appExists func(string) bool, args ...string) (int, string, string) {
-	return runStartForge(noForge, appExists, args...)
+	return runStartDirs(noDirCommand, appExists, args...)
 }
 
-func runStartForge(forge worker.ForgeStateFunc, appExists func(string) bool, args ...string) (int, string, string) {
+func runStartDirs(run worker.DirCommandFunc, appExists func(string) bool, args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr,
-		now: func() time.Time { return fixedNow }, appExists: appExists, forgeState: forge, newSessionID: fixedSessionID}
+		now: func() time.Time { return fixedNow }, appExists: appExists, dirCommand: run, newSessionID: fixedSessionID}
 	code := a.run(append([]string{"worker", "start"}, args...))
 	return code, stdout.String(), stderr.String()
 }
 
-// TestWorkerStartForgeState는 worktree가 forge에 연결돼 있으면 forge 상태 폴더 하나만 --add-dir로 덧붙여
-// dry-run에 보이고 headless 실행 명령에도 들어가며, forge가 없으면 경고 한 줄만 남기고 그대로 띄우는지 확인한다.
-func TestWorkerStartForgeState(t *testing.T) {
+// writeTestConfig는 body를 설정 파일로 쓰고 STEWARD_CONFIG로 가리킨다.
+func writeTestConfig(t *testing.T, body string) string {
+	t.Helper()
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_CONFIG", cfg)
+	return cfg
+}
+
+// TestWorkerStartWritableDirs는 설정 workerWritableDirs의 경로(path·command)를 --add-dir로 덧붙여
+// dry-run에 보이고 headless 실행 명령에도 들어가며, 명령이 실패하면 경고 한 줄만 남기고 그대로 띄우는지 확인한다.
+// 설정이 없으면 아무 명령도 실행하지 않는다(forge 같은 특정 도구를 steward가 스스로 부르지 않음).
+func TestWorkerStartWritableDirs(t *testing.T) {
 	wt, bin, prompt := startEnv(t)
 	t.Setenv("STEWARD_TERMINAL", "")
-	forgeDir := t.TempDir()
+	cmdDir := t.TempDir()
+	fixedDir := t.TempDir()
 	var ranIn []string
-	forge := func(dir string) (string, error) {
+	var ranArgv [][]string
+	run := func(dir string, argv []string) (string, error) {
 		ranIn = append(ranIn, dir)
-		return "\n" + forgeDir + "\n", nil
+		ranArgv = append(ranArgv, argv)
+		return "\n" + cmdDir + "\n", nil
 	}
 	all := func(string) bool { return true }
 
+	// 설정이 없으면 명령을 실행하지 않고 덧붙이지도 않는다.
+	code, out, stderr := runStartDirs(run, all, "job", "--prompt-file", prompt, "--dry-run")
+	if code != exitOK || stderr != "" || len(ranIn) != 0 || !strings.Contains(out, "쓰기:     없음") {
+		t.Fatalf("설정 없음: code=%d stderr=%q ran=%q\n%s", code, stderr, ranIn, out)
+	}
+	if strings.Contains(out, "forge") {
+		t.Fatalf("forge가 출력에 남음:\n%s", out)
+	}
+
+	writeTestConfig(t, `{"workerWritableDirs": [{"command": ["mytool", "state", "path"]}, {"path": "`+fixedDir+`"}]}`)
+	both := cmdDir + ", " + fixedDir
 	for _, tc := range []struct {
 		name string
 		args []string
 		want []string
 	}{
 		{"codex headless", []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
-			"forge:    " + forgeDir + " (--add-dir로 쓰기 허용)",
-			// forge 상태 폴더 다음에 git 쓰기 경로가 온다.
-			"명령:     codex exec --add-dir " + forgeDir + " --add-dir ",
+			"쓰기:     " + both + " (--add-dir로 쓰기 허용)",
+			// 설정 경로(설정 순서대로) 다음에 git 쓰기 경로가 온다.
+			"명령:     codex exec --add-dir " + cmdDir + " --add-dir " + fixedDir + " --add-dir ",
 			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업",
 		}},
 		{"claude headless", []string{"job2", "--prompt-file", prompt, "--dry-run"}, []string{
 			"명령:     claude -p '# 작업",
-			// --allowedTools 값 다음에 forge --add-dir가 온다.
+			// --allowedTools 값 다음에 --add-dir가 온다.
 			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools 'Bash(git status),",
-			",Bash(gofmt -l .)' --add-dir " + forgeDir + "\n",
+			",Bash(gofmt -l .)' --add-dir " + cmdDir + " --add-dir " + fixedDir + "\n",
 		}},
 		{"codex terminal", []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-			"forge:    " + forgeDir + " (--add-dir로 쓰기 허용)",
-			"--forge-state --git-dirs -- codex -m gpt-6.1-sol \"$(cat ",
+			"쓰기:     " + both + " (--add-dir로 쓰기 허용)",
+			"--writable-dirs --git-dirs -- codex -m gpt-6.1-sol \"$(cat ",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, out, stderr := runStartForge(forge, all, tc.args...)
+			code, out, stderr := runStartDirs(run, all, tc.args...)
 			if code != exitOK || stderr != "" {
 				t.Fatalf("code=%d stderr=%q", code, stderr)
 			}
@@ -83,28 +109,30 @@ func TestWorkerStartForgeState(t *testing.T) {
 					t.Errorf("출력에 %q 없음:\n%s", w, out)
 				}
 			}
-			if n := strings.Count(out, "--add-dir "+forgeDir); tc.name != "codex terminal" && n != 1 {
-				t.Errorf("--add-dir가 %d번:\n%s", n, out)
+			for _, d := range []string{cmdDir, fixedDir} {
+				if n := strings.Count(out, "--add-dir "+d); tc.name != "codex terminal" && n != 1 {
+					t.Errorf("--add-dir %s가 %d번:\n%s", d, n, out)
+				}
 			}
 		})
 	}
-	if len(ranIn) == 0 || !samePath(ranIn[0], wt) {
-		t.Fatalf("forge를 worktree에서 실행해야 함: %q", ranIn)
+	if len(ranIn) == 0 || !samePath(ranIn[0], wt) || strings.Join(ranArgv[0], " ") != "mytool state path" {
+		t.Fatalf("설정 명령을 worktree에서 실행해야 함: %q %q", ranIn, ranArgv)
 	}
 
-	// forge가 없으면 경고 한 줄만 남기고 경로 없이 조립한다.
-	code, out, stderr := runStart(nil, "job", "--prompt-file", prompt, "--dry-run")
-	if code != exitOK || strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "forge 상태 폴더를 쓰기 허용하지 않습니다") {
+	// 명령이 실패하면 경고 한 줄만 남기고 그 항목만 빼고 조립한다.
+	code, out, stderr = runStart(nil, "job", "--prompt-file", prompt, "--dry-run")
+	if code != exitOK || strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "쓰기 허용하지 않습니다: workerWritableDirs[0] (mytool state path)") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
-	if strings.Contains(out, forgeDir) || !strings.Contains(out, "forge:    없음") {
-		t.Fatalf("forge 없이 --add-dir가 들어감:\n%s", out)
+	if strings.Contains(out, cmdDir) || !strings.Contains(out, "쓰기:     "+fixedDir+" (") {
+		t.Fatalf("실패한 명령의 경로가 들어감:\n%s", out)
 	}
 
 	// headless 실행: 명령 확인을 통과하고 워커가 --add-dir <경로>를 받는다.
 	writeScript(t, bin, "codex", `for a in "$@"; do printf '[%s]\n' "$a"; done`)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
-	if code, _, stderr := runStartForge(forge, nil, "job", "--prompt-file", prompt); code != exitOK {
+	if code, _, stderr := runStartDirs(run, nil, "job", "--prompt-file", prompt); code != exitOK {
 		t.Fatalf("headless: code=%d stderr=%q", code, stderr)
 	}
 	data, err := os.ReadFile(filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "logs", "job.log"))
@@ -112,7 +140,7 @@ func TestWorkerStartForgeState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, w := range []string{
-		"[exec]\n[--add-dir]\n[" + forgeDir + "]\n[--add-dir]\n",
+		"[exec]\n[--add-dir]\n[" + cmdDir + "]\n[--add-dir]\n[" + fixedDir + "]\n[--add-dir]\n",
 		"/.git/logs]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업",
 	} {
 		if !strings.Contains(string(data), w) {
@@ -121,33 +149,71 @@ func TestWorkerStartForgeState(t *testing.T) {
 	}
 }
 
-// TestWorkerRunForgeState는 worker run --forge-state가 실행 직전에 forge 상태 폴더를 찾아 덧붙이고,
-// 사용자가 직접 넘긴 --add-dir는 여전히 거부하는지 확인한다.
-func TestWorkerRunForgeState(t *testing.T) {
+// TestWorkerStartWritableDirsRejectsOverlap은 명령이 돌려준 경로가 상태 폴더·설정 폴더·저장소와 겹치거나
+// worktree를 포함하면 덧붙이지 않고 경고하는지 확인한다(워커가 steward 기록·설정·메인 저장소를 고치지 못하게).
+func TestWorkerStartWritableDirsRejectsOverlap(t *testing.T) {
+	wt, _, prompt := startEnv(t)
+	t.Setenv("STEWARD_TERMINAL", "")
+	cfg := writeTestConfig(t, `{"workerWritableDirs": [{"command": ["mytool", "state", "path"]}]}`)
+	repo := filepath.Join(filepath.Dir(filepath.Dir(wt)), "repo")
+	stateDir := os.Getenv("STEWARD_STATE_DIR")
+	for name, out := range map[string]string{
+		"상태 폴더":      stateDir,
+		"상태 폴더 아래":   filepath.Join(stateDir, "notes"),
+		"설정 폴더":      filepath.Dir(cfg),
+		"저장소":        repo,
+		"저장소 .git":   filepath.Join(repo, ".git"),
+		"worktree":   wt,
+		"worktree 위": filepath.Dir(wt),
+		"상대 경로":      "state/x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Join(stateDir, "notes"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			run := func(string, []string) (string, error) { return out + "\n", nil }
+			code, got, stderr := runStartDirs(run, nil, "job", "--prompt-file", prompt, "--dry-run")
+			if code != exitOK || !strings.Contains(stderr, "쓰기 허용하지 않습니다") {
+				t.Fatalf("code=%d stderr=%q", code, stderr)
+			}
+			if !strings.Contains(got, "쓰기:     없음") || strings.Contains(got, "--add-dir "+out+" ") {
+				t.Fatalf("겹치는 경로가 들어감:\n%s", got)
+			}
+		})
+	}
+}
+
+// TestWorkerRunWritableDirs는 worker run --writable-dirs가 실행 직전에 설정 workerWritableDirs를 풀어 덧붙이고,
+// 이전 이름 --forge-state도 같은 동작(안내 한 줄)이며, 사용자가 직접 넘긴 --add-dir는 여전히 거부하는지 확인한다.
+func TestWorkerRunWritableDirs(t *testing.T) {
 	wt, bin := workerEnv(t)
-	forgeDir := t.TempDir()
+	extra := t.TempDir()
 	writeScript(t, bin, "claude", `for a in "$@"; do printf '[%s]\n' "$a"; done`)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	writeTestConfig(t, `{"workerWritableDirs": [{"command": ["mytool", "state", "path"]}]}`)
 	run := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
 		a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, now: func() time.Time { return fixedNow },
-			forgeState: func(string) (string, error) { return forgeDir + "\n", nil }}
+			dirCommand: func(string, []string) (string, error) { return extra + "\n", nil }}
 		code := a.run(append([]string{"worker", "run", "--cli", "claude", "--dir", wt}, args...))
 		return code, stdout.String(), stderr.String()
 	}
-	code, out, stderr := run("--forge-state", "--", "claude", "--model", "m", "지시문")
-	if code != exitOK {
-		t.Fatalf("code=%d stderr=%q", code, stderr)
+	want := "[--model]\n[m]\n[지시문]\n[--add-dir]\n[" + extra + "]\n"
+	code, out, stderr := run("--writable-dirs", "--", "claude", "--model", "m", "지시문")
+	if code != exitOK || out != want {
+		t.Fatalf("code=%d stderr=%q out=%q want %q", code, stderr, out, want)
 	}
-	if want := "[--model]\n[m]\n[지시문]\n[--add-dir]\n[" + forgeDir + "]\n"; out != want {
-		t.Fatalf("out=%q want %q", out, want)
+	// 이전 이름 --forge-state는 같은 동작에 안내 한 줄을 남긴다.
+	code, out, stderr = run("--forge-state", "--", "claude", "--model", "m", "지시문")
+	if code != exitOK || out != want || !strings.Contains(stderr, "--forge-state는 --writable-dirs로 바뀌었습니다") {
+		t.Fatalf("--forge-state: code=%d stderr=%q out=%q", code, stderr, out)
 	}
-	// --forge-state가 없으면 덧붙이지 않는다.
+	// --writable-dirs가 없으면 덧붙이지 않는다.
 	if code, out, _ := run("--", "claude", "작업 지시"); code != exitOK || strings.Contains(out, "--add-dir") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
-	// 사용자가 넘긴 --add-dir는 (forge 경로여도) 거부한다.
-	if code, _, _ := run("--forge-state", "--", "claude", "--add-dir", forgeDir); code != exitUsage {
+	// 사용자가 넘긴 --add-dir는 (설정 경로여도) 거부한다.
+	if code, _, _ := run("--writable-dirs", "--", "claude", "--add-dir", extra); code != exitUsage {
 		t.Fatalf("--add-dir 직접 지정: code=%d", code)
 	}
 }
@@ -165,7 +231,7 @@ func TestWorkerStartGitDirs(t *testing.T) {
 	want := []string{filepath.Join(common, "worktrees", "job"), filepath.Join(common, "objects"),
 		filepath.Join(common, "refs"), filepath.Join(common, "logs")}
 
-	// runStart는 forge가 없는 PC처럼 동작하므로 forge 경고는 있어도 되고 git 경고는 없어야 한다.
+	// 설정 workerWritableDirs가 없으므로 git 경고만 없으면 된다.
 	code, out, stderr := runStart(nil, "job", "--prompt-file", prompt, "--dry-run")
 	if code != exitOK || strings.Contains(stderr, "git") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
@@ -197,7 +263,7 @@ func TestWorkerStartGitDirs(t *testing.T) {
 	// git이 실패하면 경고 한 줄만 남기고 경로 없이 조립한다.
 	var stdout, errb bytes.Buffer
 	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &errb, now: func() time.Time { return fixedNow },
-		forgeState: noForge,
+		dirCommand: noDirCommand,
 		gitDirs: func(string) (string, string, error) {
 			return "", "", errors.New("git rev-parse 실패: exit status 128")
 		}}
