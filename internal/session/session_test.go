@@ -131,6 +131,49 @@ func TestLargeFileReadsTailOnly(t *testing.T) {
 	}
 }
 
+func TestReadTailKeepsLineStartingAtBoundary(t *testing.T) {
+	root := newRoot(t)
+	head := `{"type":"assistant","message":{"model":"claude-opus-4-6","usage":{"input_tokens":999999}}}` + "\n"
+	line := `{"type":"assistant","message":{"model":"claude-opus-4-6","usage":{"input_tokens":42}}}` + "\n"
+	// 끝 TailBytes가 정확히 line의 첫 바이트에서 시작하도록 뒤를 user 줄로 채운다.
+	prefix := `{"type":"user","message":{"content":"`
+	suffix := `"}}` + "\n"
+	pad := TailBytes - len(line) - len(prefix) - len(suffix)
+	data := head + line + prefix + strings.Repeat("z", pad) + suffix
+	if got := len(data) - len(head); got != TailBytes {
+		t.Fatalf("fixture 크기 = %d", got)
+	}
+	p := writeFile(t, filepath.Join(root, "proj", "edge.jsonl"), []byte(data))
+	if got, err := ClaudeUsage(root, p); err != nil || !got.Known || got.Tokens != 42 {
+		t.Fatalf("경계에서 시작하는 완전한 줄을 읽어야 함: %+v, %v", got, err)
+	}
+
+	// 한 바이트 앞에서 잘리면(경계가 줄 중간) 그 줄은 버린다.
+	data = head + "x" + line + prefix + strings.Repeat("z", pad-1) + suffix
+	p = writeFile(t, filepath.Join(root, "proj", "edge2.jsonl"), []byte(data))
+	if got, err := ClaudeUsage(root, p); err != nil || got.Known {
+		t.Fatalf("잘린 줄은 버려야 함: %+v, %v", got, err)
+	}
+}
+
+func TestCodexUsageIgnoresModelAfterTokenCount(t *testing.T) {
+	root := newRoot(t)
+	meta := `{"type":"session_meta","payload":{"id":"s","cwd":"/w","model":"gpt-meta"}}` + "\n"
+	tc := func(m string) string { return `{"type":"turn_context","payload":{"model":"` + m + `"}}` + "\n" }
+	count := `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000},"model_context_window":272000}}}` + "\n"
+
+	// token_count 뒤에 새 턴(gpt-new)이 시작됐어도 사용량의 모델은 그 앞 턴(gpt-old)이다.
+	p := writeFile(t, filepath.Join(root, "2026/12/21/rollout-a.jsonl"), []byte(meta+tc("gpt-old")+count+tc("gpt-new")))
+	if got, err := CodexUsage(root, p); err != nil || got.Model != "gpt-old" || got.Tokens != 1000 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	// token_count 앞에 turn_context가 없으면 뒤의 턴 모델이 아니라 session_meta 모델을 쓴다.
+	p = writeFile(t, filepath.Join(root, "2026/12/21/rollout-b.jsonl"), []byte(meta+count+tc("gpt-new")))
+	if got, err := CodexUsage(root, p); err != nil || got.Model != "gpt-meta" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
 func TestResolveRejectsOutsideRoot(t *testing.T) {
 	root := newRoot(t)
 	outside := newRoot(t)
@@ -148,6 +191,9 @@ func TestResolveRejectsOutsideRoot(t *testing.T) {
 	if err := os.Symlink(outside, dirLink); err != nil {
 		t.Fatal(err)
 	}
+	// 루트와 이름 앞부분이 같은 인접 폴더(root-evil)에 실제 파일을 두어, 문자열 접두사 비교로는 통과하는 경로를 거부하는지 본다.
+	t.Cleanup(func() { os.RemoveAll(root + "-evil") })
+	evil := writeFile(t, root+"-evil/x.jsonl", []byte(`{"type":"assistant","message":{"model":"m","usage":{"input_tokens":1}}}`+"\n"))
 	for name, p := range map[string]string{
 		"루트 밖":     secret,
 		"파일 링크 탈출": link,
@@ -156,7 +202,7 @@ func TestResolveRejectsOutsideRoot(t *testing.T) {
 		"루트 자체":    root,
 		"상대 경로":    "proj/ok.jsonl",
 		"없는 파일":    filepath.Join(root, "proj", "missing.jsonl"),
-		"접두사 함정":   root + "-evil/x.jsonl",
+		"접두사 함정":   evil,
 	} {
 		if _, err := Resolve(root, p); !errors.Is(err, ErrOutsideRoot) {
 			t.Errorf("%s: 거부해야 함, err=%v", name, err)
@@ -194,8 +240,7 @@ func TestWindow(t *testing.T) {
 		{"설정 우선", WindowInput{CLI: "claude", Model: "claude-opus-5-5", Overrides: over}, 500000},
 		{"[1m] 힌트", WindowInput{CLI: "claude", Model: "claude-opus-4-6", Hint: "claude-opus-4-6[1m]"}, 1000000},
 		{"[1M] 대문자", WindowInput{CLI: "claude", Hint: "opus[1M]"}, 1000000},
-		{"200k 초과면 1M 창", WindowInput{CLI: "claude", Model: "claude-sonnet-4-5", Tokens: 250000}, 1000000},
-		{"codex 기록 값", WindowInput{CLI: "codex", Model: "gpt-x", Recorded: 272000}, 272000},
+		{"[1m]이 설정보다 우선", WindowInput{CLI: "claude", Model: "claude-opus-5-5[1m]", Overrides: map[string]int{"claude-opus-5-5[1m]": 500000}}, 1000000}, {"codex 기록 값", WindowInput{CLI: "codex", Model: "gpt-x", Recorded: 272000}, 272000},
 		{"codex 설정 우선", WindowInput{CLI: "codex", Model: "gpt-6.1-sol", Recorded: 272000, Overrides: over}, 400000},
 		{"codex 기록 없음", WindowInput{CLI: "codex", Model: "gpt-x"}, 0},
 		{"모르는 CLI", WindowInput{CLI: "cursor", Model: "claude-sonnet-4-5"}, 0},
@@ -267,6 +312,53 @@ func TestFindWorkerCodex(t *testing.T) {
 	if got := c.FindWorker("codex", root, filepath.Join(wt, "nope"), "", now); got != "" {
 		t.Fatalf("맞는 cwd 없음 = %q", got)
 	}
+
+	// id가 파일 이름 중간에 들어 있기만 한 rollout(더 최근)은 그 id의 기록이 아니다.
+	for _, name := range []string{"rollout-2026-12-21T11-00-00-xbbbb.jsonl", "rollout-2026-12-21T12-00-00-bbbb-2.jsonl"} {
+		p := install(t, root, filepath.Join(day(0), name), "codex_normal.jsonl", "/elsewhere")
+		os.Chtimes(p, now, now)
+	}
+	if got := c.FindWorker("codex", root, wt, "bbbb", now); filepath.Base(got) != "rollout-2026-12-21T10-00-00-bbbb.jsonl" {
+		t.Fatalf("id는 정확히 일치해야 함 = %q", got)
+	}
+	// 부분 일치만 있는 id는 id로 찾지 않고 cwd 기준으로 찾는다.
+	if got := c.FindWorker("codex", root, wt, "bbb", now); got != match {
+		t.Fatalf("부분 일치 id = %q, want %q", got, match)
+	}
+}
+
+func TestCachePrune(t *testing.T) {
+	root := newRoot(t)
+	wt := filepath.Join(newRoot(t), "repo-wt", "fix-login")
+	day := now.Format("2006/01/02")
+	a := install(t, root, filepath.Join(day, "rollout-2026-12-21T10-00-00-aaaa.jsonl"), "codex_normal.jsonl", wt)
+	c := NewCache()
+	for i := 0; i < 2; i++ {
+		if got := c.FindWorker("codex", root, wt, "", now); got != a {
+			t.Fatalf("got %q", got)
+		}
+		if _, err := c.Read("codex", root, a); err != nil {
+			t.Fatal(err)
+		}
+		c.Prune()
+		// 이번 프레임에 쓴 경로는 남는다(첫 줄 값 + 사용량).
+		if n := c.entries(); n != 2 {
+			t.Fatalf("frame %d: entries = %d", i, n)
+		}
+	}
+	// 기록이 사라지면 다음 프레임 뒤에 버린다.
+	if err := os.Remove(a); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.FindWorker("codex", root, wt, "", now); got != "" {
+		t.Fatalf("got %q", got)
+	}
+	c.Prune()
+	if n := c.entries(); n != 0 {
+		t.Fatalf("사라진 경로가 남음: %d", n)
+	}
+	var nilCache *Cache
+	nilCache.Prune()
 }
 
 func TestCacheSkipsUnchangedFile(t *testing.T) {

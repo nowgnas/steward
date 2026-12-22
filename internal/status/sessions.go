@@ -37,6 +37,10 @@ type Session struct {
 	LastActive    *time.Time `json:"lastActive"`
 	// TranscriptPath는 홈을 ~로 줄인 기록 경로다. 찾지 못했으면 빈 값.
 	TranscriptPath string `json:"transcriptPath"`
+
+	// superseded는 같은 cwd에 lastSeen이 더 최근인 관리 세션이 있다는 뜻이다.
+	// 이미 새 세션으로 옮겼는데 이전 세션 때문에 전환 권유가 반복되지 않도록 context_high·compact ctx에서 뺀다.
+	superseded bool
 }
 
 // contextLimits는 사용률 색·Attention 기준(%)이다.
@@ -45,7 +49,11 @@ type contextLimits struct {
 }
 
 func (in Input) contextLimits() contextLimits {
-	l := contextLimits{warn: in.ContextWarnPercent, attention: in.ContextAttentionPercent}
+	return contextLimits{warn: in.ContextWarnPercent, attention: in.ContextAttentionPercent}.withDefaults()
+}
+
+// withDefaults는 0 이하인 기준을 기본값(60/80)으로 바꾼다.
+func (l contextLimits) withDefaults() contextLimits {
 	if l.warn <= 0 {
 		l.warn = config.DefaultContextWarnPercent
 	}
@@ -61,15 +69,20 @@ func (s *Snapshot) collectSessions(in Input, store *state.Store, workers []state
 	if cache == nil {
 		cache = session.NewCache()
 	}
+	defer cache.Prune()
 	managers, err := store.ListSessions()
 	if err != nil {
 		s.addError("session records", err)
 	}
-	for _, m := range managers {
+	latest := latestManagerByCwd(managers)
+	for i, m := range managers {
 		if m.Role != RoleManager || now.Sub(m.LastSeen) > managerVisible {
 			continue
 		}
 		v := Session{Role: RoleManager, Slug: managerSlug(m.Cwd), CLI: m.CLI, SessionID: m.ID}
+		if j, ok := latest[m.Cwd]; ok && j != i {
+			v.superseded = true
+		}
 		lastSeen := m.LastSeen
 		v.LastActive = &lastSeen
 		if rec, err := cache.Read(m.CLI, in.SessionLogRoots[m.CLI], m.TranscriptPath); err == nil {
@@ -86,8 +99,9 @@ func (s *Snapshot) collectSessions(in Input, store *state.Store, workers []state
 		if p := cache.FindWorker(w.CLI, root, w.Worktree, w.Session, now); p != "" {
 			if rec, err := cache.Read(w.CLI, root, p); err == nil {
 				v.fill(rec, w.Model, in)
-				if v.SessionID == "" {
-					v.SessionID = sessionIDFromPath(w.CLI, rec.Path)
+				// 워커에 기록된 id로 찾지 못해 worktree 기준으로 다른 기록을 읽었을 수 있으므로 실제로 읽은 기록의 id를 쓴다.
+				if id := sessionIDFromPath(w.CLI, rec.Path); id != "" {
+					v.SessionID = id
 				}
 			}
 		}
@@ -112,11 +126,26 @@ func (v *Session) fill(rec session.Record, hint string, in Input) {
 	tokens := u.Tokens
 	v.ContextTokens = &tokens
 	window := session.Window(session.WindowInput{
-		CLI: v.CLI, Model: u.Model, Hint: hint, Recorded: u.Window, Tokens: u.Tokens, Overrides: in.ContextWindows,
+		CLI: v.CLI, Model: u.Model, Hint: hint, Recorded: u.Window, Overrides: in.ContextWindows,
 	})
 	if p, ok := session.Percent(tokens, window); ok {
 		v.ContextWindow, v.Percent = &window, &p
 	}
+}
+
+// latestManagerByCwd는 cwd별로 lastSeen이 가장 최근인 관리 세션의 위치다. 같으면 앞선 것(목록 순서)이다.
+// cwd가 빈 기록은 서로 다른 작업으로 보고 묶지 않는다.
+func latestManagerByCwd(list []state.Session) map[string]int {
+	latest := map[string]int{}
+	for i, m := range list {
+		if m.Role != RoleManager || m.Cwd == "" {
+			continue
+		}
+		if j, ok := latest[m.Cwd]; !ok || m.LastSeen.After(list[j].LastSeen) {
+			latest[m.Cwd] = i
+		}
+	}
+	return latest
 }
 
 func managerSlug(cwd string) string {
@@ -142,10 +171,12 @@ func sessionIDFromPath(cli, p string) string {
 	return ""
 }
 
-// addContextAttention은 관리 세션의 사용률이 기준 이상이면 context_high를 올린다. 워커는 올리지 않는다.
+// addContextAttention은 관리 세션의 사용률이 기준 이상이면 context_high를 올린다.
+// 워커와 같은 cwd의 더 최근 관리 세션에 밀린 이전 세션은 올리지 않는다.
 func (s *Snapshot) addContextAttention(limits contextLimits) {
+	limits = limits.withDefaults()
 	for _, v := range s.Sessions {
-		if v.Role != RoleManager || v.Percent == nil || *v.Percent < limits.attention {
+		if !v.current() || v.Percent == nil || *v.Percent < limits.attention {
 			continue
 		}
 		s.Attention = append(s.Attention, Attention{
@@ -184,8 +215,9 @@ func contextText(v Session) string {
 	return "unknown"
 }
 
-// contextColor는 사용률 색이다: warn 이상 노랑, attention 이상 빨강.
+// contextColor는 사용률 색이다: warn 이상 노랑, attention 이상 빨강. 기준이 0 이하면 기본값을 쓴다.
 func contextColor(v Session, l contextLimits) string {
+	l = l.withDefaults()
 	switch {
 	case v.Percent == nil:
 		if v.ContextTokens == nil {
@@ -200,11 +232,16 @@ func contextColor(v Session, l contextLimits) string {
 	return colorGreen
 }
 
-// maxManagerPercent는 비율이 계산된 관리 세션 중 가장 높은 사용률이다.
+// current는 지금 쓰는 관리 세션인지다(같은 cwd의 더 최근 세션에 밀리지 않음).
+func (v Session) current() bool {
+	return v.Role == RoleManager && !v.superseded
+}
+
+// maxManagerPercent는 비율이 계산된 지금 쓰는 관리 세션 중 가장 높은 사용률이다.
 func maxManagerPercent(list []Session) (int, bool) {
 	best, ok := 0, false
 	for _, v := range list {
-		if v.Role == RoleManager && v.Percent != nil && (!ok || *v.Percent > best) {
+		if v.current() && v.Percent != nil && (!ok || *v.Percent > best) {
 			best, ok = *v.Percent, true
 		}
 	}

@@ -307,6 +307,108 @@ func TestSessionsWatchCache(t *testing.T) {
 	}
 }
 
+func contextHigh(list []Attention) []Attention {
+	var out []Attention
+	for _, a := range list {
+		if a.Kind == AttentionContextHigh {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func TestSessionsSameCwdOnlyLatestCounts(t *testing.T) {
+	gitEnv(t)
+	f := newSessionFixture(t, 20000) // 새 관리 세션 mgr-1: 10%
+	store := state.Open(f.stateDir)
+	// 같은 cwd의 이전 관리 세션(95%)이 아직 30분 안에 있다. lastSeen은 mgr-1(5분 전)보다 이르다.
+	prev := writeLog(t, filepath.Join(f.claudeRoot, "-work-steward", "mgr-prev.jsonl"), claudeLine("claude-sonnet-4-5", 190000))
+	if _, err := store.TouchSession(state.Session{ID: "mgr-prev", Role: "manager", CLI: "claude", TranscriptPath: prev, Cwd: "/work/steward"}, now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s := Collect(context.Background(), f.input())
+	var ids []string
+	for _, v := range s.Sessions {
+		if v.Role == RoleManager {
+			ids = append(ids, v.SessionID)
+		}
+	}
+	if got := strings.Join(ids, " "); got != "mgr-1 mgr-prev" {
+		t.Fatalf("관리 세션은 둘 다 보여야 함: %s", got)
+	}
+	if high := contextHigh(s.Attention); len(high) != 0 {
+		t.Fatalf("이전 세션 때문에 context_high를 올리면 안 됨: %+v", high)
+	}
+	if got := Compact(s, false); !strings.HasSuffix(got, " | ctx 10%") {
+		t.Fatalf("compact는 최근 세션 사용률이어야 함: %q", got)
+	}
+
+	// 다른 cwd의 관리 세션은 따로 본다.
+	other := writeLog(t, filepath.Join(f.claudeRoot, "-work-other", "mgr-o.jsonl"), claudeLine("claude-sonnet-4-5", 170000))
+	if _, err := store.TouchSession(state.Session{ID: "mgr-o", Role: "manager", CLI: "claude", TranscriptPath: other, Cwd: "/work/other"}, now.Add(-20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s = Collect(context.Background(), f.input())
+	if high := contextHigh(s.Attention); len(high) != 1 || high[0].Slug != "other" {
+		t.Fatalf("다른 cwd의 세션은 올려야 함: %+v", high)
+	}
+	if got := Compact(s, false); !strings.HasSuffix(got, " | ctx 85%") {
+		t.Fatalf("compact = %q", got)
+	}
+
+	// 이전 세션을 다시 쓰기 시작하면(lastSeen이 더 최근) 그 세션이 기준이 된다.
+	if _, err := store.TouchSession(state.Session{ID: "mgr-prev", Role: "manager", CLI: "claude", TranscriptPath: prev, Cwd: "/work/steward"}, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s = Collect(context.Background(), f.input())
+	if high := contextHigh(s.Attention); len(high) != 2 {
+		t.Fatalf("다시 쓰는 세션은 올려야 함: %+v", high)
+	}
+}
+
+func TestSessionsWorkerIDFollowsReadRecord(t *testing.T) {
+	gitEnv(t)
+	f := newSessionFixture(t, 170000)
+	store := state.Open(f.stateDir)
+	// 워커에 기록된 id(w-gone)의 기록이 없어 worktree의 다른 기록(w-1)을 읽으면 id도 w-1이어야 한다.
+	err := store.UpdateWorkers(func(list []state.Worker) ([]state.Worker, error) {
+		for i := range list {
+			if list[i].Slug == "fix-login" {
+				list[i].Session = "w-gone"
+			}
+		}
+		return list, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Collect(context.Background(), f.input())
+	if w := sessionBySlug(t, s.Sessions, "worker", "fix-login"); w.SessionID != "w-1" || !strings.HasSuffix(w.TranscriptPath, "w-1.jsonl") {
+		t.Fatalf("읽은 기록의 id여야 함: %+v", w)
+	}
+}
+
+func TestSessionsNoWindowGuessFromTokens(t *testing.T) {
+	gitEnv(t)
+	f := newSessionFixture(t, 250000) // 200k 표 모델인데 200k를 넘음: 1M으로 추정하지 않는다
+	s := Collect(context.Background(), f.input())
+	m := sessionBySlug(t, s.Sessions, "manager", "steward")
+	if *m.ContextWindow != 200000 || *m.Percent != 125 {
+		t.Fatalf("관리 세션 = window %d, percent %d", *m.ContextWindow, *m.Percent)
+	}
+}
+
+func TestContextColorDefaultsLimits(t *testing.T) {
+	pct := func(n int) Session { return Session{Percent: &n} }
+	for n, want := range map[int]string{59: colorGreen, 60: colorYellow, 79: colorYellow, 80: colorRed} {
+		for _, l := range []contextLimits{{}, {warn: -1, attention: 0}} {
+			if got := contextColor(pct(n), l); got != want {
+				t.Errorf("%d%% %+v: got %q, want %q", n, l, got, want)
+			}
+		}
+	}
+}
+
 func TestFormatTokens(t *testing.T) {
 	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1k", 124400: "124k", 124500: "125k", 999_499: "999k", 999_500: "1M", 1_000_000: "1M", 1_500_000: "1.5M"} {
 		if got := FormatTokens(n); got != want {

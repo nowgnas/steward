@@ -27,16 +27,45 @@ type usageEntry struct {
 
 // Cache는 기록 파일의 크기·수정 시각이 같으면 다시 읽지 않도록 사용량과 codex 첫 줄 값을 기억한다.
 // `status --watch`처럼 같은 프로세스에서 여러 번 읽을 때 쓴다. nil이면 캐시 없이 매번 읽는다.
+// 프레임마다 Prune을 불러 그 프레임에 쓰지 않은 경로(지워진 기록, 탐색 범위를 벗어난 기록)를 버린다.
 type Cache struct {
 	mu    sync.Mutex
 	usage map[string]usageEntry
 	meta  map[string]codexMeta
-	reads int // 실제로 기록 끝을 읽은 횟수(테스트용)
+	used  map[string]struct{} // 마지막 Prune 뒤에 조회한 경로
+	reads int                 // 실제로 기록 끝을 읽은 횟수(테스트용)
 }
 
 // NewCache는 빈 캐시를 만든다.
 func NewCache() *Cache {
-	return &Cache{usage: map[string]usageEntry{}, meta: map[string]codexMeta{}}
+	return &Cache{usage: map[string]usageEntry{}, meta: map[string]codexMeta{}, used: map[string]struct{}{}}
+}
+
+// Prune은 마지막 Prune 뒤에 조회하지 않은 경로의 값을 버린다. 한 프레임을 다 읽은 뒤 부른다.
+func (c *Cache) Prune() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for p := range c.usage {
+		if _, ok := c.used[p]; !ok {
+			delete(c.usage, p)
+		}
+	}
+	for p := range c.meta {
+		if _, ok := c.used[p]; !ok {
+			delete(c.meta, p)
+		}
+	}
+	c.used = map[string]struct{}{}
+}
+
+// entries는 캐시에 남은 값 수다(테스트용).
+func (c *Cache) entries() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.usage) + len(c.meta)
 }
 
 // Read는 root 아래 기록 path의 사용량을 읽는다. 크기·수정 시각이 지난번과 같으면 캐시를 돌려준다.
@@ -52,6 +81,7 @@ func (c *Cache) Read(cli, root, path string) (Record, error) {
 	rec := Record{Path: real, ModTime: info.ModTime()}
 	if c != nil {
 		c.mu.Lock()
+		c.used[real] = struct{}{}
 		e, ok := c.usage[real]
 		c.mu.Unlock()
 		if ok && e.size == info.Size() && e.mod.Equal(info.ModTime()) {
@@ -154,9 +184,10 @@ func findClaude(root, worktree, sessionID string) string {
 }
 
 // findCodex는 최근 codexScanDays일의 YYYY/MM/DD 폴더에서 첫 줄 session_meta.cwd가 worktree인
-// 가장 최근 rollout을 찾는다. sessionID가 있으면 파일 이름에 그 id가 든 rollout을 먼저 찾는다.
+// 가장 최근 rollout을 찾는다. sessionID가 있으면 파일 이름이 -<id>.jsonl로 끝나는 rollout을 먼저 찾는다.
 func (c *Cache) findCodex(root, worktree, sessionID string, now time.Time) string {
 	wts := pathVariants(worktree)
+	idSuffix := "-" + sessionID + ".jsonl"
 	var byID, byCwd string
 	var idMod, cwdMod time.Time
 	seen := map[string]bool{}
@@ -181,7 +212,7 @@ func (c *Cache) findCodex(root, worktree, sessionID string, now time.Time) strin
 				continue
 			}
 			p := filepath.Join(dir, name)
-			if sessionID != "" && strings.Contains(name, sessionID) && (byID == "" || info.ModTime().After(idMod)) {
+			if sessionID != "" && strings.HasSuffix(name, idSuffix) && (byID == "" || info.ModTime().After(idMod)) {
 				byID, idMod = p, info.ModTime()
 				continue
 			}
@@ -210,6 +241,7 @@ func (c *Cache) findCodex(root, worktree, sessionID string, now time.Time) strin
 func (c *Cache) codexMeta(root, path string) (codexMeta, bool) {
 	if c != nil {
 		c.mu.Lock()
+		c.used[path] = struct{}{}
 		m, ok := c.meta[path]
 		c.mu.Unlock()
 		if ok {

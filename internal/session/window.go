@@ -35,25 +35,23 @@ type WindowInput struct {
 	Hint string
 	// Recorded는 기록에 적힌 창 크기다(codex model_context_window).
 	Recorded int
-	// Tokens는 마지막 컨텍스트 토큰 수다.
-	Tokens int
 	// Overrides는 설정 contextWindows다(모델 이름 정확 일치).
 	Overrides map[string]int
 }
 
 // Window는 컨텍스트 창 크기를 정한다. 모르면 0이다(그때는 비율을 계산하지 않는다).
-// 순서: 설정 contextWindows(정확 일치) → 이름의 [1m] 접미사 → codex 기록 값 → claude 기본 표.
-// claude 기본 표의 창보다 많은 토큰을 쓰고 있으면 그 세션은 1M 창으로 열린 것이다(200k 창은 그 이상을 담지 못한다).
+// 순서: 이름의 [1m] 접미사 → 설정 contextWindows(정확 일치) → codex 기록 값 → claude 기본 표.
+// 토큰 수로 창 크기를 추정하지 않는다.
 func Window(in WindowInput) int {
 	names := []string{in.Model, in.Hint}
 	for _, n := range names {
-		if w, ok := in.Overrides[n]; ok && n != "" && w > 0 {
-			return w
+		if hasLongSuffix(n) {
+			return LongWindow
 		}
 	}
 	for _, n := range names {
-		if hasLongSuffix(n) {
-			return LongWindow
+		if w, ok := in.Overrides[n]; ok && n != "" && w > 0 {
+			return w
 		}
 	}
 	if in.CLI == "codex" && in.Recorded > 0 {
@@ -64,9 +62,6 @@ func Window(in WindowInput) int {
 	}
 	for _, n := range names {
 		if w := claudeTableWindow(n); w > 0 {
-			if in.Tokens > w {
-				return LongWindow
-			}
 			return w
 		}
 	}

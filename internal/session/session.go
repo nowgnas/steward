@@ -85,15 +85,22 @@ func openUnder(root, path string) (*os.File, os.FileInfo, error) {
 }
 
 // readTail은 파일 끝 TailBytes를 읽고, 중간에서 잘린 첫 줄은 버린다.
+// 읽기 시작점 바로 앞 1바이트를 함께 읽어, 그 바이트가 개행이면(시작점이 줄의 처음이면) 첫 줄을 온전한 줄로 남긴다.
 func readTail(f *os.File, size int64) ([]byte, error) {
 	off := size - TailBytes
 	if off < 0 {
 		off = 0
 	}
-	buf := make([]byte, size-off)
-	if _, err := f.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
+	start := off
+	if off > 0 {
+		start = off - 1
+	}
+	buf := make([]byte, size-start)
+	n, err := f.ReadAt(buf, start)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
+	buf = buf[:n]
 	if off > 0 {
 		i := bytes.IndexByte(buf, '\n')
 		if i < 0 {
@@ -213,8 +220,8 @@ func (l codexLine) tokenCount() *tokenInfo {
 }
 
 // CodexUsage는 root 아래 rollout path 끝부분에서 마지막 token_count 이벤트의
-// last_token_usage.input_tokens와 model_context_window를 돌려준다. 모델은 마지막 turn_context에서,
-// 없으면 첫 줄 session_meta에서 읽는다. 깨진 줄은 건너뛴다.
+// last_token_usage.input_tokens와 model_context_window를 돌려준다. 모델은 그 token_count보다 앞선
+// 마지막 turn_context에서, 없으면 첫 줄 session_meta에서 읽는다. 깨진 줄은 건너뛴다.
 func CodexUsage(root, path string) (Usage, error) {
 	f, info, err := openUnder(root, path)
 	if err != nil {
@@ -245,11 +252,12 @@ func codexUsage(data []byte) Usage {
 		if json.Unmarshal(line, &l) != nil {
 			return false
 		}
-		if l.Type == "turn_context" && l.Payload != nil && model == "" {
-			model = l.Payload.Model
-		}
 		if ti := l.tokenCount(); !u.Known && ti != nil && ti.LastTokenUsage != nil {
 			u.Known, u.Tokens, u.Window = true, ti.LastTokenUsage.InputTokens, ti.ModelContextWindow
+		}
+		// token_count 뒤에 시작된 새 턴의 모델은 그 사용량의 모델이 아니므로 token_count를 찾은 뒤의(앞선) 줄만 본다.
+		if u.Known && l.Type == "turn_context" && l.Payload != nil && model == "" {
+			model = l.Payload.Model
 		}
 		return u.Known && model != ""
 	})
