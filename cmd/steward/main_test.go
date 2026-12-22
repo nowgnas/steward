@@ -301,7 +301,7 @@ func TestWorkerRunIgnoresOpenPipeStdin(t *testing.T) {
 	a := app{stdin: reader, stdout: &stdout, stderr: &stderr}
 	done := make(chan int, 1)
 	go func() {
-		done <- a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt"})
+		done <- a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt text"})
 	}()
 	select {
 	case code := <-done:
@@ -338,7 +338,7 @@ func TestWorkerRunStdinPassesPipeInput(t *testing.T) {
 	}()
 	var stdout, stderr bytes.Buffer
 	a := app{stdin: reader, stdout: &stdout, stderr: &stderr}
-	code := a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--stdin", "--", "codex", "exec", "prompt"})
+	code := a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--stdin", "--", "codex", "exec", "prompt text"})
 	reader.Close()
 	if err := <-written; err != nil {
 		t.Fatal(err)
@@ -364,7 +364,7 @@ func TestWorkerRunPassesFileStdin(t *testing.T) {
 	defer reader.Close()
 	var stdout, stderr bytes.Buffer
 	a := app{stdin: reader, stdout: &stdout, stderr: &stderr}
-	code := a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt"})
+	code := a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt text"})
 	if code != exitOK || stdout.String() != input || stderr.Len() != 0 {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -377,7 +377,7 @@ func TestWorkerRunRecordsLimit(t *testing.T) {
 	writeScript(t, bin, "claude", `echo "Claude usage limit reached" >&2; exit 1`)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
 
-	code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude", "-p", "x")
+	code, _, stderr := runAt(fixedNow, "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude", "-p", "작업 지시")
 	if code != 1 || !strings.Contains(stderr, "2026-12-21 14:30 KST까지 쿨다운") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}

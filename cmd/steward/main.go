@@ -652,7 +652,7 @@ type workerExec struct {
 // 워커를 실행하고 워커의 종료 코드를 돌려준다. steward 자신의 안내는 a.stderr에 쓴다.
 func (a app) execWorker(cfg config.Config, x workerExec) int {
 	argv := x.argv
-	if err := worker.CheckCommand(x.cli, argv, cfg.CLICommands); err != nil {
+	if err := worker.CheckCommand(x.cli, argv, cfg.CLICommands, cfg.WorkerAllowedTools[x.cli]...); err != nil {
 		return a.usage("%v", err)
 	}
 	pats, err := worker.Patterns(x.cli, cfg.LimitPatterns)

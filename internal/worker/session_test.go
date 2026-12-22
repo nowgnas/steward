@@ -83,8 +83,8 @@ func TestWithSessionID(t *testing.T) {
 func TestCheckCommandSessionID(t *testing.T) {
 	const id = "123e4567-e89b-42d3-a456-426614174000"
 	for _, argv := range [][]string{
-		{"claude", "-p", "x", "--session-id", id},
-		{"claude", "--session-id=" + id, "x"},
+		{"claude", "-p", "작업 지시", "--session-id", id},
+		{"claude", "--session-id=" + id, "작업 지시"},
 	} {
 		if err := CheckCommand("claude", argv, nil); err != nil {
 			t.Errorf("%q: %v", argv, err)

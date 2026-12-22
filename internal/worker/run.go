@@ -53,9 +53,18 @@ var outputDrainTimeout = 2 * time.Second
 var ErrCommandNotAllowed = errors.New("worker run은 지정한 CLI의 실행 파일만 실행합니다")
 
 // CheckCommand는 argv[0]이 경로 없는 실행 파일 이름이고, 그 이름이 cli이거나 설정 cliCommands에
-// 등록된 이름인지 본다. steward 명령은 hook이 모두 허용하므로, 이 검사와 ResolveCommand가 없으면
-// worker run으로 아무 명령이나 실행할 수 있다.
-func CheckCommand(cli string, argv []string, commands map[string]string) error {
+// 등록된 이름인지 보고, 나머지 인자가 CLI별 허용 목록(argPolicies) 안인지 본다. steward 명령은 hook이
+// 모두 허용하므로, 이 검사와 ResolveCommand가 없으면 worker run으로 아무 명령이나 실행하거나
+// worktree 밖 쓰기가 가능한 워커를 띄울 수 있다.
+//
+// worker start가 조립한 명령(StartArgv, WithSessionID)도 이 검사를 거친다. 그래서 허용 목록에는
+// worker start가 쓰는 옵션(`--permission-mode acceptEdits`, `--sandbox workspace-write|enabled`,
+// `--allowedTools` 등)이 들어 있다. 이 검사 뒤에 덧붙이는 것은 steward가 스스로 찾은 forge 상태 폴더와
+// codex git 쓰기 경로의 `--add-dir`뿐이다(AddWritableDirs).
+//
+// approvedTools는 설정 workerAllowedTools의 해당 CLI 목록이다. claude `--allowedTools` 항목 중 넓은 권한
+// 경고가 있는 것도 여기 있으면 허용한다(checkAllowedTools).
+func CheckCommand(cli string, argv []string, commands map[string]string, approvedTools ...string) error {
 	if !config.IsKnownCLI(cli) {
 		return fmt.Errorf("알 수 없는 CLI: %q (가능한 값: %s)", cli, strings.Join(config.KnownCLIs(), ", "))
 	}
@@ -82,6 +91,9 @@ func CheckCommand(cli string, argv []string, commands map[string]string) error {
 		if f := dirFlag(cli, arg); f != "" {
 			return fmt.Errorf("%w: %s 옵션은 쓸 수 없습니다. 워커는 확인한 worktree에서만 일합니다(--dir로 지정)", ErrCommandNotAllowed, f)
 		}
+	}
+	if err := checkArgs(cli, argv[1:], approvedTools); err != nil {
+		return err
 	}
 	return checkSessionArgs(cli, argv[1:])
 }

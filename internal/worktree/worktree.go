@@ -537,13 +537,14 @@ func (m *Manager) decideReason(ctx context.Context, w Info, includeFresh bool) (
 	case !w.Merged:
 		return ActionSkip, fmt.Sprintf("not merged into %s", m.base), ""
 	}
+	// 머지된 worktree라도 워커가 아직 쓰고 있으면 지우지 않는다(세션 cwd·브랜치 삭제 방지).
+	if busy := m.activeWorker(w); busy != "" {
+		return ActionSkip, busy, ""
+	}
 	freshReason := ""
 	if fresh, why, certain := m.isFresh(ctx, w); fresh {
 		if !includeFresh || !certain {
 			return ActionSkip, why, ""
-		}
-		if busy := m.activeWorker(w); busy != "" {
-			return ActionSkip, why + " — " + busy, ""
 		}
 		freshReason = why + " — cleaned via --include-fresh"
 	}
@@ -592,7 +593,9 @@ func (m *Manager) activeWorker(w Info) string {
 			recPath = real
 		}
 		if (recPath != "" && recPath == path) || (rec.RepoRoot == m.mainRoot && rec.Branch == w.Branch) {
-			return fmt.Sprintf("skipped: worker %s is %s", rec.Slug, rec.Status)
+			// 머지 뒤 워커 기록을 done으로 바꾸지 않으면 계속 건너뛰므로 다음 행동을 함께 알린다.
+			return fmt.Sprintf("skipped: worker %s is %s — if it has finished, mark it done with 'steward worker update %s --status done'",
+				rec.Slug, rec.Status, rec.Slug)
 		}
 	}
 	return ""
@@ -650,6 +653,10 @@ func (m *Manager) remove(ctx context.Context, it *CleanItem) error {
 	}
 	if err := recheckUnchanged(ctx, it); err != nil {
 		return err
+	}
+	// 판단과 삭제 사이에 워커가 이 worktree를 쓰기 시작했을 수 있다.
+	if busy := m.activeWorker(Info{Path: it.Path, Branch: it.Branch}); busy != "" {
+		return errors.New(busy)
 	}
 	if _, err := git(ctx, m.mainRoot, "worktree", "remove", it.Path); err != nil {
 		return fmt.Errorf("worktree 삭제 실패: %w", err)

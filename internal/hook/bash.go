@@ -360,6 +360,9 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 			if args[i] != "-C" || i+1 >= len(args) {
 				continue
 			}
+			if unsafePathArg(args[i+1]) {
+				return false
+			}
 			next := expandHome(args[i+1])
 			if !filepath.IsAbs(next) {
 				if !filepath.IsAbs(dir) {
@@ -378,13 +381,13 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 		if p.cwd != "" && (!filepath.IsAbs(p.cwd) || underAny(p.cwd, p.writeRoots)) {
 			return false
 		}
-		for _, a := range args {
-			_, v, hasValue := strings.Cut(a, "=")
-			if !hasValue {
-				v = a
+		for _, pv := range forgePathValues(args) {
+			v := pv.value
+			if unsafePathArg(v) {
+				return false
 			}
 			v = expandHome(v)
-			if !strings.ContainsRune(v, '/') {
+			if !pv.option && !strings.ContainsRune(v, '/') {
 				continue
 			}
 			if !filepath.IsAbs(v) {
@@ -399,6 +402,96 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 		}
 	}
 	return true
+}
+
+// unsafePathArg는 셸이 확장하는데 hook은 그대로 보는 경로 인자인지 본다.
+// glob(*?[...])과 ~user 형태는 검사한 경로와 실제 경로가 달라질 수 있어 판단 불가로 둔다.
+// 따옴표 안이라 실제로는 확장되지 않는 경우도 구분할 수 없어 함께 막는다.
+func unsafePathArg(s string) bool {
+	if strings.HasPrefix(s, "~") && s != "~" && !strings.HasPrefix(s, "~/") {
+		return true
+	}
+	return strings.ContainsAny(s, "*?[")
+}
+
+// forgePathValue는 forge 인자 중 경로로 쓰일 수 있는 값이다. option이면 경로 옵션의 값이다.
+type forgePathValue struct {
+	value  string
+	option bool
+}
+
+// forgePathValues는 forge 인자 중 경로로 쓰일 수 있는 값만 고른다: 경로 옵션(forgePathOption)의 값과,
+// '/'·'~'가 들었거나 '.'으로 시작하는 값(k=v의 v 포함. bash는 대입처럼 보이는 인자의 = 뒤 ~도 확장한다).
+// 제목 같은 일반 인자(forge task add 'why?')는 여기서 고르지 않는다. 그런 인자가 셸에서 확장돼도
+// cwd(쓰기 루트 밖으로 확인함) 안의 이름일 뿐이고, '/'가 없는 이름은 원래도 경로로 검사하지 않았다.
+// 다만 인자 전체가 glob인 경우(*, ?, [a-z]*)는 builtinAllowed가 따로 막는다(forgeGlobArg).
+//
+// 경로 옵션 뒤에 '-'로 시작하는 인자가 오면 값으로 먹지 않는다. forgePathOption은 이름으로 넓게 잡아서
+// --dirty·--outline 같은 불리언 옵션도 경로 옵션으로 보는데, 그 뒤의 --repo=<notes 경로>를 값으로
+// 먹어 버리면 그 경로가 검사되지 않는다.
+func forgePathValues(args []string) []forgePathValue {
+	var out []forgePathValue
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, v, hasValue := strings.Cut(a, "=")
+		if strings.HasPrefix(a, "-") && forgePathOption(name) {
+			if hasValue {
+				out = append(out, forgePathValue{v, true})
+			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				out = append(out, forgePathValue{args[i+1], true})
+				i++
+			}
+			continue
+		}
+		// 붙여 쓴 짧은 옵션(-r/notes/x, -C../x)의 경로 부분도 본다.
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && !hasValue && len(a) > 2 && pathLikeArg(a[2:]) {
+			out = append(out, forgePathValue{a[2:], true})
+		}
+		if !strings.HasPrefix(a, "-") && pathLikeArg(a) {
+			out = append(out, forgePathValue{a, false})
+		}
+		if hasValue && pathLikeArg(v) {
+			out = append(out, forgePathValue{v, false})
+		}
+	}
+	return out
+}
+
+// forgeGlobArg는 인자 전체가 파일 이름 glob으로 동작할 수 있는지 본다(*, ?, ??, [ab]*, *.md).
+// 이런 인자는 cwd의 파일 이름으로 확장되고, 그 이름이 --out=... 같은 옵션이면 forge가 옵션으로 읽는다.
+// why?처럼 낱말 끝의 문장 부호 '?'는 glob이어도 cwd 안의 이름 하나만 가리키므로 막지 않는다.
+func forgeGlobArg(s string) bool {
+	// 공백이 든 인자는 따옴표로 묶여 넘어온 것이라 셸이 확장하지 않는다(`[wip] 제목 *`).
+	if s == "" || strings.ContainsAny(s, " \t\n") || !strings.ContainsAny(s, "*?[") {
+		return false
+	}
+	// '?' 하나만 쓴 인자는 낱말 끝 문장 부호가 아니라 한 글자 이름 전부와 맞는 glob이다.
+	if len(s) > 1 && strings.HasSuffix(s, "?") && !strings.ContainsAny(s[:len(s)-1], "*?[") {
+		return false
+	}
+	return true
+}
+
+// forgePathOption은 이름으로 보아 경로를 받는 forge 옵션인지 본다(--repo, --dir, --path 등과 -C).
+// forge 옵션 목록을 이 저장소가 갖고 있지 않아 이름으로 넓게 잡는다.
+func forgePathOption(name string) bool {
+	if name == "-C" {
+		return true
+	}
+	if !strings.HasPrefix(name, "--") {
+		return false
+	}
+	lower := strings.ToLower(name)
+	for _, k := range []string{"repo", "dir", "path", "root", "file", "cwd", "state", "vault", "out", "config"} {
+		if strings.Contains(lower, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathLikeArg(s string) bool {
+	return strings.ContainsAny(s, "/~") || strings.HasPrefix(s, ".")
 }
 
 // expandHome은 셸이 하는 것처럼 단어 맨 앞의 ~/를 홈 디렉토리로 바꾼다.
@@ -455,7 +548,20 @@ func builtinAllowed(cmd string, args []string) bool {
 	case "steward":
 		return true
 	case "forge":
-		return len(args) > 0 && forgeSubcommands[args[0]]
+		if len(args) == 0 || !forgeSubcommands[args[0]] {
+			return false
+		}
+		for _, pv := range forgePathValues(args[1:]) {
+			if unsafePathArg(pv.value) {
+				return false
+			}
+		}
+		for _, a := range args[1:] {
+			if !strings.HasPrefix(a, "-") && forgeGlobArg(a) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -511,6 +617,16 @@ var gitGlobalFlags = map[string]bool{
 	"--no-replace-objects": true,
 }
 
+// gitSafeConfig는 전역 `-c`로 받는 정확한 설정 값이다. 모두 저장소 설정이 정한 외부 프로그램을
+// 끄는 방향이다(fsmonitor 끄기, 서명 확인(gpg.program) 끄기, 훅 끄기). 그 밖의 -c는 core.pager처럼
+// 명령을 실행하게 할 수 있어 판단 불가로 둔다. `-c diff.external=`(빈 값)은 git이 빈 이름의 프로그램을
+// 실행하려다 실패하므로(git 2.47 확인) 넣지 않는다. 외부 diff는 --no-ext-diff로 끈다.
+var gitSafeConfig = map[string]bool{
+	"core.fsmonitor=":          true,
+	"log.showSignature=false":  true,
+	"core.hooksPath=/dev/null": true,
+}
+
 var gitReadSubcommands = map[string]bool{
 	"status": true, "log": true, "diff": true, "show": true, "rev-parse": true, "ls-files": true,
 }
@@ -521,7 +637,13 @@ func allowGit(args []string) bool {
 		a := args[i]
 		switch {
 		case a == "-C":
-			if i+1 >= len(args) {
+			if i+1 >= len(args) || unsafePathArg(args[i+1]) {
+				return false
+			}
+			i += 2
+			continue
+		case a == "-c":
+			if i+1 >= len(args) || !gitSafeConfig[args[i+1]] {
 				return false
 			}
 			i += 2
@@ -541,10 +663,20 @@ func allowGit(args []string) bool {
 	if anyArg(rest, func(a string) bool { return isLong(a, "--output") }) {
 		return false
 	}
+	// 읽기 전용 조회는 평범한 형태 그대로 허용한다. 저장소 설정이 정한 외부 프로그램(fsmonitor·
+	// diff.external·textconv·gpg.program)이 실행될 수 있는 것은 알려진 한계로 둔다(docs 참고).
+	// 위험한 작업(쓰기 하위 명령, --output, 외부 프로그램을 켜는 옵션·-c)만 승인 대상으로 남긴다.
 	switch {
 	case gitReadSubcommands[sub]:
-		// --ext-diff, --textconv는 설정된 외부 프로그램을 실행한다.
-		return !anyArg(rest, func(a string) bool { return isLong(a, "--ext-diff") || isLong(a, "--textconv") })
+		// --ext-diff, --textconv는 설정된 외부 프로그램을, --show-signature와 서명 형식(%G?, %GG 등)은
+		// gpg.program을 실행한다.
+		if anyArg(rest, func(a string) bool {
+			return isLong(a, "--ext-diff") || isLong(a, "--textconv") || isLong(a, "--show-signature") ||
+				gitFormatHasSignature(a)
+		}) {
+			return false
+		}
+		return true
 	case sub == "remote":
 		return allowGitRemote(rest)
 	case sub == "tag":
@@ -555,6 +687,29 @@ func allowGit(args []string) bool {
 		return len(rest) > 0 && rest[0] == "list" && !anyArg(rest[1:], func(a string) bool {
 			return !strings.HasPrefix(a, "-")
 		})
+	}
+	return false
+}
+
+// gitFormatHasSignature는 형식 문자열 s에 서명(%G…)이나 reflog(%g…) 자리표시자가 있는지 본다.
+// git은 % 바로 뒤의 수식자 '+', '-', ' '(줄바꿈 추가·앞 줄바꿈 제거·공백 추가)를 건너뛰고 자리표시자를
+// 읽으므로(%+G?, %-GG, '% GS') 수식자도 건너뛰고 본다. %%는 글자 %라 자리표시자가 아니다.
+func gitFormatHasSignature(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		j := i + 1
+		if j < len(s) && s[j] == '%' {
+			i = j
+			continue
+		}
+		if j < len(s) && strings.IndexByte("+- ", s[j]) >= 0 {
+			j++
+		}
+		if j < len(s) && (s[j] == 'G' || s[j] == 'g') {
+			return true
+		}
 	}
 	return false
 }
