@@ -427,6 +427,8 @@ claude --settings ~/.config/steward/claude-settings.json
 
 스킬은 `scripts/install.sh`가 `skills/cos/SKILL.md`를 Claude Code 스킬 폴더 `~/.claude/skills/cos/`에 설치합니다(스킬 이름 `cos`).
 
+관리 세션(cos)은 오래 살려 두지 않습니다. 대화 맥락에만 있던 진행 중 요청·결정·물을 것을 상태 폴더의 인계 메모 `notes/_session/handoff.md` 한 파일(60줄 이내, 최신 한 장만)에 남기고, 새 세션은 시작할 때 `steward status --json`과 이 메모를 읽어 이어받습니다. 워커 상태는 `steward status`가 기준이며, 메모는 보고 직후·기록에 남지 않는 결정 직후·세션 전환 직전에만 갱신합니다. `_`로 시작하는 폴더는 slug가 될 수 없어 워커 메모로 묶이지 않습니다.
+
 ## 개발
 
 ```sh
