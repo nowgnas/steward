@@ -485,7 +485,7 @@ func resolveExisting(p string) string {
 
 // ValidateWorkerAllowedTools는 설정 workerAllowedTools의 형식을 확인한다. 지금은 claude 키만 받는다.
 //
-// 형식이 깨진 항목만 설정 오류다. 항목은 쉼표로 이어 `--allowedTools` 값 하나로 넘기므로 쉼표·줄바꿈·제어
+// 형식이 깨진 항목만 설정 오류다(괄호가 맞지 않거나 닫는 괄호 뒤에 글자가 더 있는 항목 포함). 항목은 쉼표로 이어 `--allowedTools` 값 하나로 넘기므로 쉼표·줄바꿈·제어
 // 문자와 '-'로 시작하는 항목은 받지 않는다(규칙이 쪼개지거나 옵션으로 읽힌다). 빈 항목·앞뒤 공백·빈 목록,
 // 모르는 CLI 키와 아직 지원하지 않는 CLI 키도 오류다.
 //
@@ -524,6 +524,41 @@ func checkWorkerTool(t string) error {
 			return errors.New("쉼표·줄바꿈·제어 문자는 쓸 수 없습니다(항목마다 하나씩 적으세요)")
 		}
 	}
+	return checkWorkerToolParens(t)
+}
+
+// checkWorkerToolParens는 괄호가 있는 항목이 `이름(내용)` 한 덩어리인지 본다. 여는 괄호가 닫히지 않거나
+// (`Bash(make test`), 닫는 괄호가 먼저 오거나(`Bash)`), 첫 괄호가 닫힌 뒤에 글자가 더 있으면
+// (`Bash(ls)x`, `Bash(ls)(rm)`) 규칙이 의도와 다르게 읽히므로 오류다. 괄호가 없는 항목(`Read`)은 그대로 둔다.
+func checkWorkerToolParens(t string) error {
+	open := strings.IndexByte(t, '(')
+	if open < 0 {
+		if strings.ContainsRune(t, ')') {
+			return errors.New("여는 괄호 없이 ')'가 있습니다")
+		}
+		return nil
+	}
+	if open == 0 {
+		return errors.New("괄호 앞에 도구 이름이 없습니다(예: Bash(make test))")
+	}
+	if strings.ContainsRune(t[:open], ')') {
+		return errors.New("여는 괄호 앞에 ')'가 있습니다")
+	}
+	depth := 0
+	for i := open; i < len(t); i++ {
+		switch t[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && i != len(t)-1 {
+				return errors.New("괄호가 닫힌 뒤에 글자가 더 있습니다")
+			}
+		}
+	}
+	if depth != 0 {
+		return errors.New("괄호가 맞지 않습니다(')'로 끝나야 합니다)")
+	}
 	return nil
 }
 
@@ -545,7 +580,8 @@ var workerToolNetwork = map[string]bool{
 // 형식 확인은 ValidateWorkerAllowedTools가 하고, 여기서는 동작을 막지 않는다. 경고 대상:
 //   - 제한 없는 Bash(`Bash`, `Bash(*)`, `Bash(:*)`)
 //   - git push를 허용할 수 있는 항목(`Bash(git push:*)`, `Bash(git:*)`, `Bash(git pu*)`, `Bash(git -c:*)` 등)
-//   - 셸·인터프리터·네트워크 명령으로 시작하는 항목(`Bash(bash:*)`, `Bash(env:*)`, `Bash(curl:*)` 등)
+//   - 셸·인터프리터·네트워크 명령으로 시작하는 항목(`Bash(bash:*)`, `Bash(env:*)`, `Bash(curl:*)`, `Bash(curl*)` 등).
+//     첫 단어에 `*`가 바로 붙으면 그 단어로 시작하는 명령 이름도 본다(`Bash(cur*)`는 curl, `Bash(s*)`는 sh·ssh)
 //   - 패턴 앞이나 중간에 와일드카드가 있는 항목(`Bash(git * main)`, `Bash(* --version)`)
 //
 // 첫 단어로만 판단하는 휴리스틱이라 모든 위험을 찾지는 못한다(예: 테스트 명령이 실행하는 코드).
@@ -571,9 +607,12 @@ func workerToolRisks(t string) []string {
 	}
 	cmd := strings.Join(strings.Fields(strings.ToLower(strings.TrimSuffix(rest, ")"))), " ")
 	// 끝의 와일드카드(`:*`, `*`) 하나는 접두사 매칭이다. 떼어 낸 뒤에도 `*`가 남으면 앞·중간 와일드카드다.
+	// `:*`는 단어 경계 뒤의 접두사이고, 공백 없이 붙은 `*`(`cur*`)는 단어 일부까지 매칭한다.
 	prefix, wild := strings.CutSuffix(cmd, ":*")
+	partialWord := false
 	if !wild {
 		prefix, wild = strings.CutSuffix(cmd, "*")
+		partialWord = wild && prefix != "" && !strings.HasSuffix(prefix, " ")
 	}
 	prefix = strings.TrimSpace(prefix)
 	if prefix == "" {
@@ -582,6 +621,21 @@ func workerToolRisks(t string) []string {
 	inner := strings.Contains(prefix, "*")
 	fields := strings.Fields(prefix)
 	first := filepath.Base(strings.TrimSuffix(fields[0], ":"))
+	// 첫 단어에 `*`가 바로 붙으면(`Bash(cur*)`, `Bash(py*)`) 그 단어로 시작하는 명령 이름이 모두 매칭된다.
+	partialFirst := partialWord && len(fields) == 1
+	matches := func(names map[string]bool) bool {
+		if names[first] {
+			return true
+		}
+		if partialFirst {
+			for n := range names {
+				if strings.HasPrefix(n, first) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 
 	var reasons []string
 	// git push가 되는 경우: git(또는 첫 단어 와일드카드) 뒤에 push가 들어 있음, 접두사가 "git push"의
@@ -593,10 +647,10 @@ func workerToolRisks(t string) []string {
 	if gitPush {
 		reasons = append(reasons, "git push를 허용할 수 있습니다")
 	}
-	switch {
-	case workerToolNetwork[first]:
+	if matches(workerToolNetwork) {
 		reasons = append(reasons, "네트워크 명령을 허용합니다")
-	case workerToolShells[first]:
+	}
+	if matches(workerToolShells) {
 		reasons = append(reasons, "셸·인터프리터로 임의 명령을 실행하게 합니다")
 	}
 	if inner {

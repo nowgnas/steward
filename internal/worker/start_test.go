@@ -295,31 +295,34 @@ func TestStartArgvClaudeAllowedTools(t *testing.T) {
 	}
 }
 
-// TestDefaultClaudeAllowedToolsFixedArgs는 기본 목록이 좁게 유지되는지 확인한다. 끝 와일드카드(`:*`)는 git 조회·
-// add·`commit -m`에만 두고, 검증 명령(make·go·gofmt)은 옵션을 덧붙일 수 없는 고정 인자다.
+// TestDefaultClaudeAllowedToolsFixedArgs는 기본 목록이 좁게 유지되는지 확인한다. 끝 와일드카드(`:*`)는
+// `Bash(git commit -m:*)` 하나에만 두고, 나머지(git 조회·add, make·go·gofmt)는 `*`가 없는 고정 인자다.
+// git diff·log·show에 임의 인자를 열면 `--output=<경로>`로 worktree 밖에 쓸 수 있다.
 //
 // 알려진 한계(이 테스트가 막지 않음): `Bash(git commit -m:*)`는 뒤에 `--no-verify`를 붙이는 것을 막지 못하고,
 // 전역 옵션이 앞에 붙은 `git -c k=v commit -m ...`와는 매칭되지 않는다(그 형태는 승인 대기). 실제 claude CLI의
 // 규칙 매칭은 여기서 검증하지 않는다.
 func TestDefaultClaudeAllowedToolsFixedArgs(t *testing.T) {
-	wildOK := map[string]bool{"git diff": true, "git log": true, "git show": true, "git add": true, "git commit -m": true}
+	const onlyWild = "Bash(git commit -m:*)"
+	if !slices.Contains(DefaultClaudeAllowedTools, onlyWild) {
+		t.Fatalf("기본 목록에 %q가 있어야 함", onlyWild)
+	}
 	for _, item := range DefaultClaudeAllowedTools {
 		cmd, ok := strings.CutPrefix(item, "Bash(")
 		if !ok || !strings.HasSuffix(cmd, ")") {
 			t.Fatalf("기본 목록은 Bash(<명령>) 형태만 둔다: %q", item)
 		}
-		cmd = strings.TrimSuffix(cmd, ")")
-		if prefix, wild := strings.CutSuffix(cmd, ":*"); wild {
-			if !wildOK[prefix] {
-				t.Errorf("임의 인자를 받는 기본 항목: %q", item)
-			}
-			cmd = prefix
+		if item == onlyWild {
+			continue
 		}
-		if strings.Contains(cmd, "*") {
-			t.Errorf("앞·중간 와일드카드: %q", item)
+		if strings.Contains(cmd, ":*") || strings.Contains(cmd, "*") {
+			t.Errorf("와일드카드가 있는 기본 항목(%s만 예외): %q", onlyWild, item)
 		}
 	}
-	for _, gone := range []string{"Bash(make fmt)", "Bash(gofmt:*)", "Bash(go test:*)", "Bash(go vet:*)", "Bash(go build:*)", "Bash(git commit:*)"} {
+	for _, gone := range []string{
+		"Bash(make fmt)", "Bash(gofmt:*)", "Bash(go test:*)", "Bash(go vet:*)", "Bash(go build:*)",
+		"Bash(git commit:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git add:*)",
+	} {
 		if slices.Contains(DefaultClaudeAllowedTools, gone) {
 			t.Errorf("기본 목록에서 빠져야 함: %q", gone)
 		}

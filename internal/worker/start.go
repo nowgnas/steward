@@ -156,6 +156,8 @@ func StartArgv(cli, mode, model, prompt string, tools []string) ([]string, int, 
 // 기본값은 Go 저장소를 예로 든 것이다. 다른 저장소는 설정 workerAllowedTools.claude로 통째로 바꾼다.
 // 검증 명령은 고정 인자로 둬(`go test ./...`, `gofmt -l .`) 옵션을 덧붙여 다른 실행 파일(`go test -exec`,
 // `go vet -vettool`)이나 바깥 경로를 쓰는 여지를 줄인다. 임의 옵션을 받는 `make fmt`·`gofmt:*`·`go test:*`는 넣지 않는다.
+// git 조회·add도 고정 인자다. `git diff:*`·`git log:*`·`git show:*`는 `--output=<경로>`로 worktree 밖에 쓸 수 있다.
+// 끝 와일드카드는 커밋 메시지를 받아야 하는 `Bash(git commit -m:*)` 하나뿐이다.
 //
 // 이 목록은 승인 질문을 줄이는 장치일 뿐 격리 경계가 아니다. 알려진 한계:
 //   - `make test`·`go test ./...`는 워커가 쓴 코드(테스트·Makefile)를 실행하므로 그 코드는 무엇이든 할 수 있다.
@@ -163,10 +165,12 @@ func StartArgv(cli, mode, model, prompt string, tools []string) ([]string, int, 
 //   - `Bash(git commit -m:*)`는 전역 옵션이 앞에 붙은 `git -c k=v commit -m ...`와는 매칭되지 않아 그 형태는 승인 대기가 된다.
 var DefaultClaudeAllowedTools = []string{
 	"Bash(git status)",
-	"Bash(git diff:*)",
-	"Bash(git log:*)",
-	"Bash(git show:*)",
-	"Bash(git add:*)",
+	"Bash(git diff)",
+	"Bash(git diff --stat)",
+	"Bash(git diff --cached)",
+	"Bash(git log --oneline -20)",
+	"Bash(git show --stat HEAD)",
+	"Bash(git add -A)",
 	"Bash(git commit -m:*)",
 	"Bash(make test)",
 	"Bash(make vet)",

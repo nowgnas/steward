@@ -207,6 +207,15 @@ func TestWorkerAllowedTools(t *testing.T) {
 		"옵션 모양":   `{"claude": ["--dangerously-skip-permissions"]}`,
 		"codex 키": `{"codex": ["Bash(make test)"]}`,
 		"모르는 키":   `{"gemini": ["Bash(make test)"]}`,
+		// 괄호 형식 오류(재리뷰): 닫히지 않음·닫는 괄호 뒤 글자·짝 없는 ')'·이름 없음.
+		"닫는 괄호 없음":   `{"claude": ["Bash(make test"]}`,
+		"여는 괄호만":     `{"claude": ["Bash("]}`,
+		"괄호 뒤 글자":    `{"claude": ["Bash(make test)x"]}`,
+		"괄호 두 덩어리":   `{"claude": ["Bash(ls)(rm -rf .)"]}`,
+		"괄호 뒤 공백 글자": `{"claude": ["Bash(ls) && rm"]}`,
+		"짝 없는 닫는 괄호": `{"claude": ["Bash)"]}`,
+		"안쪽 괄호 미닫힘":  `{"claude": ["Bash(echo (x)"]}`,
+		"도구 이름 없음":   `{"claude": ["(make test)"]}`,
 	}
 	for name, body := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -217,6 +226,11 @@ func TestWorkerAllowedTools(t *testing.T) {
 				t.Fatalf("workerAllowedTools 오류가 나야 함: %s → %v", body, err)
 			}
 		})
+	}
+	// 괄호가 한 덩어리로 맞으면(안쪽 괄호 포함) 형식 오류가 아니다.
+	good := []string{"Read", "mcp__forge__gate_run", "Bash(make test)", "Bash(echo (x))", "Bash(git commit -m:*)"}
+	if err := ValidateWorkerAllowedTools(map[string][]string{"claude": good}); err != nil {
+		t.Fatalf("맞는 괄호 형식이 오류: %v", err)
 	}
 }
 
@@ -246,6 +260,15 @@ func TestWorkerAllowedToolsWarnings(t *testing.T) {
 		"Bash(python3:*)":                 "셸·인터프리터",
 		"Bash(curl:*)":                    "네트워크",
 		"Bash(wget https://x)":            "네트워크",
+		// `:` 없이 `*`로 끝나는 접두사(재리뷰 누락 사례)와 명령 이름 일부에 붙은 `*`.
+		"Bash(curl*)":        "네트워크",
+		"Bash(cur*)":         "네트워크",
+		"Bash(/usr/bin/cu*)": "네트워크",
+		"Bash(bash*)":        "셸·인터프리터",
+		"Bash(ba*)":          "셸·인터프리터",
+		"Bash(py*)":          "셸·인터프리터",
+		"Bash(gi*)":          "git push",
+		"Bash(git p*)":       "git push",
 	}
 	for item, reason := range warn {
 		t.Run(item, func(t *testing.T) {
@@ -272,6 +295,8 @@ func TestWorkerAllowedToolsWarnings(t *testing.T) {
 	ok := []string{
 		"Read", "WebFetch", "Bash(make test)", "Bash(git commit -m:*)", "Bash(git diff:*)", "Bash(go test ./...)",
 		"Bash(gofmt -l .)", "Bash(npm run test:*)", "Bash(make push-docs)", "Bash(git status)",
+		// `:*`는 단어 경계라 cur 다음 단어만 매칭하고, 둘째 단어 이후의 `*`는 명령 이름이 아니다.
+		"Bash(cur:*)", "Bash(cur *)", "Bash(make t*)", "Bash(go test ./internal/*)",
 	}
 	if got := WorkerAllowedToolsWarnings("claude", ok); len(got) != 0 {
 		t.Fatalf("좁은 항목에 경고: %q", got)
