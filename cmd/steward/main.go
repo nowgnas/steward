@@ -602,7 +602,7 @@ func (a app) runWorkerRun(args []string) int {
 		return a.usage("--dir은 절대 경로여야 합니다: %q", wd)
 	}
 	return a.execWorker(cfg, workerExec{cli: *cli, dir: wd, argv: argv, findForgeState: *forgeState,
-		findGitDirs: *gitDirs, stdin: a.stdin, discardNonTerminalStdin: !*passStdin, stdout: a.stdout, stderr: a.stderr})
+		findGitDirs: *gitDirs, stdin: a.stdin, discardUnsafeStdin: !*passStdin, stdout: a.stdout, stderr: a.stderr})
 }
 
 // workerExec는 worker run·worker start(headless)가 함께 쓰는 실행 입력이다.
@@ -619,10 +619,10 @@ type workerExec struct {
 	// findGitDirs면 gitDirs 대신 실행 직전에 git 쓰기 경로를 찾는다(worker run --git-dirs).
 	findGitDirs bool
 	// 워커의 입출력. stdout이 터미널이면 대화형으로 보고 한도를 감지하지 않는다.
-	// worker run만 비터미널 입력을 기본으로 비운다. 터미널 판정에는 원래 stdin을 쓴다.
-	discardNonTerminalStdin bool
-	stdin                   io.Reader
-	stdout, stderr          io.Writer
+	// worker run만 파이프·소켓과 비파일 reader를 기본으로 비운다. 터미널 판정에는 원래 stdin을 쓴다.
+	discardUnsafeStdin bool
+	stdin              io.Reader
+	stdout, stderr     io.Writer
 }
 
 // execWorker는 명령 확인 → worktree 확인 → 실행 파일 확인 → 실행 → 한도·모델 오류 기록 순서로
@@ -689,8 +689,9 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 	interactive := worker.IsTerminal(x.stdout)
 	stdinIsTerminal := worker.IsTerminal(x.stdin)
 	stdin := x.stdin
-	if x.discardNonTerminalStdin && !stdinIsTerminal {
-		stdin = strings.NewReader("")
+	if x.discardUnsafeStdin && !stdinIsTerminal && shouldDiscardWorkerStdin(stdin) {
+		stdin = nil
+		fmt.Fprintln(x.stderr, "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin")
 	}
 	res, err := worker.Run(ctx, worker.Options{
 		Argv: argv, Dir: x.dir, Stdin: stdin, Stdout: x.stdout, Stderr: x.stderr,
@@ -772,4 +773,17 @@ func (a app) recordWorkerResult(cfg config.Config, cli string, slugs []string, r
 		a.recordEvent(cfg, state.Event{Type: state.EventCLIRecovered, CLI: cli, Detail: "worker run succeeded"})
 		fmt.Fprintf(a.stderr, "steward: %s 실행이 성공해 쿨다운을 풀었습니다\n", cli)
 	}
+}
+
+// shouldDiscardWorkerStdin은 EOF를 장담하기 어려운 입력을 고른다. 터미널은 호출자가 제외한다.
+func shouldDiscardWorkerStdin(stdin io.Reader) bool {
+	f, ok := stdin.(*os.File)
+	if !ok {
+		return true
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0
 }

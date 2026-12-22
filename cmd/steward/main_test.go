@@ -291,7 +291,10 @@ func TestWorkerRunIgnoresOpenPipeStdin(t *testing.T) {
 	wt, bin := workerEnv(t)
 	writeScript(t, bin, "codex", "cat")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
-	reader, writer := io.Pipe()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer reader.Close()
 	defer writer.Close()
 	var stdout, stderr bytes.Buffer
@@ -302,6 +305,9 @@ func TestWorkerRunIgnoresOpenPipeStdin(t *testing.T) {
 	}()
 	select {
 	case code := <-done:
+		if stderr.String() != "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin\n" {
+			t.Fatalf("stderr=%q", stderr.String())
+		}
 		if code != exitOK || stdout.Len() != 0 {
 			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
@@ -317,7 +323,10 @@ func TestWorkerRunStdinPassesPipeInput(t *testing.T) {
 	wt, bin := workerEnv(t)
 	writeScript(t, bin, "codex", "cat")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
-	reader, writer := io.Pipe()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer reader.Close()
 	defer writer.Close()
 	const input = "piped worker instructions\n"
@@ -335,6 +344,28 @@ func TestWorkerRunStdinPassesPipeInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if code != exitOK || stdout.String() != input {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestWorkerRunPassesFileStdin(t *testing.T) {
+	wt, bin := workerEnv(t)
+	writeScript(t, bin, "codex", "cat")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	const input = "file worker instructions\n"
+	path := filepath.Join(t.TempDir(), "stdin")
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var stdout, stderr bytes.Buffer
+	a := app{stdin: reader, stdout: &stdout, stderr: &stderr}
+	code := a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt"})
+	if code != exitOK || stdout.String() != input || stderr.Len() != 0 {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }

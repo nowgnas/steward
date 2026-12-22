@@ -270,7 +270,7 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 # steward: claude 한도 오류로 보고 2026-12-21 14:30 KST까지 쿨다운을 기록했습니다(감지한 줄: "...").
 ```
 
-- **표준 입력:** stdin이 터미널이 아니면 기본으로 빈 입력을 넘깁니다. 파이프 입력을 전달하려면 `--stdin`을 명령 구분자 `--` 앞에 붙입니다. 터미널 입력은 그대로 전달합니다.
+- **표준 입력:** stdin이 파이프·소켓이거나 `*os.File`이 아닌 비터미널 reader이면 기본으로 빈 입력(`/dev/null`)을 넘기고 stderr에 안내합니다. 터미널·일반 파일·문자 장치(`/dev/null` 등)는 그대로 전달합니다. `--stdin`을 명령 구분자 `--` 앞에 붙이면 입력 종류와 관계없이 그대로 전달합니다.
 - **실행 제한:** 기록된 worktree(`steward wt create`로 만든 것) 안에서만 실행합니다. 메인 체크아웃, 기록 없는 worktree, git 밖에서는 실행 오류(1)입니다.
 - **명령 제한:** `--` 뒤 명령은 경로 없이 실행 파일 이름만 적고, 그 이름이 `--cli` 값이거나 설정 `cliCommands`에 등록된 이름일 때만 실행합니다. 실행 파일은 PATH에서 찾습니다. 찾은 파일이나 심볼릭 링크 대상이 상태 폴더, `allowedWritePaths`, 저장소, worktree 폴더처럼 관리 세션이나 워커가 쓸 수 있는 곳에 있으면 거부합니다. 절대 경로, `sh -c ...`처럼 감싼 명령, 거부된 실행 파일은 사용법 오류(2)입니다. hook이 `steward` 명령을 모두 허용하므로, 이 제한이 없으면 관리 세션이 임의의 명령을 실행할 수 있습니다.
 - **폴더 옵션 제한:** 워커가 확인한 worktree가 아닌 곳에서 일하지 않도록, 작업 폴더를 바꾸거나 다른 폴더를 여는 옵션은 사용법 오류(2)입니다. 대상은 codex의 `-C`·`--cd`·`--add-dir`, claude의 `--add-dir`입니다. forge 상태 폴더는 steward가 자동으로 허용합니다: `--forge-state`를 주면 명령 확인 뒤 worktree의 `forge state path` 경로 하나만 `--add-dir`로 덧붙입니다(경로는 받지 않음, worker start terminal이 씀). 같은 방식으로 `--git-dirs`를 주면 codex일 때만 worktree의 git 쓰기 경로(gitdir·`objects`·`refs`·`logs`)를 찾아 덧붙입니다.
