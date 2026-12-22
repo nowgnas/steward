@@ -13,20 +13,22 @@ import (
 
 // 워커 상태.
 const (
-	StatusWaiting = "waiting" // 대기: 동시 워커 상한 때문에 아직 띄우지 않음
-	StatusRunning = "running" // 진행
-	StatusReview  = "review"  // 리뷰
-	StatusBlocked = "blocked" // 막힘: 사람의 판단을 기다림
-	StatusDone    = "done"    // 완료
+	StatusWaiting   = "waiting"   // 대기: 동시 워커 상한 때문에 아직 띄우지 않음
+	StatusRunning   = "running"   // 진행
+	StatusReviewing = "reviewing" // 에이전트 리뷰: 다른 계열 에이전트가 교차 리뷰 중(사람이 볼 일 없음)
+	StatusReview    = "review"    // 사람 리뷰: 사람의 확인·리뷰를 기다림
+	StatusBlocked   = "blocked"   // 막힘: 사람의 판단을 기다림
+	StatusDone      = "done"      // 완료
 )
 
 // Statuses는 상태 목록(진행 순서)이다.
 func Statuses() []string {
-	return []string{StatusWaiting, StatusRunning, StatusReview, StatusBlocked, StatusDone}
+	return []string{StatusWaiting, StatusRunning, StatusReviewing, StatusReview, StatusBlocked, StatusDone}
 }
 
 var statusLabels = map[string]string{
-	StatusWaiting: "대기", StatusRunning: "진행", StatusReview: "리뷰", StatusBlocked: "막힘", StatusDone: "완료",
+	StatusWaiting: "대기", StatusRunning: "진행", StatusReviewing: "에이전트 리뷰", StatusReview: "사람 리뷰",
+	StatusBlocked: "막힘", StatusDone: "완료",
 }
 
 // StatusLabel은 상태의 한국어 이름이다.
@@ -37,9 +39,13 @@ func StatusLabel(s string) string {
 	return s
 }
 
-// Active는 동시 워커 상한에 들어가는 상태인지 본다. 막힘도 세션이 살아 있으므로 센다.
+// Active는 동시 워커 상한에 들어가는 상태인지 본다. 리뷰(에이전트·사람)·막힘도 세션이 살아 있으므로 센다.
 func Active(status string) bool {
-	return status == StatusRunning || status == StatusReview || status == StatusBlocked
+	switch status {
+	case StatusRunning, StatusReviewing, StatusReview, StatusBlocked:
+		return true
+	}
+	return false
 }
 
 var (
@@ -107,7 +113,7 @@ type Change struct {
 
 // Update는 slug의 기록을 바꾸고 갱신 시각을 now로 둔다. 바꿀 값이 없으면 갱신 시각만 바꾼다(살아 있음 표시).
 //   - 완료에서 다른 상태로 되돌리려면 force가 필요하다.
-//   - 대기·완료에서 활성 상태(진행·리뷰·막힘)로 올릴 때 상한에 닿았으면 force가 필요하다.
+//   - 대기·완료에서 활성 상태(진행·에이전트 리뷰·사람 리뷰·막힘)로 올릴 때 상한에 닿았으면 force가 필요하다.
 func Update(cur []state.Worker, slug string, ch Change, max int, force bool, now time.Time) ([]state.Worker, state.Worker, error) {
 	if ch.Status != nil && !ValidStatus(*ch.Status) {
 		return nil, state.Worker{}, fmt.Errorf("%w: %q (가능한 값: %s)", ErrUnknownStatus, *ch.Status, strings.Join(Statuses(), ", "))

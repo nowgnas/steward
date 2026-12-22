@@ -39,6 +39,39 @@ func TestAddRespectsCapacity(t *testing.T) {
 	}
 }
 
+func TestStatusesAndActive(t *testing.T) {
+	got := strings.Join(Statuses(), ",")
+	if got != "waiting,running,reviewing,review,blocked,done" {
+		t.Fatalf("Statuses = %s", got)
+	}
+	active := map[string]bool{StatusRunning: true, StatusReviewing: true, StatusReview: true, StatusBlocked: true}
+	for _, s := range Statuses() {
+		if !ValidStatus(s) {
+			t.Fatalf("%s는 정해진 상태여야 함", s)
+		}
+		if Active(s) != active[s] {
+			t.Fatalf("Active(%s) = %v", s, Active(s))
+		}
+	}
+	if StatusLabel(StatusReviewing) != "에이전트 리뷰" || StatusLabel(StatusReview) != "사람 리뷰" {
+		t.Fatalf("라벨 = %s / %s", StatusLabel(StatusReviewing), StatusLabel(StatusReview))
+	}
+}
+
+func TestAddCountsReviewing(t *testing.T) {
+	cur := ws("a", StatusRunning, "b", StatusReviewing, "c", StatusReview)
+	if _, w, err := Add(cur, state.Worker{Slug: "e", CLI: "codex"}, 3, t0); err != nil || w.Status != StatusWaiting {
+		t.Fatalf("에이전트 리뷰도 세어 상한이면 대기: %+v, %v", w, err)
+	}
+}
+
+func TestStaleIncludesReviewing(t *testing.T) {
+	items := Stale(ws("a", StatusReviewing), time.Hour, t0.Add(2*time.Hour))
+	if len(items) != 1 || !strings.Contains(items[0].Reason, "에이전트 리뷰") {
+		t.Fatalf("에이전트 리뷰도 유휴 대상: %+v", items)
+	}
+}
+
 func TestAddExistingSlug(t *testing.T) {
 	cur := ws("a", StatusRunning, "d", StatusDone)
 	if _, _, err := Add(cur, state.Worker{Slug: "a", CLI: "claude"}, 3, t0); !errors.Is(err, ErrWorkerExists) {
@@ -64,8 +97,13 @@ func TestUpdateTransitions(t *testing.T) {
 		want    string
 		wantErr error
 	}{
-		{name: "진행→리뷰", cur: ws("a", StatusRunning), slug: "a", to: StatusReview, want: StatusReview},
-		{name: "리뷰→완료", cur: ws("a", StatusReview), slug: "a", to: StatusDone, want: StatusDone},
+		{name: "진행→사람 리뷰", cur: ws("a", StatusRunning), slug: "a", to: StatusReview, want: StatusReview},
+		{name: "사람 리뷰→완료", cur: ws("a", StatusReview), slug: "a", to: StatusDone, want: StatusDone},
+		{name: "진행→에이전트 리뷰", cur: ws("a", StatusRunning), slug: "a", to: StatusReviewing, want: StatusReviewing},
+		{name: "에이전트 리뷰→사람 리뷰", cur: ws("a", StatusReviewing), slug: "a", to: StatusReview, want: StatusReview},
+		{name: "에이전트 리뷰→진행(재작업)", cur: ws("a", StatusReviewing), slug: "a", to: StatusRunning, want: StatusRunning},
+		{name: "에이전트 리뷰도 상한에 셈", cur: ws("a", StatusWaiting, "b", StatusRunning, "c", StatusReviewing), slug: "a", to: StatusRunning, wantErr: ErrAtCapacity},
+		{name: "대기→에이전트 리뷰(상한)", cur: ws("a", StatusWaiting, "b", StatusRunning, "c", StatusBlocked), slug: "a", to: StatusReviewing, wantErr: ErrAtCapacity},
 		{name: "진행→막힘", cur: ws("a", StatusRunning), slug: "a", to: StatusBlocked, want: StatusBlocked},
 		{name: "완료→진행 거부", cur: ws("a", StatusDone), slug: "a", to: StatusRunning, wantErr: ErrTransition},
 		{name: "완료→진행 --force", cur: ws("a", StatusDone), slug: "a", to: StatusRunning, force: true, want: StatusRunning},

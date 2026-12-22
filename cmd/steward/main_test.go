@@ -974,7 +974,7 @@ func TestCommandsRecordEvents(t *testing.T) {
 	if got := eventTypes(events); got != want {
 		t.Fatalf("이벤트 = %s\nwant     %s", got, want)
 	}
-	if e := events[1]; e.Slug != "job" || e.Status != "review" || e.Detail != "진행 → 리뷰" {
+	if e := events[1]; e.Slug != "job" || e.Status != "review" || e.Detail != "진행 → 사람 리뷰" {
 		t.Fatalf("worker_updated = %+v", e)
 	}
 	if e := events[8]; e.Detail != "종료 코드 3" || e.CLI != "claude" {
@@ -1077,7 +1077,7 @@ func TestEventWriteFailureDoesNotFailCommand(t *testing.T) {
 	}
 }
 
-// TestNotifyOnTransition은 허용된 저장소의 워커가 리뷰·완료로 바뀔 때만 Slack(httptest)에
+// TestNotifyOnTransition은 허용된 저장소의 워커가 사람 리뷰·완료로 바뀔 때만(에이전트 리뷰 제외) Slack(httptest)에
 // slug·상태만 보내고, 허용 목록 밖이면 보내지 않으며, 토큰이 출력·이벤트에 남지 않는지 확인한다.
 func TestNotifyOnTransition(t *testing.T) {
 	wt, _ := workerEnv(t)
@@ -1130,13 +1130,14 @@ func TestNotifyOnTransition(t *testing.T) {
 
 	writeCfg(`["` + wts[0].RepoRoot + `"]`)
 	run(fixedNow.Add(time.Minute), "worker", "update", "job", "--status", "running")
+	run(fixedNow.Add(90*time.Second), "worker", "update", "job", "--status", "reviewing") // 에이전트 리뷰는 알리지 않음
 	run(fixedNow.Add(2*time.Minute), "worker", "update", "job", "--status", "review")
 	run(fixedNow.Add(3*time.Minute), "worker", "update", "job", "--status", "review") // 전이 아님
 	_, stderr := run(fixedNow.Add(4*time.Minute), "worker", "update", "job", "--status", "done")
 
 	mu.Lock()
 	defer mu.Unlock()
-	if strings.Join(texts, "|") != "[steward] job: 리뷰 대기|[steward] job: 완료" {
+	if strings.Join(texts, "|") != "[steward] job: 사람 리뷰 대기|[steward] job: 완료" {
 		t.Fatalf("보낸 알림 = %q", texts)
 	}
 	if auths[0] != "Bearer "+token {

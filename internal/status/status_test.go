@@ -112,7 +112,7 @@ func TestEmptyStateOutsideGit(t *testing.T) {
 	}
 }
 
-// mixedState는 워커(진행·리뷰·막힘·유휴·PID 생존/소멸·완료), 쿨다운, 이벤트를 기록한다.
+// mixedState는 워커(진행·사람 리뷰·막힘·유휴·PID 생존/소멸·완료), 쿨다운, 이벤트를 기록한다.
 func mixedState(t *testing.T, repo string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -207,7 +207,7 @@ func TestMixedStateRender(t *testing.T) {
 	home := filepath.Dir(repo)
 	for _, want := range []string{
 		"2s마다 갱신 · Ctrl+C로 종료",
-		"확인 필요 (5)", "✖ 막힘", "✖ 리뷰 게이트", "✖ 프로세스 없음", "▲ 유휴 초과", "● 리뷰 대기",
+		"확인 필요 (5)", "✖ 막힘", "✖ 리뷰 게이트", "✖ 프로세스 없음", "▲ 유휴 초과", "● 사람 리뷰 대기",
 		"워커 (활성 5/3)", "claude(opus)", "~/repo-wt/fix-login", "1h05m", "1111 실행 중", "2222 없음", "5h00m (유휴 3h00m)",
 		"✗ 쿨다운", "14m", "12-21 14:13 KST", "gpt-x",
 		"저장소 repo (기본 브랜치 main)", "유지",
@@ -228,7 +228,46 @@ func TestMixedStateRender(t *testing.T) {
 	}
 
 	got := Compact(s, false)
-	if got != "steward | 확인필요 5 | 워커 5(진행3 리뷰1 막힘1) | CLI: claude✓ codex✗(14m) agy✓ cursor✓ | wt 1" {
+	if got != "steward | 확인필요 5 | 워커 5(진행3 사람리뷰1 막힘1) | CLI: claude✓ codex✗(14m) agy✓ cursor✓ | wt 1" {
+		t.Fatalf("compact = %q", got)
+	}
+}
+
+// TestReviewingNotAttention은 에이전트 리뷰(reviewing)가 활성 워커로 세이고 표에 보이지만
+// 확인 필요에는 오르지 않으며, 사람 리뷰(review)만 오르는지 확인한다.
+func TestReviewingNotAttention(t *testing.T) {
+	gitEnv(t)
+	dir := t.TempDir()
+	st := state.Open(dir)
+	h := func(d time.Duration) time.Time { return now.Add(-d) }
+	err := st.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+		return []state.Worker{
+			{Slug: "agent-rev", CLI: "codex", Status: "reviewing", CreatedAt: h(time.Hour), UpdatedAt: h(time.Minute)},
+			{Slug: "human-rev", CLI: "claude", Status: "review", CreatedAt: h(time.Hour), UpdatedAt: h(time.Minute)},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := Collect(context.Background(), baseInput(dir, t.TempDir()))
+	if len(snap.Attention) != 1 || snap.Attention[0].Kind != AttentionReview || snap.Attention[0].Slug != "human-rev" {
+		t.Fatalf("확인 필요는 사람 리뷰만: %+v", snap.Attention)
+	}
+	if !strings.HasPrefix(snap.Attention[0].Message, "사람 리뷰 대기") {
+		t.Fatalf("메시지 = %q", snap.Attention[0].Message)
+	}
+
+	var b bytes.Buffer
+	if err := Render(&b, snap, RenderOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"워커 (활성 2/3)", "에이전트 리뷰", "사람 리뷰", "● 사람 리뷰 대기"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("출력에 %q가 없음:\n%s", want, out)
+		}
+	}
+	if got := Compact(snap, false); !strings.Contains(got, "확인필요 1 | 워커 2(에이전트리뷰1 사람리뷰1)") {
 		t.Fatalf("compact = %q", got)
 	}
 }

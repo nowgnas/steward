@@ -35,11 +35,11 @@ flowchart TD
 | `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류·모델 미지원 오류를 감지 |
 | `steward-open` | (macOS, zsh) 관리 세션·대시보드·워커를 Rex Beta 또는 Ghostty 탭으로 여는 도우미. `install.sh`가 함께 설치 |
 | `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
-| `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
+| `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·에이전트 리뷰·사람 리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 | `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
 | `steward repos` | 최근 작업한 저장소 목록. 관리 세션이 새 작업의 저장소를 고르게 할 때 후보로 씀 |
 | 이벤트 로그 | 워커·한도·리뷰 게이트 이벤트를 상태 폴더의 `events.jsonl`에 자동 기록(메타데이터만) |
-| Slack 알림(선택) | 워커가 완료·리뷰·막힘으로 바뀌면 알림. 기본 꺼짐, `notify.allowedRepos`에 맞는 저장소만 |
+| Slack 알림(선택) | 워커가 완료·사람 리뷰·막힘으로 바뀌면 알림(에이전트 리뷰는 알리지 않음). 기본 꺼짐, `notify.allowedRepos`에 맞는 저장소만 |
 
 ## 설치
 
@@ -84,7 +84,7 @@ cd steward
 | --- | --- | --- |
 | `stateDir` | 위 규칙 | 상태 폴더. 관리 세션은 이 안의 `notes/`에만 쓸 수 있고 나머지(`worktrees.json` 등)는 `steward` 명령만 씁니다 |
 | `worktreeDir` | `../<repo>-wt` | worktree 상위 폴더 |
-| `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4). `steward worker add`가 진행·리뷰·막힘 개수로 적용합니다 |
+| `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4). `steward worker add`가 진행·에이전트 리뷰·사람 리뷰·막힘 개수로 적용합니다 |
 | `allowedTools` | 없음 | hook이 추가로 허용할 도구 이름 |
 | `allowedWritePaths` | 없음 | hook이 추가로 쓰기를 허용할 폴더. 설정 폴더나 상태 폴더(메모 폴더 밖)를 덮으면 설정 오류 |
 | `allowedBashPrefixes` | 없음 | hook이 추가로 허용할 Bash 명령 접두어(단어 단위) |
@@ -139,7 +139,7 @@ steward status                      # 한 번 출력
 steward status --watch              # 실시간 대시보드(2초마다 갱신, Ctrl+C로 종료)
 steward status -w --interval 5s     # 갱신 주기 변경
 steward status --compact            # 한 줄 요약(프롬프트·tmux 상태줄·터미널 상단용)
-# steward | 확인필요 1 | 워커 2(진행1 리뷰1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
+# steward | 확인필요 1 | 워커 3(진행1 에이전트리뷰1 사람리뷰1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
 steward status --json               # 기계용 스냅샷
 steward status --repo ~/src/app --events 20
 ```
@@ -158,7 +158,7 @@ steward status --repo ~/src/app --events 20
 화면 구성:
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **확인 필요** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 리뷰 대기, 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+2. **확인 필요** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
 3. **워커** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
 4. **CLI 사용량·쿨다운** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
 5. **Git worktree** — 현재 저장소의 `steward/` worktree, 정리 가능 여부(`wt clean` dry-run과 같은 판단), 경로, 사유
@@ -180,7 +180,7 @@ set -g status-interval 10
 steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남깁니다(`flock` 잠금, 쓰기 배타·읽기 공유, 권한 600).
 
 ```json
-{"version":1,"at":"2026-12-21T05:00:00Z","type":"worker_updated","slug":"fix-login","cli":"claude","status":"review","detail":"진행 → 리뷰"}
+{"version":1,"at":"2026-12-21T05:00:00Z","type":"worker_updated","slug":"fix-login","cli":"claude","status":"review","detail":"에이전트 리뷰 → 사람 리뷰"}
 ```
 
 | 종류 | 기록하는 곳 |
@@ -197,7 +197,7 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 
 ### Slack 알림 (선택)
 
-워커가 **완료(done)·리뷰(review)·막힘(blocked)으로 바뀔 때**(`worker update`) Slack `chat.postMessage`로 알립니다. 기본은 꺼짐입니다.
+워커가 **완료(done)·사람 리뷰(review)·막힘(blocked)으로 바뀔 때**(`worker update`) Slack `chat.postMessage`로 알립니다. 에이전트 리뷰(`reviewing`)는 사람이 할 일이 없으므로 알리지 않습니다. 기본은 꺼짐입니다.
 
 ```json
 {
@@ -218,7 +218,7 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 | `allowedRepos` | 외부로 보내도 되는 저장소. remote 패턴(`github.com/owner/*`, `https://…`, `git@…:owner/repo.git`은 `host/owner/repo`로 바꿔 비교)이나 경로 패턴(`/`·`~/`로 시작, `*` glob, `/**`는 하위 전체) |
 
 - **회사 작업 차단:** `enabled`가 `true`여도 워커 저장소(경로 또는 `origin` URL)가 `allowedRepos`에 명시적으로 맞을 때만 보냅니다. 목록이 비었거나 맞지 않으면 외부로 보내지 않고 로컬 `events.jsonl`에만 남습니다.
-- **본문:** slug와 상태만 보냅니다(예: `[steward] fix-login: 리뷰 대기`). 코드·경로·브랜치는 넣지 않습니다.
+- **본문:** slug와 상태만 보냅니다(예: `[steward] fix-login: 사람 리뷰 대기`). 코드·경로·브랜치는 넣지 않습니다.
 - **중복 방지:** slug + 상태 + 전이 시각으로 키를 만들어 상태 폴더 `notified.json`에 남기고, 같은 키는 다시 보내지 않습니다.
 - **토큰:** 환경 변수에서 읽기만 하고 파일·로그·오류 메시지에 쓰지 않습니다. 변수가 비어 있으면 변수 이름만 경고합니다.
 - **실패:** 전송 실패(5초 시간 제한)는 경고와 `notify_failed` 이벤트만 남기고 명령은 성공합니다.
@@ -344,15 +344,15 @@ steward worker stale                                # 완료됐거나 2시간 �
 steward worker remove fix-login                     # 완료된 기록 삭제
 ```
 
-- **상태:** `waiting`(대기), `running`(진행), `review`(리뷰), `blocked`(막힘), `done`(완료)가 있습니다. `workers.json`에 UTC로 저장하고 KST로 보여 줍니다.
-- **상한:** 활성 상태(진행·리뷰·막힘) 개수가 `maxWorkers` 미만이면 `add`는 진행으로, 아니면 대기로 기록합니다. 개수 확인과 기록은 같은 잠금 안에서 하므로 동시에 `add`해도 상한을 넘지 않습니다.
+- **상태:** `waiting`(대기), `running`(진행), `reviewing`(에이전트 리뷰: 다른 계열 에이전트가 교차 리뷰 중), `review`(사람 리뷰: 사람의 확인·리뷰 대기), `blocked`(막힘), `done`(완료)가 있습니다. 보통 `running → reviewing → review → done` 순서로 바뀝니다. `workers.json`에 UTC로 저장하고 KST로 보여 줍니다.
+- **상한:** 활성 상태(진행·에이전트 리뷰·사람 리뷰·막힘) 개수가 `maxWorkers` 미만이면 `add`는 진행으로, 아니면 대기로 기록합니다. 개수 확인과 기록은 같은 잠금 안에서 하므로 동시에 `add`해도 상한을 넘지 않습니다.
 - **올리기:** 대기에서 활성 상태로 올릴 때도 상한을 확인합니다. 자동으로 올리지 않고 `worker update`로 올립니다.
 - **변경 규칙:** 완료에서 다른 상태로 되돌리거나 상한을 넘겨 올리려면 `--force`가 필요합니다. 없는 slug에 `update`하면 실행 오류(1)입니다.
 - **같은 slug 다시 추가:** 이전 기록이 완료면 새 기록으로 바꾸고, 아니면 오류입니다. worktree는 `--worktree <경로>`로 지정할 수 있습니다. 지정하지 않으면 slug가 같은 `wt create` 기록을 씁니다.
 - **stale:** 아무것도 종료하지 않습니다. `--idle 90m`처럼 기준을 바꿀 수 있고, 기본은 설정 `staleIdleMinutes`(120분)입니다. 대기 워커는 세션이 없으므로 넣지 않습니다.
 - **worker run 연동:** 기록된 워커의 worktree에서 `steward worker run`을 실행하면 시작과 종료 때 갱신 시각이 바뀌고, 실행 중에는 PID가 기록됩니다.
 - **모델:** `--model`은 표시용입니다(`worker add`·`update`). 리뷰 게이트 기록은 `steward review record`가 따로 맡습니다.
-- **알림:** `update`로 완료·리뷰·막힘이 되면 설정 `notify`에 따라 Slack 알림을 보냅니다(기본 꺼짐).
+- **알림:** `update`로 완료·사람 리뷰·막힘이 되면(에이전트 리뷰 제외) 설정 `notify`에 따라 Slack 알림을 보냅니다(기본 꺼짐).
 - **remove:** 기록만 지우고 worktree와 세션은 그대로 둡니다. 완료가 아닌 기록은 `--force`가 필요합니다.
 
 ### repos (최근 작업한 저장소)
@@ -387,7 +387,7 @@ steward wt clean --include-fresh --apply # 커밋 없이 끝난 작업(리포트
   3. 커밋하지 않은 변경이 없음(추적 안 된 파일 포함)
   4. 기본 브랜치(로컬 또는 `origin/<base>`)에 머지됨. 자동 `fetch`는 하지 않음
   5. 생성 후 커밋이 1개 이상 있었음. 막 만든 worktree는 기본 브랜치의 조상이라 머지된 것처럼 보이므로, 생성 시 기록한 base 커밋과 HEAD가 같으면 건너뜀(기록이 없으면 기본 브랜치 HEAD와 비교)
-- `--include-fresh`는 5번 조건만 풉니다. 생성 기록으로 "커밋 없음"을 확인한 worktree만 대상이고, 기록이 없어 추정한 경우·판단 보류는 그래도 건너뜁니다. 완료가 아닌 워커 기록(진행·리뷰·막힘·대기)이 쓰는 worktree도 건너뛰므로 막 만들어 곧 워커가 쓸 worktree는 지워지지 않습니다. 나머지 조건(변경 없음·잠금 없음 등)은 그대로입니다.
+- `--include-fresh`는 5번 조건만 풉니다. 생성 기록으로 "커밋 없음"을 확인한 worktree만 대상이고, 기록이 없어 추정한 경우·판단 보류는 그래도 건너뜁니다. 완료가 아닌 워커 기록(진행·에이전트 리뷰·사람 리뷰·막힘·대기)이 쓰는 worktree도 건너뛰므로 막 만들어 곧 워커가 쓸 worktree는 지워지지 않습니다. 나머지 조건(변경 없음·잠금 없음 등)은 그대로입니다.
 - 삭제는 `git worktree remove`(`--force` 없음)와 `git branch -d`(`-D` 아님)만 씁니다.
 - 폴더가 사라진 `steward/` 고아 worktree는 `git worktree prune` 대상으로 표시하고 `--apply`에서 prune합니다. `git worktree prune`은 저장소 전체에 적용되므로 `steward/`가 아닌 고아가 있으면 prune하지 않습니다.
 - 메인 worktree의 HEAD에 머지되지 않은 브랜치는 `git branch -d`가 거부하므로 dry-run에서도 건너뜀으로 표시합니다.

@@ -45,6 +45,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    - 워커 CLI를 직접 실행하지 않는다. 직접 인자를 정해야 할 때만 `steward worker run --cli <cli> --dir <worktree 경로> -- <cli> <인자...>`를 쓴다. `--add-dir`는 거부된다.
    - `claude -p`의 지시문은 `--allowedTools`처럼 값을 여러 개 받는 옵션보다 **앞에** 둔다(뒤에 두면 지시문이 도구 이름으로 먹힌다). 기본 권한은 `--permission-mode acceptEdits`에 작업에 필요한 도구만 담은 `--allowedTools`(쉼표 구분)를 더해 준다. `worker start`는 이미 `claude -p <지시문> --model <모델> --permission-mode acceptEdits` 순서로 조립하므로, `--allowedTools`가 더 필요할 때만 `worker run`으로 직접 조립한다. 예: `steward worker run --cli claude --dir <worktree> -- claude -p "<한 줄 지시문>" --permission-mode acceptEdits --allowedTools "Bash(make test),Bash(git add:*),Bash(git commit:*)"`.
 6. **검증·리뷰 취합** — 워커의 테스트 결과와 diff를 확인하고, 리뷰는 `steward route --task review --impl <구현 CLI> --live`로 구현과 다른 계열에 맡긴다.
+   - 상태 전환: 다른 계열 에이전트에게 교차 리뷰를 맡기면 `steward worker update <slug> --status reviewing`(에이전트 리뷰 중, 확인 필요·알림 없음)으로 바꾼다. 리뷰 결과를 `review format --slug`로 저장해 사람이 볼 차례가 되면 `--status review`(사람 리뷰 대기)로 바꾼다. 리뷰에서 고칠 것이 나와 워커에게 다시 맡기면 `--status running`으로 되돌린다.
    - 구현을 맡길 때 `steward review record --slug <slug> --cli <cli> --model <model>`로 구현 모델을 기록한다. 폴백으로 바뀌면 바뀐 모델도 기록한다. 같은 slug로 새 작업을 시작하면 `--new`를 붙인다.
    - 리뷰를 맡기기 전에 `steward review check --slug <slug> --cli <리뷰 cli> --model <리뷰 모델>`로 확인한다. 종료 코드 5(같은 계열·등급 미달)면 그 모델로 맡기지 않는다. 4(등급표에 없는 모델)면 sangwon에게 묻는다. 다만 사용자가 리뷰 모델을 직접 정했고 구현과 계열이 다른 것이 분명하면(예: 구현 claude, 리뷰 codex) 4여도 묻지 않고 진행한다.
    - 리뷰 결과는 `steward review format --slug <slug>`(stdin)으로 **꼭 고칠 것 / 개선할 것** 두 묶음으로 정리해 보고한다. `--slug`를 붙이면 `notes/<slug>-review.md`에 저장돼 다음 세션이 이어받을 수 있으니 빼지 않는다.
@@ -53,12 +54,12 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 ## 동시 워커
 
-- 기본 상한은 **3개**다. 설정 `maxWorkers`로 조정하며 2~4를 권장한다. 진행·리뷰·막힘 상태를 센다.
+- 기본 상한은 **3개**다. 설정 `maxWorkers`로 조정하며 2~4를 권장한다. 진행·에이전트 리뷰·사람 리뷰·막힘 상태를 센다.
 - 워커를 띄우기 전에 `steward worker add <slug> --cli <cli>`로 기록한다. 결과가 **대기**면 띄우지 않는다.
-- 워커 상태가 바뀌면 `steward worker update <slug> --status <running|review|blocked|done>`로 고친다. 완료·리뷰·막힘은 설정 `notify`가 켜져 있고 저장소가 `notify.allowedRepos`에 있을 때만 Slack으로 알려진다(회사 저장소는 넣지 않는다). 알림이 없어도 이벤트 로그에는 남는다. 완료된 기록을 되돌리거나 상한을 넘겨 올릴 때는 `--force`가 필요하다. 이건 sangwon 확인 뒤에만 쓴다.
+- 워커 상태가 바뀌면 `steward worker update <slug> --status <running|reviewing|review|blocked|done>`로 고친다. `reviewing`은 에이전트 교차 리뷰 중, `review`는 사람 리뷰 대기다. 완료·사람 리뷰·막힘은 설정 `notify`가 켜져 있고 저장소가 `notify.allowedRepos`에 있을 때만 Slack으로 알려진다(회사 저장소는 넣지 않는다). 알림이 없어도 이벤트 로그에는 남는다. 완료된 기록을 되돌리거나 상한을 넘겨 올릴 때는 `--force`가 필요하다. 이건 sangwon 확인 뒤에만 쓴다.
 - 워커 하나가 끝나면 대기 워커를 `worker update <slug> --status running`으로 올리고 띄운다. 자동으로 올라가지 않는다.
 - 현황은 `steward status`로 한 번에 본다(별도 앱 없음). 이 세션에서는 `steward status --compact`(한 줄)나 `--json`을 쓰고, 계속 켜 두는 대시보드 `steward status --watch`는 사람이 다른 터미널 창에서 띄운다(이 세션에서 실행하면 끝나지 않는다). 세부는 `steward worker list`, `steward wt list`.
-- `steward status`의 **확인 필요**(막힘, 리뷰 게이트 불통과, 프로세스 없음, 유휴 초과, 리뷰 대기)를 먼저 처리한다. 항목마다 붙은 `→ 다음 할 일`(`--json`의 `attention[].next`)을 따른다. 최근 흐름은 같은 화면의 이벤트(`events.jsonl`)로 확인한다.
+- `steward status`의 **확인 필요**(막힘, 리뷰 게이트 불통과, 프로세스 없음, 유휴 초과, 사람 리뷰 대기)를 먼저 처리한다. 에이전트 리뷰(`reviewing`) 워커는 확인 필요에 오르지 않는다. 항목마다 붙은 `→ 다음 할 일`(`--json`의 `attention[].next`)을 따른다. 최근 흐름은 같은 화면의 이벤트(`events.jsonl`)로 확인한다.
 - 워커를 기록할 때 모델을 알면 `steward worker add <slug> --cli <cli> --model <model>`로 남긴다. 상태 표시에만 쓴다.
 - 주기적으로 `steward worker stale`을 확인한다. 이 명령은 완료됐거나 오래 갱신되지 않은 워커를 보여 줄 뿐 아무것도 종료하지 않는다. 목록에 오른 워커는 사람에게 상태 확인을 요청한다. 완료된 기록은 worktree를 정리한 뒤 `steward worker remove <slug>`로 지운다.
 

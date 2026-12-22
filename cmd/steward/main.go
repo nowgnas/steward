@@ -51,9 +51,11 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             상태 폴더 logs/<slug>.log. terminal: Rex Beta(없으면 Ghostty) 새 탭)
   steward worker add <slug> --cli <cli> [--model <모델>] [--worktree <경로>] [--session <id>] [--json]
                                             워커 기록 추가(상한 안이면 running, 넘으면 waiting)
-  steward worker update <slug> [--status <waiting|running|review|blocked|done>] [--model <모델>] [--session <id>] [--force] [--json]
+  steward worker update <slug> [--status <waiting|running|reviewing|review|blocked|done>] [--model <모델>] [--session <id>] [--force] [--json]
                                             상태·모델·세션 변경. 값 없이 부르면 갱신 시각만 바꿈
-                                            (완료·리뷰·막힘으로 바뀌면 설정 notify에 따라 Slack 알림)
+                                            (reviewing=에이전트 교차 리뷰 중, review=사람 리뷰 대기)
+                                            (완료·사람 리뷰·막힘으로 바뀌면 설정 notify에 따라 Slack 알림.
+                                            에이전트 리뷰는 알리지 않음)
   steward worker list [--json]              워커 기록 목록
   steward worker stale [--idle <기간>] [--json]
                                             완료됐거나 오래 갱신되지 않은 워커 목록(종료는 하지 않음)

@@ -44,9 +44,10 @@ const (
 var ErrNoToken = errors.New("Slack 토큰 환경 변수가 비어 있습니다")
 
 // notifyStatuses는 알림을 보내는 워커 상태와 본문에 쓰는 이름이다.
+// 에이전트 리뷰(reviewing)는 사람이 할 일이 없으므로 넣지 않는다.
 var notifyStatuses = map[string]string{
 	"done":    "완료",
-	"review":  "리뷰 대기",
+	"review":  "사람 리뷰 대기",
 	"blocked": "막힘",
 }
 
