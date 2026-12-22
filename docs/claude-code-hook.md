@@ -15,6 +15,7 @@
 | JSON 파싱 실패, `tool_name` 누락, 설정 파일 오류, 판단할 수 없는 입력 | 차단(fail-closed) |
 
 허용이면 아무것도 출력하지 않고, 차단이면 아래 JSON을 출력합니다. 두 경우 모두 종료 코드는 0입니다.
+판정을 출력한 뒤 입력의 `session_id`·`transcript_path`·`cwd`로 관리 세션을 상태 폴더의 `sessions.json`에 남깁니다(`steward status`의 Sessions용). `transcript_path`가 claude 세션 기록 루트 아래일 때만 남기고, 실패해도 판정·종료 코드는 바뀌지 않습니다. 자세한 규칙은 README의 [세션 컨텍스트](../README.md#세션-컨텍스트-sessions)에 있습니다.
 
 ```json
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 코드·문서 수정은 steward wt create <slug>로 worktree를 만든 뒤 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다."}}

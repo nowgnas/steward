@@ -16,6 +16,7 @@ import (
 	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/review"
 	"github.com/nowgnas/steward/internal/route"
+	"github.com/nowgnas/steward/internal/session"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worker"
 	"github.com/nowgnas/steward/internal/worktree"
@@ -35,6 +36,7 @@ const (
 	AttentionProcessGone = "process_gone" // 기록된 PID의 프로세스가 없음
 	AttentionStale       = "stale"        // 활성 상태인데 오래 갱신 없음
 	AttentionReview      = "review"       // 사람 리뷰 대기(에이전트 리뷰 reviewing은 올리지 않음)
+	AttentionContextHigh = "context_high" // 관리 세션 컨텍스트 사용률이 contextAttentionPercent 이상
 )
 
 // displayCLIs는 화면에 보여 주는 CLI 순서다.
@@ -61,6 +63,15 @@ type Input struct {
 	Now    time.Time
 	// Alive는 PID가 살아 있는지 본다. 비면 ProcessAlive.
 	Alive func(pid int) bool
+	// SessionLogRoots는 CLI별 세션 기록 루트다(키: claude·codex). 루트가 없는 CLI의 세션은 unknown이다.
+	SessionLogRoots map[string]string
+	// ContextWindows는 설정 contextWindows다.
+	ContextWindows map[string]int
+	// ContextWarnPercent·ContextAttentionPercent는 사용률 기준이다. 0이면 기본값.
+	ContextWarnPercent      int
+	ContextAttentionPercent int
+	// SessionCache는 --watch에서 바뀌지 않은 기록을 다시 읽지 않게 한다. 비면 매번 읽는다.
+	SessionCache *session.Cache
 }
 
 // Snapshot은 한 시점의 전체 상태다(`steward status --json` 출력).
@@ -71,11 +82,14 @@ type Snapshot struct {
 	NotesDir    string        `json:"notesDir,omitempty"`
 	Attention   []Attention   `json:"attention"`
 	Workers     []Worker      `json:"workers"`
+	Sessions    []Session     `json:"sessions"`
 	CLIs        []CLI         `json:"clis"`
 	Repo        Repo          `json:"repo"`
 	Worktrees   []Worktree    `json:"worktrees"`
 	Events      []state.Event `json:"events"`
 	Errors      []string      `json:"errors"`
+
+	contextLimits contextLimits
 }
 
 // Attention은 사람이 확인해야 할 항목 하나다.
@@ -156,8 +170,8 @@ func Collect(ctx context.Context, in Input) Snapshot {
 	}
 	s := Snapshot{
 		Version: Version, GeneratedAt: now.UTC().Truncate(time.Second), MaxWorkers: in.MaxWorkers,
-		Attention: []Attention{}, Workers: []Worker{}, CLIs: []CLI{}, Worktrees: []Worktree{},
-		Events: []state.Event{}, Errors: []string{},
+		Attention: []Attention{}, Workers: []Worker{}, Sessions: []Session{}, CLIs: []CLI{}, Worktrees: []Worktree{},
+		Events: []state.Event{}, Errors: []string{}, contextLimits: in.contextLimits(),
 	}
 	store := state.Open(in.StateDir)
 
@@ -168,6 +182,7 @@ func Collect(ctx context.Context, in Input) Snapshot {
 	for _, w := range workers {
 		s.Workers = append(s.Workers, workerView(w, now, in.StaleIdle, alive))
 	}
+	s.collectSessions(in, store, workers, now)
 
 	limits, err := store.ListLimits()
 	if err != nil {
@@ -380,6 +395,7 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 			add(AttentionReview, w.Slug, "Waiting for human review: check the results", reviewHint(w.Slug, h))
 		}
 	}
+	s.addContextAttention(s.contextLimits)
 }
 
 // unknownGateHint는 등급표에 없는 구현 모델을 짚어 준다. 리뷰 모델 이름은 이벤트에 남기지 않으므로 일반 안내만 한다.

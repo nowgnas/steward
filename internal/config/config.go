@@ -184,6 +184,85 @@ type Config struct {
 	WorkerAllowedTools map[string][]string `json:"workerAllowedTools,omitempty"`
 	// Notify는 선택적 Slack 알림 설정이다. 기본은 꺼짐이다.
 	Notify Notify `json:"notify,omitempty"`
+	// SessionLogRoots는 CLI별 세션 기록(transcript·rollout) 루트다(키: claude·codex). 비면 기본 루트를 쓴다.
+	// steward는 이 루트 아래(심볼릭 링크를 푼 실제 경로 기준)의 기록만 연다.
+	SessionLogRoots map[string]string `json:"sessionLogRoots,omitempty"`
+	// ContextWindows는 모델 이름(정확 일치)별 컨텍스트 창 크기(토큰)다. 기본 표·기록 값보다 우선한다.
+	ContextWindows map[string]int `json:"contextWindows,omitempty"`
+	// ContextWarnPercent 이상이면 status가 컨텍스트 사용률을 노랑으로 보여 준다. 0이면 기본값.
+	ContextWarnPercent int `json:"contextWarnPercent,omitempty"`
+	// ContextAttentionPercent 이상이면 빨강으로 보여 주고, 관리 세션은 Attention(context_high)에 올린다. 0이면 기본값.
+	ContextAttentionPercent int `json:"contextAttentionPercent,omitempty"`
+}
+
+// 컨텍스트 사용률 기준의 기본값(%).
+const (
+	DefaultContextWarnPercent      = 60
+	DefaultContextAttentionPercent = 80
+)
+
+// defaultSessionLogRoots는 홈 기준 CLI별 세션 기록 기본 루트다.
+var defaultSessionLogRoots = map[string]string{
+	CLIClaude: filepath.Join(".claude", "projects"),
+	CLICodex:  filepath.Join(".codex", "sessions"),
+}
+
+// SessionLogRoot는 cli의 세션 기록 루트다. 설정 sessionLogRoots > 홈 기준 기본값 순이고,
+// 지원하지 않는 CLI이거나 홈을 모르면 빈 문자열이다.
+func (c Config) SessionLogRoot(cli string) string {
+	if p := c.SessionLogRoots[cli]; p != "" {
+		return p
+	}
+	rel, ok := defaultSessionLogRoots[cli]
+	if !ok {
+		return ""
+	}
+	home, err := homeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, rel)
+}
+
+// validateContext는 sessionLogRoots·contextWindows·사용률 기준을 확인하고 기본값을 채운다.
+func (c *Config) validateContext() error {
+	for cli, p := range c.SessionLogRoots {
+		if _, ok := defaultSessionLogRoots[cli]; !ok {
+			return fmt.Errorf("sessionLogRoots: 모르는 CLI %q (가능한 값: %s, %s)", cli, CLIClaude, CLICodex)
+		}
+		dir, err := absPath("sessionLogRoots."+cli, p)
+		if err != nil {
+			return err
+		}
+		if err := rejectBroadRoot("sessionLogRoots."+cli, dir); err != nil {
+			return err
+		}
+		c.SessionLogRoots[cli] = dir
+	}
+	for model, n := range c.ContextWindows {
+		if strings.TrimSpace(model) == "" {
+			return errors.New("contextWindows에 빈 모델 이름이 있습니다")
+		}
+		if n < 1 {
+			return fmt.Errorf("contextWindows.%s는 양수여야 합니다: %d", model, n)
+		}
+	}
+	if c.ContextWarnPercent == 0 {
+		c.ContextWarnPercent = DefaultContextWarnPercent
+	}
+	if c.ContextAttentionPercent == 0 {
+		c.ContextAttentionPercent = DefaultContextAttentionPercent
+	}
+	if c.ContextWarnPercent < 1 || c.ContextWarnPercent > 100 {
+		return fmt.Errorf("contextWarnPercent는 1~100이어야 합니다: %d", c.ContextWarnPercent)
+	}
+	if c.ContextAttentionPercent < 1 || c.ContextAttentionPercent > 100 {
+		return fmt.Errorf("contextAttentionPercent는 1~100이어야 합니다: %d", c.ContextAttentionPercent)
+	}
+	if c.ContextWarnPercent > c.ContextAttentionPercent {
+		return fmt.Errorf("contextWarnPercent(%d)는 contextAttentionPercent(%d) 이하여야 합니다", c.ContextWarnPercent, c.ContextAttentionPercent)
+	}
+	return nil
 }
 
 // Notify는 워커 상태 알림 설정이다. 토큰은 저장하지 않고 토큰이 든 환경 변수 이름만 둔다.
@@ -358,6 +437,10 @@ func (c *Config) normalize(configPath string) error {
 	}
 
 	if err := c.Notify.validate(); err != nil {
+		return err
+	}
+
+	if err := c.validateContext(); err != nil {
 		return err
 	}
 
