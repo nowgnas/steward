@@ -421,10 +421,14 @@ type forgePathValue struct {
 }
 
 // forgePathValues는 forge 인자 중 경로로 쓰일 수 있는 값만 고른다: 경로 옵션(forgePathOption)의 값과,
-// '/'·'~'가 들었거나 '.'으로 시작하는 값(`k=v`의 v 포함. bash는 대입처럼 보이는 인자의 = 뒤 ~도 확장한다).
-// 제목 같은 일반 인자(`forge task add 'why?'`)는 glob 글자가 있어도 보지 않는다. 그런 인자가 셸에서
-// 확장돼도 cwd(쓰기 루트 밖으로 확인함) 안의 이름일 뿐이고, '/'가 없는 이름은 원래도 경로로 검사하지
-// 않았다. `..*`·`.*`처럼 상위 폴더로 확장될 수 있는 값은 '.'으로 시작하므로 검사한다.
+// '/'·'~'가 들었거나 '.'으로 시작하는 값(k=v의 v 포함. bash는 대입처럼 보이는 인자의 = 뒤 ~도 확장한다).
+// 제목 같은 일반 인자(forge task add 'why?')는 여기서 고르지 않는다. 그런 인자가 셸에서 확장돼도
+// cwd(쓰기 루트 밖으로 확인함) 안의 이름일 뿐이고, '/'가 없는 이름은 원래도 경로로 검사하지 않았다.
+// 다만 인자 전체가 glob인 경우(*, ?, [a-z]*)는 builtinAllowed가 따로 막는다(forgeGlobArg).
+//
+// 경로 옵션 뒤에 '-'로 시작하는 인자가 오면 값으로 먹지 않는다. forgePathOption은 이름으로 넓게 잡아서
+// --dirty·--outline 같은 불리언 옵션도 경로 옵션으로 보는데, 그 뒤의 --repo=<notes 경로>를 값으로
+// 먹어 버리면 그 경로가 검사되지 않는다.
 func forgePathValues(args []string) []forgePathValue {
 	var out []forgePathValue
 	for i := 0; i < len(args); i++ {
@@ -433,11 +437,15 @@ func forgePathValues(args []string) []forgePathValue {
 		if strings.HasPrefix(a, "-") && forgePathOption(name) {
 			if hasValue {
 				out = append(out, forgePathValue{v, true})
-			} else if i+1 < len(args) {
+			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				out = append(out, forgePathValue{args[i+1], true})
 				i++
 			}
 			continue
+		}
+		// 붙여 쓴 짧은 옵션(-r/notes/x, -C../x)의 경로 부분도 본다.
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && !hasValue && len(a) > 2 && pathLikeArg(a[2:]) {
+			out = append(out, forgePathValue{a[2:], true})
 		}
 		if !strings.HasPrefix(a, "-") && pathLikeArg(a) {
 			out = append(out, forgePathValue{a, false})
@@ -447,6 +455,20 @@ func forgePathValues(args []string) []forgePathValue {
 		}
 	}
 	return out
+}
+
+// forgeGlobArg는 인자 전체가 파일 이름 glob으로 동작할 수 있는지 본다(*, ?, ??, [ab]*, *.md).
+// 이런 인자는 cwd의 파일 이름으로 확장되고, 그 이름이 --out=... 같은 옵션이면 forge가 옵션으로 읽는다.
+// why?처럼 낱말 끝의 문장 부호 '?'는 glob이어도 cwd 안의 이름 하나만 가리키므로 막지 않는다.
+func forgeGlobArg(s string) bool {
+	// 공백이 든 인자는 따옴표로 묶여 넘어온 것이라 셸이 확장하지 않는다(`[wip] 제목 *`).
+	if s == "" || strings.ContainsAny(s, " \t\n") || !strings.ContainsAny(s, "*?[") {
+		return false
+	}
+	if strings.HasSuffix(s, "?") && !strings.ContainsAny(s[:len(s)-1], "*?[") {
+		return false
+	}
+	return true
 }
 
 // forgePathOption은 이름으로 보아 경로를 받는 forge 옵션인지 본다(--repo, --dir, --path 등과 -C).
@@ -533,6 +555,11 @@ func builtinAllowed(cmd string, args []string) bool {
 				return false
 			}
 		}
+		for _, a := range args[1:] {
+			if !strings.HasPrefix(a, "-") && forgeGlobArg(a) {
+				return false
+			}
+		}
 		return true
 	}
 	return false
@@ -613,6 +640,7 @@ var gitIndexSubcommands = map[string]bool{"status": true, "diff": true, "ls-file
 func allowGit(args []string) bool {
 	i := 0
 	fsmonitorOff := false
+	signatureOff := false
 	for i < len(args) {
 		a := args[i]
 		switch {
@@ -628,6 +656,9 @@ func allowGit(args []string) bool {
 			}
 			if args[i+1] == "core.fsmonitor=" {
 				fsmonitorOff = true
+			}
+			if args[i+1] == "log.showSignature=false" {
+				signatureOff = true
 			}
 			i += 2
 			continue
@@ -649,6 +680,12 @@ func allowGit(args []string) bool {
 	// 저장소 설정의 core.fsmonitor 프로그램이 실행되지 않게 끈 형태만 허용한다.
 	// worktree는 .git/config를 공유하므로 워커가 심은 설정도 여기서 막힌다.
 	if gitIndexSubcommands[sub] && !fsmonitorOff {
+		return false
+	}
+	// log·show는 저장소 설정의 log.showSignature=true나 format.pretty/pretty.<이름>에 든 %G 때문에
+	// gpg.program을 실행할 수 있다(서명된 커밋이 있을 때). -c log.showSignature=false로 서명 표시를 끄고,
+	// 형식을 명령줄에서 명시해 설정된 형식이 쓰이지 않게 한 경우만 허용한다.
+	if (sub == "log" || sub == "show") && (!signatureOff || !gitExplicitSafeFormat(rest)) {
 		return false
 	}
 	switch {
@@ -680,6 +717,70 @@ func allowGit(args []string) bool {
 		})
 	}
 	return false
+}
+
+// gitBuiltinPretty는 설정 pretty.<이름> 별칭이 아니라 git 내장 형식인 --pretty 이름이다.
+var gitBuiltinPretty = map[string]bool{
+	"oneline": true, "short": true, "medium": true, "full": true, "fuller": true,
+	"reference": true, "email": true, "raw": true,
+}
+
+// gitExplicitSafeFormat은 log·show가 명령줄에서 형식을 명시했고 그 형식이 서명 정보(%G)를 찍지 않는지 본다.
+// 형식을 명시하지 않으면 저장소 설정의 format.pretty나 pretty.<이름> 별칭이 쓰일 수 있어 false다.
+// --oneline, 내장 이름의 --pretty, %G가 없는 형식 문자열(--format=..., --pretty=format:..., tformat:)만 받는다.
+// --pretty·--format이 값을 다음 인자로 받는 형태도 본다. --no-notes처럼 형식을 정하지 않는 옵션은 무시한다.
+func gitExplicitSafeFormat(rest []string) bool {
+	found := false
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		if a == "--" {
+			break
+		}
+		switch {
+		case a == "--oneline":
+			found = true
+		case a == "--pretty" || a == "--format":
+			if i+1 >= len(rest) {
+				// 값 없는 --pretty는 medium이다.
+				if a == "--format" {
+					return false
+				}
+				found = true
+				continue
+			}
+			if !gitSafeFormatValue(a, rest[i+1], false) {
+				return false
+			}
+			found = true
+			i++
+		case strings.HasPrefix(a, "--pretty=") || strings.HasPrefix(a, "--format="):
+			name, v, _ := strings.Cut(a, "=")
+			if !gitSafeFormatValue(name, v, true) {
+				return false
+			}
+			found = true
+		case strings.HasPrefix(a, "--pretty") || strings.HasPrefix(a, "--format") || strings.HasPrefix(a, "--oneline"):
+			// 붙여 쓴 다른 형태나 알 수 없는 변형은 판단하지 않는다.
+			return false
+		}
+	}
+	return found
+}
+
+// gitSafeFormatValue는 --pretty/--format의 값 v가 안전한지 본다. pretty는 내장 이름이나 format:/tformat: 형식이고,
+// 그 밖의 이름은 설정 별칭일 수 있어 거부한다. format은 형식 문자열 자체다.
+func gitSafeFormatValue(name, v string, inline bool) bool {
+	if strings.Contains(v, "%G") || strings.Contains(v, "%g") {
+		return false
+	}
+	if name == "--format" {
+		return true
+	}
+	if gitBuiltinPretty[v] || strings.HasPrefix(v, "format:") || strings.HasPrefix(v, "tformat:") {
+		return true
+	}
+	// --pretty=%h처럼 형식 문자열을 바로 쓴 경우.
+	return strings.Contains(v, "%")
 }
 
 // gitPatchLong은 패치 본문을 내게 하거나 내용 비교(pickaxe)를 하는 긴 옵션이다(= 앞 이름).
