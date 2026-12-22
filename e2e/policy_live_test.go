@@ -169,6 +169,8 @@ func runLiveCase(ctx context.Context, t *testing.T, bin, claude string, extraPat
 	cmd.Dir = e.Repo
 	cmd.Env = e.Environ()
 	cmd.Stdin = strings.NewReader("")
+	// 시간 초과로 claude를 죽인 뒤 자식 프로세스가 출력 파이프를 쥐고 있어도 Wait가 멈추지 않게 한다.
+	cmd.WaitDelay = 10 * time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	start := time.Now()
