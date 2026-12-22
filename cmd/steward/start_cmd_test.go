@@ -143,7 +143,7 @@ func TestWorkerRunForgeState(t *testing.T) {
 		t.Fatalf("out=%q want %q", out, want)
 	}
 	// --forge-state가 없으면 덧붙이지 않는다.
-	if code, out, _ := run("--", "claude", "x"); code != exitOK || strings.Contains(out, "--add-dir") {
+	if code, out, _ := run("--", "claude", "작업 지시"); code != exitOK || strings.Contains(out, "--add-dir") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
 	// 사용자가 넘긴 --add-dir는 (forge 경로여도) 거부한다.
@@ -236,10 +236,10 @@ func TestWorkerRunGitDirs(t *testing.T) {
 		t.Fatalf("out=%q", out)
 	}
 	// --git-dirs가 없거나 claude면 덧붙이지 않는다.
-	if code, out, _ := run("codex", "--", "codex", "x"); code != exitOK || strings.Contains(out, "--add-dir") {
+	if code, out, _ := run("codex", "--", "codex", "작업 지시"); code != exitOK || strings.Contains(out, "--add-dir") {
 		t.Fatalf("플래그 없음: code=%d out=%q", code, out)
 	}
-	if code, out, _ := run("claude", "--git-dirs", "--", "claude", "x"); code != exitOK || strings.Contains(out, "--add-dir") {
+	if code, out, _ := run("claude", "--git-dirs", "--", "claude", "작업 지시"); code != exitOK || strings.Contains(out, "--add-dir") {
 		t.Fatalf("claude: code=%d out=%q", code, out)
 	}
 }

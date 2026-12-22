@@ -120,13 +120,12 @@ func TestRunStartFailure(t *testing.T) {
 func TestCheckCommand(t *testing.T) {
 	aliases := map[string]string{"agy": "agy-run"}
 	ok := [][]string{
-		{"claude", "claude", "-p", "x"},
-		{"codex", "codex", "exec", "--full-auto", "x"},
-		{"codex", "codex", "exec", "--sandbox", "workspace-write", "x"},
-		{"claude", "claude", "-p", "x", "--permission-mode", "acceptEdits"},
+		{"claude", "claude", "-p", "작업 지시"},
+		{"codex", "codex", "exec", "--sandbox", "workspace-write", "작업 지시"},
+		{"claude", "claude", "-p", "작업 지시", "--permission-mode", "acceptEdits"},
 		{"claude", "claude", "-c"},
 		{"agy", "agy"},
-		{"agy", "agy-run", "-p", "x"},
+		{"agy", "agy-run", "-p", "작업 지시"},
 	}
 	for _, c := range ok {
 		if err := CheckCommand(c[0], c[1:], aliases); err != nil {
@@ -340,12 +339,12 @@ func TestRunReportsStartedPID(t *testing.T) {
 }
 
 func TestCheckCommandCursor(t *testing.T) {
-	for _, argv := range [][]string{{"cursor-agent", "-p", "x"}, {"cursor", "-p", "x"}} {
+	for _, argv := range [][]string{{"cursor-agent", "-p", "작업 지시"}, {"cursor", "-p", "작업 지시"}} {
 		if err := CheckCommand("cursor", argv, nil); err != nil {
 			t.Errorf("%v: %v", argv, err)
 		}
 	}
-	if err := CheckCommand("cursor", []string{"my-agent", "-p", "x"}, map[string]string{"cursor": "my-agent"}); err != nil {
+	if err := CheckCommand("cursor", []string{"my-agent", "-p", "작업 지시"}, map[string]string{"cursor": "my-agent"}); err != nil {
 		t.Errorf("설정 cliCommands가 기본 실행 파일을 덮어씀: %v", err)
 	}
 	for _, argv := range [][]string{

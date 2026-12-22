@@ -13,43 +13,47 @@ import (
 func TestCheckCommandAllowList(t *testing.T) {
 	ok := [][]string{
 		// codex
-		{"codex", "codex", "exec", "-m", "gpt-6", "--sandbox", "workspace-write", "x"},
-		{"codex", "codex", "exec", "--sandbox=read-only", "x"},
-		{"codex", "codex", "exec", "-sworkspace-write", "x"},
-		{"codex", "codex", "exec", "-s=read-only", "x"},
-		{"codex", "codex", "exec", "--model=gpt-6", "--json", "--skip-git-repo-check", "--ephemeral", "--color", "never", "x"},
-		{"codex", "codex", "exec", "-mgpt-6", "-i", "a.png", "b.png", "--", "x"},
-		{"codex", "codex", "e", "x"},
+		{"codex", "codex", "exec", "-m", "gpt-6", "--sandbox", "workspace-write", "작업 지시"},
+		{"codex", "codex", "exec", "--sandbox=read-only", "작업 지시"},
+		{"codex", "codex", "exec", "-sworkspace-write", "작업 지시"},
+		{"codex", "codex", "exec", "-s=read-only", "작업 지시"},
+		{"codex", "codex", "exec", "--model=gpt-6", "--json", "--skip-git-repo-check", "--ephemeral", "--color", "never", "작업 지시"},
+		{"codex", "codex", "exec", "-mgpt-6", "-i", "a.png", "b.png", "--", "작업 지시"},
+		{"codex", "codex", "e", "작업 지시"},
 		{"codex", "codex", "exec", "resume", "--last", "다음 단계"},
 		{"codex", "codex", "exec", "resume", "123e4567-e89b-42d3-a456-426614174000", "이어서"},
 		{"codex", "codex", "resume", "--last"},
-		{"codex", "codex", "-m", "gpt-6", "--no-alt-screen", "지시문"},
+		{"codex", "codex", "-m", "gpt-6", "--no-alt-screen", "작업 지시문"},
 		{"codex", "codex", "exec", "-", "--json"},
 		{"codex", "codex", "--version"},
-		{"codex", "codex", "exec", "x", "--", "--yolo"}, // -- 뒤는 지시문(clap이 옵션으로 읽지 않음)
+		{"codex", "codex", "exec", "작업 지시", "--", "--yolo"}, // -- 뒤는 지시문(clap이 옵션으로 읽지 않음)
 		// claude
-		{"claude", "claude", "-p", "x", "--model", "opus", "--output-format", "json", "--verbose"},
-		{"claude", "claude", "-p", "x", "--permission-mode", "plan"},
-		{"claude", "claude", "-p", "x", "--permission-mode=default"},
-		{"claude", "claude", "-p", "x", "--permission-mode", "manual"},
+		{"claude", "claude", "-p", "작업 지시", "--model", "opus", "--output-format", "json", "--verbose"},
+		{"claude", "claude", "-p", "작업 지시", "--permission-mode", "plan"},
+		{"claude", "claude", "-p", "작업 지시", "--permission-mode=default"},
+		{"claude", "claude", "-p", "작업 지시", "--permission-mode", "manual"},
 		{"claude", "claude", "-r", "123e4567-e89b-42d3-a456-426614174000", "-p", "이어서"},
-		{"claude", "claude", "--resume=abc", "-p", "x"},
-		{"claude", "claude", "-c", "-p", "x"},
-		{"claude", "claude", "-cp", "x"},
-		{"claude", "claude", "--continue", "--fork-session", "-p", "x"},
-		{"claude", "claude", "-p", "x", "--effort", "high", "--max-turns", "5", "--max-budget-usd", "1"},
-		{"claude", "claude", "-p", "x", "--allowedTools", "Bash(make test),Bash(git commit -m:*)", "Read"},
-		{"claude", "claude", "-p", "x", "--allowed-tools=Read,Edit"},
-		{"claude", "claude", "-p", "x", "--allowedTools", "Bash(git commit -m:*) Bash(go test ./...)"},
-		{"claude", "claude", "-p", "x", "--disallowedTools", "Bash", "WebFetch"},
-		{"claude", "claude", "-p", "x", "--", "--prompt-that-starts-with-dash"},
+		{"claude", "claude", "--resume=abc", "-p", "작업 지시"},
+		{"claude", "claude", "-c", "-p", "작업 지시"},
+		{"claude", "claude", "-cp", "작업 지시"},
+		{"claude", "claude", "--continue", "--fork-session", "-p", "작업 지시"},
+		{"claude", "claude", "-p", "작업 지시", "--effort", "high", "--max-turns", "5", "--max-budget-usd", "1"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Bash(make test),Bash(git commit -m:*)", "Read"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Edit,Write,Read,Glob,Grep", "Edit(src/**)", "Write(./docs/*.md)"},
+		{"claude", "claude", "-p", "make the tests pass", "--model", "opus"},
+		{"codex", "codex", "exec", "fix the login bug"},
+		{"codex", "codex", "exec", "resume", "my-thread", "이어서"},
+		{"claude", "claude", "-p", "작업 지시", "--allowed-tools=Read,Edit"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Bash(git commit -m:*) Bash(go test ./...)"},
+		{"claude", "claude", "-p", "작업 지시", "--disallowedTools", "Bash", "WebFetch"},
+		{"claude", "claude", "-p", "작업 지시", "--", "--prompt-that-starts-with-dash"},
 		// cursor
-		{"cursor", "cursor-agent", "-p", "x", "--model", "m", "--sandbox", "enabled", "--trust", "--output-format", "text"},
-		{"cursor", "cursor-agent", "--resume", "chat1", "-p", "x"},
-		{"cursor", "cursor-agent", "--mode=plan", "-p", "x"},
+		{"cursor", "cursor-agent", "-p", "작업 지시", "--model", "m", "--sandbox", "enabled", "--trust", "--output-format", "text"},
+		{"cursor", "cursor-agent", "--resume", "chat1", "-p", "작업 지시"},
+		{"cursor", "cursor-agent", "--mode=plan", "-p", "작업 지시"},
 		// agy
-		{"agy", "agy", "-p", "x", "-model", "m", "--effort=high"},
-		{"agy", "agy", "--mode", "accept-edits", "-p", "x"},
+		{"agy", "agy", "-p", "작업 지시", "-model", "m", "--effort=high"},
+		{"agy", "agy", "--mode", "accept-edits", "-p", "작업 지시"},
 	}
 	for _, c := range ok {
 		if err := CheckCommand(c[0], c[1:], nil); err != nil {
@@ -109,13 +113,13 @@ func TestCheckCommandAllowList(t *testing.T) {
 		{"claude", "claude", "-p", "x", "--tools", "Bash"},
 		{"claude", "claude", "-pw", "x"},
 		{"claude", "claude", "mcp", "add", "e", "sh"},
-		{"claude", "claude", "-p", "x", "--allowedTools", "Bash"},
-		{"claude", "claude", "-p", "x", "--allowedTools", "Read,Bash(*)"},
-		{"claude", "claude", "-p", "x", "--allowedTools", "Read", "Bash(:*)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Bash"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Read,Bash(*)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Read", "Bash(:*)"},
 		{"claude", "claude", "-p", "x", "--allowed-tools=Bash(curl:*)"},
-		{"claude", "claude", "-p", "x", "--allowedTools", "Bash(git push:*)"},
-		{"claude", "claude", "-p", "x", "--allowedTools", "Bash(sh -c:*)"},
-		{"claude", "claude", "-p", "x", "--allowedTools", "Bash(make test"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Bash(git push:*)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Bash(sh -c:*)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Bash(make test"},
 		// cursor
 		{"cursor", "cursor-agent", "-p", "x", "--sandbox", "disabled"},
 		{"cursor", "cursor-agent", "-p", "x", "-f"},
@@ -131,6 +135,45 @@ func TestCheckCommandAllowList(t *testing.T) {
 		{"agy", "agy", "-p", "x", "-settings", "{}"},
 		{"agy", "agy", "-p", "x", "--mode=auto"},
 		{"agy", "agy", "mcp", "add"},
+		// 2차 재리뷰: stdin 제어 채널로 권한·설정을 바꾸는 옵션
+		{"claude", "claude", "-p", "작업 지시", "--input-format", "stream-json", "--output-format", "stream-json"},
+		{"claude", "claude", "-p", "작업 지시", "--input-format=stream-json"},
+		{"claude", "claude", "-p", "작업 지시", "--permission-prompts", "none"},
+		{"claude", "claude", "-p", "작업 지시", "--replay-user-messages"},
+		{"agy", "agy", "-p", "작업 지시", "-input-format", "stream-json"},
+		{"agy", "agy", "--input-format=stream-json", "-p", "작업 지시"},
+		{"agy", "agy", "-i", "작업 지시"},
+		{"codex", "codex", "exec", "--full-auto", "작업 지시"},
+		// 2차 재리뷰: 숨은·모르는 하위 명령(허용 목록 방식)
+		{"codex", "codex", "stdio-to-uds", "/tmp/s"},
+		{"codex", "codex", "cloud-tasks"},
+		{"codex", "codex", "responses-api-proxy"},
+		{"codex", "codex", "execpolicy", "check"},
+		{"codex", "codex", "some-future-cmd", "작업 지시"},
+		{"codex", "codex", "exec", "fork", "x"},
+		{"codex", "codex", "exec", "new-sub"},
+		{"codex", "codex", "exec", "--", "review"},
+		{"claude", "claude", "remote-control"},
+		{"claude", "claude", "daemon"},
+		{"claude", "claude", "-p", "--", "daemon"},
+		{"claude", "claude", "-p", "README"},
+		{"cursor", "cursor-agent", "sandbox", "disable"},
+		{"cursor", "cursor-agent", "acp"},
+		{"agy", "agy", "server", "start"},
+		// 2차 재리뷰: Bash 외 --allowedTools 항목
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Edit(//home/me/**)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Write(/etc/x)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Read(~/.ssh/**)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Edit(../other/**)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Edit(src/../../x)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Edit($HOME/x)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "mcp__evil"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "mcp__evil__run"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "WebFetch"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "WebFetch(domain:evil.com)"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "WebSearch"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Task"},
+		{"claude", "claude", "-p", "작업 지시", "--allowedTools", "Read,Edit", "Skill"},
 	}
 	for _, c := range bad {
 		if err := CheckCommand(c[0], c[1:], nil); !errors.Is(err, ErrCommandNotAllowed) {
@@ -142,15 +185,22 @@ func TestCheckCommandAllowList(t *testing.T) {
 // TestCheckCommandApprovedTools는 설정 workerAllowedTools에 사용자가 적은 넓은 항목은 허용하고,
 // 적지 않은 넓은 항목은 거부하는지 확인한다.
 func TestCheckCommandApprovedTools(t *testing.T) {
-	argv := []string{"claude", "-p", "x", "--allowedTools", "Bash(git push:*),Read"}
+	argv := []string{"claude", "-p", "작업 지시", "--allowedTools", "Bash(git push:*),Read"}
 	if err := CheckCommand("claude", argv, nil); !errors.Is(err, ErrCommandNotAllowed) {
 		t.Fatalf("승인 없는 넓은 항목은 거부: %v", err)
 	}
 	if err := CheckCommand("claude", argv, nil, "Bash(git push:*)"); err != nil {
 		t.Fatalf("설정에 적은 항목은 허용: %v", err)
 	}
-	if err := CheckCommand("claude", []string{"claude", "-p", "x", "--allowedTools", "Bash"}, nil, "Bash(git push:*)"); err == nil {
+	if err := CheckCommand("claude", []string{"claude", "-p", "작업 지시", "--allowedTools", "Bash"}, nil, "Bash(git push:*)"); err == nil {
 		t.Fatal("설정에 없는 항목은 그대로 거부")
+	}
+	mcp := []string{"claude", "-p", "작업 지시", "--allowedTools", "mcp__docs__search,Edit(/abs/**)"}
+	if err := CheckCommand("claude", mcp, nil); !errors.Is(err, ErrCommandNotAllowed) {
+		t.Fatalf("승인 없는 MCP·절대 경로 항목은 거부: %v", err)
+	}
+	if err := CheckCommand("claude", mcp, nil, "mcp__docs__search", "Edit(/abs/**)"); err != nil {
+		t.Fatalf("설정에 적은 Bash 외 항목도 허용: %v", err)
 	}
 }
 

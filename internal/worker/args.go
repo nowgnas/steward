@@ -2,6 +2,8 @@ package worker
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -26,12 +28,20 @@ type optSpec struct {
 	tools  bool
 }
 
-// subcommands는 CLI가 첫 위치 인자로 받는 하위 명령 이름이다. known에 있으면 지시문이 아니라 하위 명령으로
-// 실행되므로 enter에 있는 것만 허용한다. enter의 값은 그 하위 명령 아래 단계다(nil이면 더 보지 않음).
+// subcommands는 CLI가 첫 위치 인자로 받는 하위 명령의 허용 목록이다. enter에 있는 하위 명령만 들어가고, 값은 그
+// 하위 명령 아래 단계다(nil이면 더 보지 않음). 하위 명령 이름 모양(subcommandShape)인데 enter에 없는 첫 위치
+// 인자는 거부한다. 숨은 하위 명령(codex stdio-to-uds·cloud-tasks, claude daemon 등)은 --help에 나오지 않아
+// 이름을 아는 것만 막는 방식으로는 따라잡을 수 없다. 그래서 한 단어 지시문도 거부된다.
+//
+// known은 --help에 나오거나 확인된 하위 명령 이름이다. 옵션 값으로 건너뛴 인자가 이 이름이면 거부한다
+// (CLI가 그 옵션을 값 없이 읽으면 하위 명령으로 실행된다). 값은 모양으로 막을 수 없어(`--model opus`) 이름으로 본다.
 type subcommands struct {
-	known map[string]bool
 	enter map[string]*subcommands
+	known map[string]bool
 }
+
+// subcommandShape는 하위 명령 이름처럼 보이는 인자다(영문자로 시작하는 영숫자·'-'·'_' 한 단어).
+var subcommandShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
 // argPolicy는 CLI 하나의 worker run 허용 인자다.
 type argPolicy struct {
@@ -59,6 +69,10 @@ func names(s ...string) map[string]bool {
 // 옵션뿐이다. 권한·승인·샌드박스·설정 파일·프로필·기능 플래그·플러그인·MCP·에이전트 정의·원격 연결·작업 폴더를
 // 바꾸는 옵션과 worktree 밖 경로에 파일을 쓰는 옵션(codex `-o`, claude `--debug-file`)은 넣지 않는다.
 //
+// stdin·제어 채널로 권한·설정을 바꿀 수 있는 옵션도 넣지 않는다: claude·agy `--input-format`(stream-json이면
+// stdin의 control 요청으로 set_permission_mode·apply_flag_settings·mcp_set_servers가 된다. 관리 세션은 파일을
+// stdin으로 넘길 수 있다), claude `--permission-prompts`·`--replay-user-messages`·`--sdk-url`, agy `-i`(대화형).
+//
 // 값을 검사하는 옵션: codex `-s/--sandbox`는 read-only·workspace-write만, claude `--permission-mode`는
 // acceptEdits·default·plan·manual만(bypassPermissions·dontAsk·auto 거부), cursor `--sandbox`는 enabled만,
 // agy `--mode`는 accept-edits·plan만. claude `--allowedTools`는 checkAllowedTools로 항목을 거른다.
@@ -68,7 +82,6 @@ var argPolicies = map[string]argPolicy{
 			"model":               {kind: optValue},
 			"image":               {kind: optVariadic},
 			"sandbox":             {kind: optValue, values: []string{"read-only", "workspace-write"}},
-			"full-auto":           {kind: optFlag}, // 예전 codex의 workspace-write 샌드박스 별칭
 			"json":                {kind: optFlag},
 			"color":               {kind: optValue},
 			"skip-git-repo-check": {kind: optFlag},
@@ -102,7 +115,6 @@ var argPolicies = map[string]argPolicy{
 			"continue":                 {kind: optFlag},
 			"fork-session":             {kind: optFlag},
 			"output-format":            {kind: optValue},
-			"input-format":             {kind: optValue},
 			"include-partial-messages": {kind: optFlag},
 			"verbose":                  {kind: optFlag},
 			"effort":                   {kind: optValue},
@@ -123,9 +135,9 @@ var argPolicies = map[string]argPolicy{
 			'h': {kind: optFlag},
 			'v': {kind: optFlag},
 		},
-		sub: &subcommands{known: names("agents", "attach", "auth", "auto-mode", "config", "doctor", "gateway",
-			"help", "import", "install", "kill", "logs", "mcp", "migrate-installer", "plugin", "plugins", "purge",
-			"respawn", "rm", "setup-token", "stop", "ultrareview", "update", "upgrade")},
+		sub: &subcommands{known: names("agents", "attach", "auth", "auto-mode", "config", "daemon", "doctor",
+			"gateway", "help", "import", "install", "kill", "logs", "mcp", "migrate-installer", "plugin", "plugins",
+			"purge", "remote-control", "respawn", "rm", "setup-token", "stop", "ultrareview", "update", "upgrade")},
 	},
 	config.CLICursor: {
 		long: map[string]optSpec{
@@ -148,9 +160,9 @@ var argPolicies = map[string]argPolicy{
 			'h': {kind: optFlag},
 			'v': {kind: optFlag},
 		},
-		sub: &subcommands{known: names("about", "agent", "bedrock", "create-chat", "generate-rule", "help",
+		sub: &subcommands{known: names("about", "acp", "agent", "bedrock", "create-chat", "generate-rule", "help",
 			"install-shell-integration", "login", "logout", "ls", "mcp", "models", "persist", "plugin", "resume",
-			"rule", "status", "team", "uninstall-shell-integration", "update", "whoami", "worker")},
+			"rule", "sandbox", "status", "team", "uninstall-shell-integration", "update", "whoami", "worker")},
 	},
 	// agy --help는 값을 받는지 표시하지 않는다. 값을 받는지 모르는 옵션은 값 없음으로 둔다. 실제로 값을 받으면
 	// 다음 인자가 값으로 먹히지만, '-'로 시작하는 인자는 언제나 옵션으로 검사하므로 허용 목록 밖 옵션이 값으로
@@ -167,7 +179,6 @@ var argPolicies = map[string]argPolicy{
 			"conversation":           {kind: optValue},
 			"resume":                 {kind: optValue},
 			"output-format":          {kind: optValue},
-			"input-format":           {kind: optValue},
 			"print-timeout":          {kind: optValue},
 			"mode":                   {kind: optValue, values: []string{"accept-edits", "plan"}},
 			"sandbox":                {kind: optFlag},
@@ -183,10 +194,10 @@ var argPolicies = map[string]argPolicy{
 
 // codexSubcommands는 codex의 하위 명령이다. exec(별칭 e)·resume과 exec resume만 허용한다.
 var codexSubcommands = &subcommands{
-	known: names("agents", "app-server", "apply", "a", "archive", "cloud", "completion", "debug", "delete",
-		"doctor", "e", "exec", "exec-server", "features", "fork", "help", "login", "logout", "mcp", "mcp-server",
-		"migrate-nfs-db", "migrate-rollouts", "plugin", "queue", "remote-control", "resume", "review", "sandbox",
-		"unarchive", "update"),
+	known: names("agents", "app-server", "apply", "a", "archive", "cloud", "cloud-tasks", "completion", "debug",
+		"delete", "doctor", "e", "exec", "exec-server", "execpolicy", "features", "fork", "help", "login", "logout",
+		"mcp", "mcp-server", "migrate-nfs-db", "migrate-rollouts", "plugin", "queue", "remote-control",
+		"responses-api-proxy", "resume", "review", "sandbox", "stdio-to-uds", "unarchive", "update"),
 	enter: map[string]*subcommands{
 		"exec":   codexExecSubcommands,
 		"e":      codexExecSubcommands,
@@ -203,8 +214,9 @@ var codexExecSubcommands = &subcommands{
 //   - '-'로 시작하는 인자는 언제나 옵션으로 보고 허용 목록에 있어야 한다(값으로 건너뛰지 않음).
 //   - 값을 받는 옵션은 '-'로 시작하지 않는 다음 인자 하나(가변 인자 옵션은 여러 개)를 값으로 건너뛴다.
 //     붙여 쓴 형태(`--model=x`, `-mx`, `-m=x`)와 짧은 옵션 묶음(`-pc`)도 같은 규칙으로 읽는다.
-//   - 옵션이 아닌 인자는 지시문 등 위치 인자다. 단 첫 위치 인자가 하위 명령 이름이면 허용한 하위 명령만 받는다.
-//   - '--' 뒤는 모두 위치 인자다(첫 인자의 하위 명령 검사만 한다).
+//   - 옵션이 아닌 인자는 지시문 등 위치 인자다. 단 첫 위치 인자가 하위 명령 이름 모양이면 허용한 하위 명령만
+//     받는다(subcommands). 허용 하위 명령이 없는 CLI(claude·cursor·agy)는 한 단어 영문 지시문을 거부한다.
+//   - '--' 뒤는 모두 위치 인자다(첫 인자에 같은 하위 명령 검사만 한다).
 //
 // approvedTools는 사용자가 설정 workerAllowedTools로 승인한 항목이다(넓은 권한 경고가 있어도 허용).
 func checkArgs(cli string, args, approvedTools []string) error {
@@ -246,16 +258,25 @@ func checkArgs(cli string, args, approvedTools []string) error {
 	return nil
 }
 
-// positional은 첫 위치 인자 a를 보고 다음 단계를 돌려준다. 하위 명령이 아니면(지시문) 더 보지 않는다.
+// positional은 첫 위치 인자 a를 보고 다음 단계를 돌려준다. 허용한 하위 명령이면 그 아래 단계, 하위 명령 이름
+// 모양이 아니면(지시문) nil(더 보지 않음)이고, 하위 명령 이름 모양인데 허용 목록에 없으면 거부한다.
 func (s *subcommands) positional(cli, a string) (*subcommands, error) {
-	if s == nil || !s.known[a] {
+	if s == nil {
 		return nil, nil
 	}
-	next, ok := s.enter[a]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s %s 하위 명령은 worker run으로 실행할 수 없습니다", ErrCommandNotAllowed, cli, a)
+	if next, ok := s.enter[a]; ok {
+		return next, nil
 	}
-	return next, nil
+	if !subcommandShape.MatchString(a) {
+		return nil, nil
+	}
+	allowed := slices.Sorted(maps.Keys(s.enter))
+	hint := "허용하는 하위 명령이 없습니다"
+	if len(allowed) > 0 {
+		hint = "허용 하위 명령: " + strings.Join(allowed, ", ")
+	}
+	return nil, fmt.Errorf("%w: %s의 첫 위치 인자 %q는 하위 명령으로 실행될 수 있어 거부합니다(%s). 지시문이면 두 단어 이상으로 쓰세요",
+		ErrCommandNotAllowed, cli, a, hint)
 }
 
 func (s *subcommands) forbidden(a string) bool {
@@ -358,12 +379,49 @@ func checkAllowedTools(name, value string, approved []string) error {
 		if err := config.ValidateWorkerAllowedTools(one); err != nil {
 			return fmt.Errorf("%w: %s 항목: %v", ErrCommandNotAllowed, name, err)
 		}
+		if reason := nonBashToolRisk(t); reason != "" {
+			return fmt.Errorf("%w: %s %q는 %s. 필요하면 사람이 설정 workerAllowedTools.claude에 적어야 합니다",
+				ErrCommandNotAllowed, name, t, reason)
+		}
 		if w := config.WorkerAllowedToolsWarnings(config.CLIClaude, []string{t}); len(w) > 0 {
 			return fmt.Errorf("%w: %s %q는 넓은 권한을 엽니다(%s). 필요하면 사람이 설정 workerAllowedTools.claude에 적어야 합니다",
 				ErrCommandNotAllowed, name, t, strings.Join(w, "; "))
 		}
 	}
 	return nil
+}
+
+// workerFileTools는 worker run `--allowedTools`에 설정 승인 없이 받는 Bash 외 도구다. 파일 읽기·편집·검색과
+// 할 일 목록뿐이다. MCP 도구(mcp__*), 네트워크 도구(WebFetch·WebSearch), 하위 에이전트·스킬처럼 목록에 없는
+// 도구는 무엇을 여는지 이 저장소가 판단할 수 없어 거부한다(설정에 적으면 허용).
+var workerFileTools = map[string]bool{
+	"Read": true, "Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true, "NotebookRead": true,
+	"Glob": true, "Grep": true, "LS": true, "TodoWrite": true,
+}
+
+// nonBashToolRisk는 Bash 외 항목 t를 받지 않을 이유를 돌려준다(받으면 ""). Bash 항목은 WorkerAllowedToolsWarnings가 본다.
+// 파일 도구의 경로 규칙은 worktree 안 상대 경로만 받는다. 절대 경로(`/x`, claude 문법의 `//x`), 홈(`~`),
+// 상위 폴더(`..`), 변수(`$`)가 든 규칙은 worktree 밖 파일을 여는 데 쓰일 수 있어 거부한다. 규칙 없는 이름(`Edit`)은
+// worker start 기본·설정 목록과 같은 방식이라 받는다.
+func nonBashToolRisk(t string) string {
+	name, rule, hasRule := strings.Cut(t, "(")
+	if strings.EqualFold(name, "Bash") {
+		return ""
+	}
+	if !workerFileTools[name] {
+		return "worker run이 설정 승인 없이 받는 도구(" + strings.Join(slices.Sorted(maps.Keys(workerFileTools)), ", ") + ")가 아닙니다"
+	}
+	if !hasRule {
+		return ""
+	}
+	rule = strings.TrimSuffix(rule, ")")
+	switch {
+	case strings.HasPrefix(rule, "/"), strings.HasPrefix(rule, "~"), strings.ContainsRune(rule, '$'), strings.ContainsRune(rule, '\\'):
+		return "worktree 밖 경로를 가리킬 수 있는 규칙입니다(절대 경로·홈·변수)"
+	case slices.Contains(strings.Split(rule, "/"), ".."):
+		return "상위 폴더(..)를 가리키는 규칙입니다"
+	}
+	return ""
 }
 
 // splitTools는 claude 허용 도구 목록을 괄호 밖의 쉼표·공백으로 나눈다(`Bash(git commit -m:*)`는 한 항목).
