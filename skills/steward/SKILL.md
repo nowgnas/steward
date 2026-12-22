@@ -11,7 +11,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 ## 할 수 있는 것
 
 - 읽기·조회: `Read`, `Grep`, `Glob`, `git status|log|diff|show`, `gh issue|pr view|list` 등
-- 관리 명령: `steward route`, `steward route report`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format`, `steward wt create|list|clean`, `steward status [--compact|--json]`, `forge status|list|card|verify|task|confirm-plan`
+- 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format`, `steward wt create|list|clean`, `steward status [--compact|--json]`, `forge status|list|card|verify|task|confirm-plan`
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 
 ## 흐름
@@ -24,9 +24,16 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 2. **의도 확인 (복잡한 요청만)** — 범위·완료 기준이 모호하거나 여러 해석이 가능할 때만 질문한다. 단순한 요청은 바로 다음 단계로 간다.
 3. **스펙 정리·승인** — 목표, 범위·비범위, 완료 기준, 검증 방법을 짧게 적고 승인을 받는다. 승인 전에는 워커를 띄우지 않는다.
 4. **CLI 선택** — `steward route --task <fix|impl|review|read> --live`로 쿨다운 중인 CLI를 건너뛴 추천 CLI·모델과 폴백을 받는다. 종료 코드 3이면 모든 후보가 쿨다운이니 알려 준 해제 시각까지 기다리거나 sangwon에게 묻는다. 배정 기준은 `routing.md`.
-   - 헤드리스 워커는 `steward worker run`으로 실행하면 한도 오류를 자동으로 기록한다(5단계).
+   - 헤드리스 워커는 `steward worker start`(내부적으로 `worker run` 경로)로 띄우면 한도 오류를 자동으로 기록한다(5단계).
    - 대화형 워커가 한도 오류(사용량 한도·429 등)로 멈추면 `steward route report --cli <cli> --status limited [--reset <RFC3339>]`로 기록하고, 한도가 풀린 것을 확인하면 `--status ok`로 해제한다.
-5. **worktree 생성·워커 위임** — `steward wt create <slug>`로 작업별 worktree를 만들고 `steward worker add <slug> --cli <cli>`로 기록한 뒤(대기면 띄우지 않음), 그 경로에서 워커 세션을 띄워 스펙을 넘긴다. 헤드리스로 맡길 때는 `steward worker run --cli <cli> --dir <worktree 경로> -- <cli> <인자...>`로 실행한다(워커 CLI를 직접 실행하지 않는다). 종료 코드는 워커의 값 그대로다.
+   - "모델 오류: 지정한 모델을 이 계정에서 쓸 수 없습니다"는 한도가 아니다(쿨다운 기록 없음). `steward worker update <slug> --model <다른 모델>`로 바꾼 뒤 다시 띄운다.
+5. **worktree 생성·워커 위임** — 순서대로 한다.
+   1. `steward wt create <slug>`로 작업별 worktree를 만든다.
+   2. `steward worker add <slug> --cli <cli> [--model <model>]`로 기록한다(4단계의 추천 CLI·모델). 결과가 **대기**면 띄우지 않는다. 모델을 비우면 route 추천 모델을 쓴다.
+   3. 승인된 스펙을 지시문으로 상태 폴더의 `notes/` 아래 파일(예: `notes/<slug>/task.md`)에 `Write`로 쓴다. 여러 줄·따옴표를 그대로 써도 된다. 지시문 첫 글자가 `-`이면 거부되니 제목 줄로 시작한다.
+   4. `steward worker start <slug> --prompt-file <notes/ 아래 경로> --dry-run`으로 조립된 명령(CLI·모델·worktree)을 확인한다.
+   5. `steward worker start <slug> --prompt-file <경로>`로 띄운다. 기본은 `--mode headless`로, 끝날 때까지 기다리므로 Bash를 백그라운드로 실행한다. 출력은 상태 폴더 `logs/<slug>.log`에 남고 종료 코드는 워커의 값 그대로다. 사람이 지켜보거나 이어서 대화해야 하는 작업은 `--mode terminal`로 Rex Beta(없으면 Ghostty) 새 탭에 대화형으로 띄운다(바로 돌아옴).
+   - 지시문을 명령줄에 직접 넣지 않는다(hook이 줄바꿈·명령 치환을 막는다). 워커 CLI를 직접 실행하지 않는다. 직접 인자를 정해야 할 때만 `steward worker run --cli <cli> --dir <worktree 경로> -- <cli> <인자...>`를 쓴다.
 6. **검증·리뷰 취합** — 워커의 테스트 결과와 diff를 확인하고, 리뷰는 `steward route --task review --impl <구현 CLI> --live`로 구현과 다른 계열에 맡긴다.
    - 구현을 맡길 때 `steward review record --slug <slug> --cli <cli> --model <model>`로 구현 모델을 기록한다. 폴백으로 바뀌면 바뀐 모델도 기록한다. 같은 slug로 새 작업을 시작하면 `--new`를 붙인다.
    - 리뷰를 맡기기 전에 `steward review check --slug <slug> --cli <리뷰 cli> --model <리뷰 모델>`로 확인한다. 종료 코드 5(같은 계열·등급 미달)면 그 모델로 맡기지 않는다. 4(등급표에 없는 모델)면 sangwon에게 묻는다.

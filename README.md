@@ -31,7 +31,9 @@ flowchart TD
 | `steward route` | 작업 유형(`fix`·`impl`·`review`·`read`)별 CLI·모델·폴백 추천. `--live`는 쿨다운 중인 CLI를 건너뜀. 배정표는 [`routing.md`](routing.md) |
 | `steward route report` | CLI 실행 결과(한도·리셋 시각)를 쿨다운 기록(`limits.json`)에 반영 |
 | `steward wt` | 워커용 worktree 생성·목록·안전한 정리 |
-| `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류를 감지해 쿨다운으로 기록 |
+| `steward worker start` | 워커 기록의 CLI·모델·worktree와 `notes/` 아래 지시문 파일로 워커를 띄움(헤드리스 또는 터미널 새 탭). 관리 세션이 사람 손 없이 쓰는 기본 경로 |
+| `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류·모델 미지원 오류를 감지 |
+| `steward-open` | (macOS, zsh) 관리 세션·대시보드·워커를 Rex Beta 또는 Ghostty 탭으로 여는 도우미. `install.sh`가 함께 설치 |
 | `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 | `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
@@ -48,7 +50,7 @@ cd steward
 ./scripts/install.sh          # 또는 make install
 ```
 
-- 기본 설치 위치는 `~/.local/bin/steward`입니다. `STEWARD_INSTALL_DIR`로 바꿀 수 있습니다.
+- 기본 설치 위치는 `~/.local/bin/steward`(와 `~/.local/bin/steward-open`)입니다. `STEWARD_INSTALL_DIR`로 바꿀 수 있습니다. 같은 이름의 파일이 있으면 덮어씁니다.
 - 설치 위치가 PATH에 없으면 스크립트가 추가할 줄을 안내합니다.
 - macOS에 Go가 없다면 `brew install go`로 설치합니다.
 
@@ -103,10 +105,10 @@ cd steward
 steward route --task impl
 # 작업: impl (구현)
 # 추천: claude (claude-opus-5-5)
-# 폴백: 1. codex (gpt-6-sol)
+# 폴백: 1. codex (gpt-6.1-sol)
 
 steward route --task impl --json
-# {"task":"impl","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6-sol"}]}
+# {"task":"impl","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6.1-sol"}]}
 
 steward route --task review --impl codex   # 구현이 codex였으면 리뷰는 claude
 steward route --table                      # 전체 배정표
@@ -116,7 +118,7 @@ steward route report --cli claude --status limited --reset 2026-12-21T14:10:00+0
 # claude 쿨다운 기록: 2026-12-21 14:10 KST까지
 steward route --task impl --live
 # 작업: impl (구현)
-# 추천: codex (gpt-6-sol, 모델 출처 default)
+# 추천: codex (gpt-6.1-sol, 모델 출처 default)
 # 이유: claude 쿨다운(리셋 2026-12-21 14:10 KST)
 # 폴백: 없음
 steward route report --cli claude --status ok   # 쿨다운 해제
@@ -217,6 +219,41 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 - **토큰:** 환경 변수에서 읽기만 하고 파일·로그·오류 메시지에 쓰지 않습니다. 변수가 비어 있으면 변수 이름만 경고합니다.
 - **실패:** 전송 실패(5초 시간 제한)는 경고와 `notify_failed` 이벤트만 남기고 명령은 성공합니다.
 
+### worker start (관리 세션의 워커 띄우기)
+
+관리 세션의 hook은 줄바꿈·명령 치환이 든 명령을 막으므로 여러 줄 지시문을 명령줄로 넘길 수 없습니다. 지시문은 상태 폴더 `notes/` 아래 파일에 쓰고 `worker start`로 띄웁니다.
+
+```sh
+steward wt create fix-login
+steward worker add fix-login --cli codex                 # --model을 비우면 route 추천 모델(gpt-6.1-sol)
+# 관리 세션이 Write 도구로 ~/.local/state/steward/notes/fix-login/task.md 작성
+steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md --dry-run
+steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md            # headless(기본)
+steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md --mode terminal
+```
+
+- **입력:** 워커 기록(`worker add`)의 `cli`·`model`·`worktree`를 씁니다. `model`이 비면 route 추천 모델(설정 `models`가 있으면 그 값)을 씁니다. claude·codex만 띄울 수 있고, 대기·완료 상태 워커는 띄우지 않습니다. 메인 체크아웃·기록 없는 worktree는 `worker run`과 같이 거부합니다.
+- **지시문 파일:** 심볼릭 링크를 푼 실제 경로가 상태 폴더 `notes/` 아래인 일반 파일만 받습니다(밖이면 사용법 오류 2). 100KiB 이하 UTF-8 텍스트이고 앞뒤 공백은 지웁니다. `-`로 시작하면 CLI가 옵션으로 읽으므로 거부합니다.
+- **headless(기본):** `worker run`과 같은 경로(명령·실행 파일 확인, 한도·모델 오류 감지, PID·이벤트 기록)로 실행하고 워커의 stdout·stderr는 상태 폴더 `logs/<slug>.log`(권한 600, 이어 쓰기)에 남깁니다. stdin은 비워 둡니다. 끝날 때까지 기다리고 워커의 종료 코드를 돌려줍니다(관리 세션은 Bash를 백그라운드로 실행).
+  - codex: `codex exec -m <모델> --sandbox workspace-write <지시문>`
+  - claude: `claude -p <지시문> --model <모델> --permission-mode acceptEdits` (지시문을 `-p` 바로 뒤에 둬 `--allowedTools` 같은 가변 인자 옵션에 먹히지 않게 함)
+- **terminal(macOS):** Rex Beta(없으면 Ghostty, `STEWARD_TERMINAL=rex|ghostty`로 고름) 새 탭을 worktree에서 열고 `steward worker run --cli <cli> --dir <worktree> -- codex -m <모델> "$(cat <사본>)"`(claude는 `claude --model <모델> "$(cat <사본>)"`)을 실행합니다. 지시문은 셸·AppleScript 문자열에 넣지 않고, 확인한 내용을 상태 폴더 `prompts/<slug>-*.md`(관리 세션은 쓸 수 없는 곳)에 사본으로 쓴 뒤 탭에서 읽습니다. 탭이 열리면 바로 돌아옵니다.
+- **`--dry-run`:** 아무것도 실행하거나 쓰지 않고 모델 출처와 조립된 명령만 출력합니다.
+
+```text
+$ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md --dry-run
+워커:     fix-login (codex)
+모델:     gpt-6.1-sol (출처: route 추천(default))
+worktree: /Users/me/work/app-wt/fix-login
+지시문:   /Users/me/.local/state/steward/notes/fix-login/task.md (42바이트)
+모드:     headless
+로그:     /Users/me/.local/state/steward/logs/fix-login.log
+명령:     codex exec -m gpt-6.1-sol --sandbox workspace-write '# 로그인 오류 수정
+...'
+```
+
+`steward-open worker <slug> --prompt-file <경로> [--dry-run]`은 `steward worker start --mode terminal`을 부릅니다(CLI는 워커 기록에서 읽음).
+
 ### worker run
 
 ```sh
@@ -231,6 +268,7 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 - **한계:** worker run은 샌드박스가 아닙니다. 워커가 실제로 무엇을 건드릴지는 프롬프트와 워커 CLI의 권한·샌드박스 설정이 정합니다. 위 제한은 실수로 메인 체크아웃에서 일하는 것을 막는 안전장치입니다.
 - **한도 감지:** 출력은 그대로 보여 주고, 종료 코드가 0이 아닐 때만 stderr 끝부분(16KB)과 stdout 마지막 20줄을 정규식과 비교합니다. 기본 정규식은 `usage limit`, `rate limit`, `limit reached/exceeded`, `too many requests`, `429`, `quota exceeded/exhausted`입니다(대소문자 무시). 각 CLI의 실제 메시지를 확인하지 않고 넓게 잡은 값입니다.
 - **감지 후 기록:** 한도 오류를 찾으면 기본 쿨다운(`cooldownMinutes`)을 기록합니다. 리셋 시각을 알면 `steward route report --reset`으로 고칩니다.
+- **모델 미지원:** 같은 범위에서 `model is not supported`(예: `The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account.`)를 한도 정규식보다 먼저 찾습니다. 찾으면 한도가 아니므로 쿨다운을 기록하지 않고 `steward: codex 모델 오류: 지정한 모델을 이 계정에서 쓸 수 없습니다 ...`로 알리며, 이벤트 `detail`에 `모델 미지원`을 붙입니다. `steward worker update <slug> --model <모델>`이나 설정 `models`로 바꿉니다.
 - **쿨다운 해제:** 헤드리스 실행이 성공하면 그 CLI의 쿨다운을 풉니다.
 - **대화형 실행:** 출력이 실제 터미널(TTY)이면(`/dev/null`·파이프는 아님) 화면을 그대로 넘기고 감지하지 않습니다. 한도였다면 `route report`로 직접 기록합니다.
 - **종료 코드:** 워커 명령의 종료 코드를 그대로 돌려줍니다(신호로 끝나면 128+번호). 기록에 실패해도 경고만 내고 종료 코드는 바꾸지 않습니다. 감지한 출력 줄은 화면에만 보여 주고 저장하지 않습니다.
@@ -246,7 +284,7 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 
 ```sh
 steward review record --slug fix-login --cli claude --model opus      # 구현 모델 기록(alias → claude-opus-5-5)
-steward review record --slug fix-login --cli codex --model gpt-6-sol  # 폴백하면 누적
+steward review record --slug fix-login --cli codex --model gpt-6.1-sol  # 폴백하면 누적
 steward review check --slug fix-login --cli agy --model agy-pro       # 리뷰 모델 확인
 # 리뷰 게이트: 통과 (fix-login) / 불통과 → 종료 코드 5 / 판단 불가 → 4
 cat review.md | steward review format                               # 꼭 고칠 것 / 개선할 것으로 정리
@@ -262,10 +300,12 @@ cat review.md | steward review format --slug fix-login             # 정리 결�
   | 모델 | 계열 | 등급 |
   | --- | --- | --- |
   | `claude-opus-5-5` | anthropic | 3 |
+  | `gpt-6.1-sol` | openai | 3 |
   | `gpt-6-sol` | openai | 3 |
   | `claude-sonnet-5-5` | anthropic | 2 |
   | `claude-haiku-5-5` | anthropic | 1 |
 
+  `gpt-6.1-sol`은 route의 codex 기본 모델입니다. `gpt-6-sol`(ChatGPT 계정 codex에서 미지원)은 이전 기본값이라 기존 기록을 판단할 수 있게 남겼습니다.
   agy는 실제 모델명이 정해지지 않아(`agy-run`은 실행 래퍼 이름) 넣지 않았습니다. 설정 `modelGrades`로 추가하세요.
 - **`review format`:** stdin이나 `--file`로 받은 리뷰 결과를 정리합니다. 입력은 `## 꼭 고칠 것`·`## 개선할 것` 표제어(단계 무관)가 있는 Markdown이거나, `{"mustFix": [...], "improve": [...]}` JSON입니다. 다른 표제어 아래 내용과 "없음" 항목은 버리고, 출력을 다시 넣어도 결과는 같습니다. 모델을 호출하지 않습니다. `--slug <slug>`를 주면 같은 결과를 상태 폴더 `notes/<slug>-review.md`에 덮어써 저장하고 `review_saved` 이벤트를 남깁니다. 새 관리 세션이 이 파일로 리뷰 결과를 이어받습니다.
 
@@ -383,7 +423,8 @@ internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)
 internal/worktree/  worktree 생성·목록·정리
 skills/steward/     Chief of Staff 스킬
 routing.md          배정표(사람이 읽는 기준)
-scripts/install.sh  macOS·Linux 설치
+scripts/install.sh  macOS·Linux 설치(steward + steward-open)
+scripts/steward-open  관리 세션·대시보드·워커를 Rex Beta/Ghostty 탭으로 여는 zsh 도우미
 docs/               설정 문서
 ```
 
