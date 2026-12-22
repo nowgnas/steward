@@ -41,6 +41,8 @@ type Session struct {
 	// superseded는 같은 cwd에 lastSeen이 더 최근인 관리 세션이 있다는 뜻이다.
 	// 이미 새 세션으로 옮겼는데 이전 세션 때문에 전환 권유가 반복되지 않도록 context_high·compact ctx에서 뺀다.
 	superseded bool
+	// recordMatched는 워커에 기록된 세션 id와 실제로 읽은 기록의 id가 같다는 뜻이다(no_output 억제 근거로만 씀).
+	recordMatched bool
 }
 
 // contextLimits는 사용률 색·Attention 기준(%)이다.
@@ -102,6 +104,7 @@ func (s *Snapshot) collectSessions(in Input, store *state.Store, workers []state
 				// 워커에 기록된 id로 찾지 못해 worktree 기준으로 다른 기록을 읽었을 수 있으므로 실제로 읽은 기록의 id를 쓴다.
 				if id := recordSessionID(cache, w.CLI, root, rec.Path); id != "" {
 					v.SessionID = id
+					v.recordMatched = w.Session != "" && id == w.Session
 				}
 			}
 		}

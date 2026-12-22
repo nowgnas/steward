@@ -35,6 +35,7 @@ const (
 	AttentionReviewGate  = "review_gate"  // 최근 리뷰 게이트 불통과·판단 불가
 	AttentionProcessGone = "process_gone" // 기록된 PID의 프로세스가 없음
 	AttentionStale       = "stale"        // 활성 상태인데 오래 갱신 없음
+	AttentionNoOutput    = "no_output"    // PID는 살아 있는데 headless 로그에 오래 출력 없음(멈춤 의심)
 	AttentionReview      = "review"       // 사람 리뷰 대기(에이전트 리뷰 reviewing은 올리지 않음)
 	AttentionContextHigh = "context_high" // 관리 세션 컨텍스트 사용률이 contextAttentionPercent 이상
 )
@@ -117,6 +118,10 @@ type Worker struct {
 	// Alive는 PID가 있을 때만 채운다.
 	Alive *bool `json:"alive,omitempty"`
 	Stale bool  `json:"stale"`
+	// SilentSeconds는 PID가 살아 있는 활성 워커의 마지막 활동(headless 로그·이 워커의 세션 기록 중 최근) 뒤 지난 시간이다.
+	// 실행 중인 headless 로그(worker start)가 없으면(worker run·terminal) 0이다. Silent는 그 시간이 유휴 기준을 넘었는지다.
+	SilentSeconds int64 `json:"silentSeconds,omitempty"`
+	Silent        bool  `json:"silent,omitempty"`
 	// Notes는 이 slug의 메모 파일 이름이다(notes/<slug>.md, notes/<slug>-*.md).
 	Notes []string `json:"notes,omitempty"`
 }
@@ -183,6 +188,9 @@ func Collect(ctx context.Context, in Input) Snapshot {
 		s.Workers = append(s.Workers, workerView(w, now, in.StaleIdle, alive))
 	}
 	s.collectSessions(in, store, workers, now)
+	for i := range s.Workers {
+		markSilent(&s.Workers[i], in.StateDir, now, in.StaleIdle, s.workerLastActive(s.Workers[i].Slug))
+	}
 
 	limits, err := store.ListLimits()
 	if err != nil {
@@ -307,6 +315,50 @@ func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive fu
 	return v
 }
 
+// markSilent는 PID가 살아 있는 활성 워커의 headless 로그가 staleIdle 넘게 바뀌지 않았으면 멈춤 의심으로 표시한다.
+// 살아 있는 워커는 갱신 시각으로 유휴 초과를 판단하지 않으므로(오래 걸리는 작업), 출력이 멈춘 것만 따로 본다.
+// 로그는 worker start(headless)만 남긴다. 같은 slug로 다시 띄운 worker run·terminal 워커가 이전 실행의 로그를
+// 물려받지 않도록, 마지막 시작 줄 뒤에 종료 줄이 있거나(끝난 실행) 시작 줄이 이 워커 기록보다 먼저 쓰였으면
+// (지웠다 다시 만든 기록) 이번 실행의 로그가 아닌 것으로 본다.
+// UpdatedAt은 실행 중에도 상태·모델 변경, 세션 id 기록으로 바뀌므로 판단에 쓰지 않는다. 마지막 활동은
+// 로그 mtime과 이 워커의 세션 기록(sessionActive, claude -p·cursor는 텍스트를 끝에 몰아 씀) 중 최근 것이다.
+func markSilent(v *Worker, stateDir string, now time.Time, staleIdle time.Duration, sessionActive *time.Time) {
+	if v.Alive == nil || !*v.Alive || !worker.Active(v.Status) || stateDir == "" || staleIdle <= 0 {
+		return
+	}
+	path := config.WorkerLogPath(stateDir, v.Slug)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	run, err := worker.ReadLogRun(path, v.Slug)
+	if err != nil || !run.Running {
+		return
+	}
+	// 시작 줄 시각은 분 단위라 같은 분에 만든 기록과 비교할 수 있게 기록 시각도 분 단위로 내린다.
+	if !run.StartedAt.IsZero() && run.StartedAt.Before(v.CreatedAt.Truncate(time.Minute)) {
+		return
+	}
+	last := info.ModTime()
+	if sessionActive != nil && sessionActive.After(last) {
+		last = *sessionActive
+	}
+	silent := now.Sub(last)
+	v.SilentSeconds = nonNegative(silent)
+	v.Silent = silent > staleIdle
+}
+
+// workerLastActive는 slug 워커의 세션 기록 마지막 활동 시각이다. 워커에 기록된 세션 id의 기록을 읽은 경우만
+// 돌려준다(worktree 기준으로 추정한 다른 기록의 활동으로 무출력을 가리지 않게). 아니면 nil.
+func (s *Snapshot) workerLastActive(slug string) *time.Time {
+	for _, v := range s.Sessions {
+		if v.Role == RoleWorker && v.Slug == slug && v.recordMatched {
+			return v.LastActive
+		}
+	}
+	return nil
+}
+
 func nonNegative(d time.Duration) int64 {
 	if d < 0 {
 		return 0
@@ -387,6 +439,15 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 		if w.Stale {
 			add(AttentionStale, w.Slug, fmt.Sprintf("%s for %s without update", worker.StatusLabel(w.Status), worker.FormatIdle(time.Duration(w.IdleSeconds)*time.Second)),
 				fmt.Sprintf("Check the worker session, then run: steward worker update %s --status <running|reviewing|review|blocked|done>", w.Slug))
+		}
+	}
+	for _, w := range s.Workers {
+		if w.Silent {
+			next := fmt.Sprintf("Check logs/%s.log; if hung, stop PID %d, then run: steward worker update %s --status blocked", w.Slug, w.PID, w.Slug)
+			if w.Status == worker.StatusBlocked {
+				next = fmt.Sprintf("Check logs/%s.log; if hung, stop PID %d (already blocked)", w.Slug, w.PID)
+			}
+			add(AttentionNoOutput, w.Slug, fmt.Sprintf("PID %d alive but no output for %s (headless log)", w.PID, worker.FormatIdle(time.Duration(w.SilentSeconds)*time.Second)), next)
 		}
 	}
 	for _, w := range s.Workers {

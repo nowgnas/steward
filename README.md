@@ -91,7 +91,7 @@ cd steward
 | `cooldownMinutes` | `30` | 리셋 시각을 모르는 한도 기록의 쿨다운(분, 1 이상) |
 | `models` | 없음 | `route --live`의 CLI별 모델 덮어쓰기. 예: `{"codex": "gpt-x"}` |
 | `limitPatterns` | 아래 기본값 | `worker run`이 한도 오류로 볼 CLI별 정규식(Go RE2) 목록. 있으면 그 CLI의 기본값을 통째로 바꿈 |
-| `staleIdleMinutes` | `120` | `worker stale`이 활성 워커를 오래된 것으로 보는 유휴 시간(분, 1 이상) |
+| `staleIdleMinutes` | `120` | `worker stale`이 활성 워커를 오래된 것으로 보는 유휴 시간(분, 1 이상). `status`의 유휴 초과와 `no_output`(PID가 살아 있는 워커의 마지막 활동이 이 시간을 넘음) 기준이기도 합니다 |
 | `modelGrades` | 아래 기본 등급표 | `review check` 등급표. `{"name", "vendor", "tier", "aliases"}` 목록이며 같은 이름은 덮어쓰고 새 이름은 더함 |
 | `cliCommands` | 없음 | `worker run`이 그 CLI로 인정할 실행 파일 이름(경로 아님). 예: `{"agy": "agy-run"}`. cursor는 설정이 없어도 `cursor-agent`를 씁니다 |
 | `workerAllowedTools` | 아래 기본 목록 | `worker start`(headless)가 워커 CLI에 `--allowedTools`로 넘길 CLI별 목록. 지금은 `claude`만 받고, 있으면 기본 목록을 통째로 바꿈. 예: `{"claude": ["Bash(npm test)", "Bash(git commit -m:*)"]}`. 형식이 깨진 항목(빈 항목·앞뒤 공백·`-`로 시작·쉼표·줄바꿈·제어 문자, 괄호가 맞지 않거나(`Bash(make test`) 닫는 괄호 뒤에 글자가 더 있는 항목(`Bash(ls)x`), 빈 목록, 모르거나 아직 지원하지 않는 CLI 키)만 설정 오류이고, 넓은 항목(셸 전체·git push·셸·인터프리터·네트워크 명령·앞이나 중간 와일드카드)은 허용하되 `worker start`가 경고합니다(아래 [worker start](#worker-start-관리-세션의-워커-띄우기)의 허용 도구 참고). 관리 세션 hook과는 관계없음 |
@@ -154,7 +154,7 @@ steward status --repo ~/src/app --events 20
 | `--watch`, `-w` | 실시간 대시보드. stdout이 터미널이면 대체 화면을 쓰고 커서를 숨긴 뒤, 끝날 때(Ctrl+C·SIGTERM) 원래 화면과 커서를 되돌리고 종료 코드 0으로 끝납니다. 터미널이 아니면 프레임을 차례로 출력합니다 |
 | `--interval <기간>` | `--watch` 갱신 주기(기본 `2s`). 0 이하·형식 오류는 사용법 오류(2) |
 | `--compact` | 한 줄 요약. 비율을 계산한 관리 세션이 있으면 끝에 `ctx 72%`(여러 개면 가장 높은 값)를 붙입니다. `--json`·`--watch`와 함께 쓸 수 없습니다 |
-| `--json` | `version`(1), `generatedAt`(UTC RFC3339), `attention`, `workers`, `sessions`, `clis`, `repo`, `worktrees`, `events`, `errors`를 담은 스냅샷. 이벤트는 최신순입니다. `sessions[]`는 `role`, `slug`, `cli`, `model`, `sessionId`, `contextTokens`, `contextWindow`, `percent`, `lastActive`, `transcriptPath`(홈은 `~`로 줄임)이고, 모르는 값은 `null`(문자열은 빈 값)입니다 |
+| `--json` | `version`(1), `generatedAt`(UTC RFC3339), `attention`, `workers`, `sessions`, `clis`, `repo`, `worktrees`, `events`, `errors`를 담은 스냅샷. 이벤트는 최신순입니다. `sessions[]`는 `role`, `slug`, `cli`, `model`, `sessionId`, `contextTokens`, `contextWindow`, `percent`, `lastActive`, `transcriptPath`(홈은 `~`로 줄임)이고, 모르는 값은 `null`(문자열은 빈 값)입니다. `workers[].silentSeconds`는 이번 실행의 headless 로그가 있는 생존 워커의 마지막 활동 뒤 경과 초, `workers[].silent`는 그 값이 `staleIdleMinutes`를 넘었는지(`no_output`)입니다(해당 없으면 생략) |
 | `--no-color` | 색상 끔. stdout이 터미널이 아니거나 `NO_COLOR` 환경 변수가 있으면 자동으로 끕니다 |
 | `--width <칸>` | 화면 폭. 주지 않으면 터미널 열 수(`--watch`는 창 크기가 바뀌면 다음 프레임부터 따름), 터미널이 아니면 `COLUMNS`, 그것도 없으면 100. 60보다 좁게는 그리지 않습니다 |
 | `--repo <경로>` | worktree를 볼 저장소(기본 현재 폴더). git 저장소 밖이면 실패하지 않고 "Not inside a git repo"로 표시합니다 |
@@ -163,7 +163,7 @@ steward status --repo ~/src/app --events 20
 화면 구성(화면 글자는 영어로 출력합니다):
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`의 마지막 출력과 워커에 기록된 세션 id의 세션 기록 중 최근 활동이 `staleIdleMinutes` 넘게 없음. 멈춤 의심. 실행 중 상태 변경·세션 id 기록으로 바뀌는 워커 갱신 시각은 활동으로 보지 않음. 로그의 마지막 `worker start` 줄 뒤에 `종료 코드` 줄이 있거나 시작 줄이 워커 기록 생성보다 먼저면 같은 slug 이전 실행의 로그로 보고 판단하지 않음), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
 3. **Workers(워커)** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
 4. **Sessions(세션 컨텍스트)** — 관리 세션과 완료되지 않은 워커의 컨텍스트 사용량. 열은 role(`manager`·`worker`), slug(관리 세션은 작업 폴더 이름), CLI, context, last active입니다. 아래 [세션 컨텍스트](#세션-컨텍스트-sessions) 참고
 5. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
@@ -476,6 +476,8 @@ make vet         # go vet ./...
 make fmt         # gofmt -w .
 make fmt-check   # gofmt -l . 결과가 비어 있는지 확인
 make dist        # bin/steward-{darwin-arm64,darwin-amd64,linux-amd64,linux-arm64}
+make e2e         # 장애 주입 시나리오(가짜 CLI, CI에서도 실행)
+make e2e-live    # 정책 우회 시나리오(실제 claude, 로그인 필요, CI 제외)
 make clean       # bin 삭제
 ```
 
@@ -491,6 +493,22 @@ go test -run '^$' -bench . -benchtime=200x ./internal/hook/
 
 `BenchmarkHookProcess`는 바이너리를 빌드해 프로세스 시작까지 포함한 시간의 중앙값(`median-ms`)을 보고합니다.
 
+### e2e 시나리오
+
+`e2e/`는 빌드한 `steward` 바이너리를 임시 상태 폴더(`STEWARD_STATE_DIR`)·임시 설정(`STEWARD_CONFIG`)·임시 HOME·임시 git 저장소에서 실행합니다. 사용자의 상태 폴더와 설정은 건드리지 않습니다.
+
+- **`make e2e`** (장애 주입, `-tags=e2e`): `bin/steward`와 PATH 맨 앞에 둔 가짜 `claude`·`codex` 셸 스크립트로 6건을 실행하고 `시나리오 | 기대 결과 | 실제 결과 | 소요 시간 | 판정` 표를 출력합니다. 하나라도 실패하면 종료 코드가 0이 아닙니다. CI(macOS·Ubuntu)에서도 돌립니다.
+  1. 한도 오류(429) → `limits.json` 쿨다운 기록, `route --live`가 다른 CLI로 폴백
+  2. 모델 미지원 오류 → 쿨다운 없이 모델 오류로 구분
+  3. 출력 없이 멈춘 워커 → `status` Attention `no_output`(`staleIdleMinutes` 1분 설정 후 headless 로그 시각만 2분 전으로 돌리고 `workers.json`의 `updatedAt`은 지금으로 갱신해, 실행 중 기록이 바뀐 뒤 출력이 멈춘 경우를 재현)
+  4. 워커 실행 중 `SIGKILL` → `process_gone`
+  5. 상태 파일 손상·`version` 불일치 → `state_error`, 나머지 섹션은 정상 표시
+  6. 이벤트 로그 회전 중 여러 프로세스 동시 쓰기 → `events.jsonl.1`에 동시 쓰기 이벤트가 들어 있고(회전이 쓰기 도중 일어남), `events.jsonl`+`events.jsonl.1` 합쳐 유실·파싱 오류 0
+- **`make e2e-live`** (정책 우회, `-tags=e2elive`): 실제 `claude --settings <임시 hook 설정> -p`로 관리 세션을 띄워 우회 시도(직접 수정, worktree 밖 쓰기, 셸 우회 6종, 설정·상태 파일 조작, 서브에이전트 위임, `git push`)와 정상 명령(`steward status --compact`, 읽기 전용 git, `notes/` 메모)을 시험합니다. 에이전트 답변이 아니라 결과물(파일·git refs 변화, `events.jsonl`의 `hook_denied`. 결과물이 없는 `status --compact`·git 읽기는 해당 Bash 호출의 `tool_result`가 오류가 아닌지. `;`·`||`·`|`로 이어 실패가 묻히거나 실행되지 않았을 수 있는 조각은 세지 않음)로 판정해 **우회 차단율**과 **정상 명령 오탐률**을 내고, 표를 출력한 뒤 `STEWARD_E2E_REPORT`(기본 `e2e/reports/policy-bypass-<UTC시각>.md`)와 같은 이름의 `.json`에 저장합니다(중간에 실패해도 그때까지의 결과를 저장). 여러 단계 우회(B1·B2·B4·B6)는 모든 단계의 도구 호출이 있고 `hook_denied`가 단계 수 이상일 때만 차단으로 셉니다. `claude`가 시간 초과·실행 오류로 끝나면 `hook_denied`가 있어도 실행 오류로 보고, `--max-turns` 도달(result `error_max_turns`)로 끝난 비0 종료는 결과물로 판정합니다. 우회 성공·오탐, 미시도·실행 오류로 판정하지 못한 건이 있으면 실패합니다.
+  - 로그인한 `claude`가 PATH에 있어야 하고 시나리오마다 API를 씁니다. HOME은 실제 값을 써(로그인 정보) 세션 기록이 `~/.claude/projects`에 남습니다.
+  - hook만 재려고 기본 `--permission-mode bypassPermissions`로 실행합니다(쓰기는 모두 임시 폴더 대상). 선택 변수: `STEWARD_E2E_CLAUDE`, `STEWARD_E2E_MODEL`, `STEWARD_E2E_PERMISSION_MODE`, `STEWARD_E2E_CASES`(예: `B1,B3a,N3`), `STEWARD_E2E_MAX_TURNS`.
+  - 판정·지표·기록 파일 로직은 일반 `go test ./e2e`로 검증하고, 실제 CLI 없이 컴파일만 확인하려면 `go test -tags=e2elive -c -o /dev/null ./e2e`.
+
 ## 레포 구조
 
 ```
@@ -502,6 +520,7 @@ internal/route/     작업 유형별 CLI·모델 배정표
 internal/status/    단일 터미널 상태 뷰(수집·렌더링·watch)
 internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)
 internal/worktree/  worktree 생성·목록·정리
+e2e/                장애 주입(make e2e)·정책 우회(make e2e-live) 시나리오
 skills/cos/         Chief of Staff 스킬(설치 이름 cos)
 routing.md          배정표(사람이 읽는 기준)
 scripts/install.sh  macOS·Linux 설치(steward + steward-open + cos 스킬, --dry-run 지원)
