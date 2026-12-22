@@ -593,7 +593,9 @@ func (m *Manager) activeWorker(w Info) string {
 			recPath = real
 		}
 		if (recPath != "" && recPath == path) || (rec.RepoRoot == m.mainRoot && rec.Branch == w.Branch) {
-			return fmt.Sprintf("skipped: worker %s is %s", rec.Slug, rec.Status)
+			// 머지 뒤 워커 기록을 done으로 바꾸지 않으면 계속 건너뛰므로 다음 행동을 함께 알린다.
+			return fmt.Sprintf("skipped: worker %s is %s — if it has finished, mark it done with 'steward worker update %s --status done'",
+				rec.Slug, rec.Status, rec.Slug)
 		}
 	}
 	return ""

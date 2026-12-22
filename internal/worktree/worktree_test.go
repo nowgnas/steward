@@ -701,7 +701,8 @@ func TestCleanSkipsMergedWithActiveWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip ||
-		!strings.Contains(rep.Items[0].Reason, "worker worked is review") {
+		!strings.Contains(rep.Items[0].Reason, "worker worked is review") ||
+		!strings.Contains(rep.Items[0].Reason, "steward worker update worked --status done") {
 		t.Fatalf("실행 중인 워커의 머지된 worktree는 건너뛰어야 함: %+v", rep.Items)
 	}
 	if _, err := os.Stat(p); err != nil {
