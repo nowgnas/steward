@@ -83,7 +83,7 @@ func CheckCommand(cli string, argv []string, commands map[string]string) error {
 			return fmt.Errorf("%w: %s 옵션은 쓸 수 없습니다. 워커는 확인한 worktree에서만 일합니다(--dir로 지정)", ErrCommandNotAllowed, f)
 		}
 	}
-	return nil
+	return checkSessionArgs(cli, argv[1:])
 }
 
 // dirFlags는 CLI별로 작업 폴더를 바꾸거나 다른 폴더 접근을 여는 옵션이다(각 CLI --help 기준).
