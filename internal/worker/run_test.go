@@ -126,7 +126,7 @@ func TestCheckCommand(t *testing.T) {
 		{"claude", "claude", "-p", "x", "--permission-mode", "acceptEdits"},
 		{"claude", "claude", "-c"},
 		{"agy", "agy"},
-		{"agy", "agy-run", "--task"},
+		{"agy", "agy-run", "-p", "x"},
 	}
 	for _, c := range ok {
 		if err := CheckCommand(c[0], c[1:], aliases); err != nil {
