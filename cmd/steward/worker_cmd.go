@@ -445,7 +445,10 @@ func (a app) workerIntervene(args []string) int {
 	note := fs.String("note", "", "")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil || len(rest) != 1 {
-		return a.usage("worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]")
+		return a.usage("worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>] (--note에 경로·비밀을 넣지 마세요)")
+	}
+	if *kind == "" {
+		return a.usage("--kind가 필요합니다")
 	}
 	switch *kind {
 	case "test", "commit", "fix", "rerun", "other":

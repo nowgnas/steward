@@ -506,19 +506,18 @@ in registration order. Earlier retained events supply lifecycle context; counter
 count events inside the window. Missing registrations cannot be reconstructed.
 Rotation limits history: these are recorded observations, not a complete audit.
 
-- `added`: registration time. `lead(s)`: first registration to first `done`, or `-`.
+- `added`: registration time. `lead`: first registration to first `done`, or `-`.
   Completion count and median/max lead time use first completions in the window.
 - `runs` / `failed`: run starts / failed runs. Failure rate is failures divided by
-  starts in the window (0 when there are no starts); runs crossing boundaries can
+  (starts + start failures) in the window (0 when the denominator is zero); runs crossing boundaries can
   skew this ratio.
-- `rework`: `review` or `reviewing` to `running` transitions. Rework ratio is the
-  fraction of displayed tasks with at least one such transition in the window.
+- `rework`: `review`, `reviewing`, or `done` to `running` transitions. Rework ratio is the
+  fraction of tasks registered in the window with at least one such transition in the window.
 - `blocked`: transitions into `blocked`. `reviews`: `review_saved` events.
-- `interventions`: counts by kind. `run(s)`: summed recorded run durations in seconds
-  for runs ending in the window; older events without durations contribute zero.
-- `cleaned`: latest retained merge/fresh cleanup result (`merged`, `fresh`), or `-`.
-  Pruning alone does not establish a merge result.
-- Summary also counts hook denials by category and cooldowns by CLI.
+- `interventions`: counts by kind. `run`: summed recorded run durations (ShortDuration)
+  for runs ending in the window; missing durations display `-`.
+- `cleaned`: latest retained cleanup result (`merged`, `fresh`, `prune`), or `-`.
+- Summary also counts hook denials by category and tool and cooldowns by CLI.
 
 When a person or managing session performs work because a worker could not,
 record it with `steward worker intervene <slug> --kind <test|commit|fix|rerun|other>`.
@@ -528,3 +527,23 @@ ellipsis. Never include secrets, paths, or command text in notes. Hook denial ev
 contain only a tool identifier and category; recording is best effort and never
 waits for the event lock. Run end events include `durationSec`; applied worktree
 cleanup records successful removals and pruning only.
+
+### report 지표와 보존 범위
+
+`report`의 기간은 `[from, to)`이며 `--from`만 주면 `--to`는 현재 시각이다.
+화면 시각과 기간은 KST, JSON은 UTC RFC3339로 표시한다. 리드타임은
+`worker_added`부터 첫 `done`까지이며, 이후 `running` 복귀도 재작업으로 센다.
+ReworkRatio 분모는 기간 안에 `worker_added`가 있는 작업 수다.
+`worker_removed` 뒤의 이벤트는 다음 `worker_added` 전까지 어느 작업에도 붙이지 않는다.
+실행 시작 실패는 별도로 세며 실행 실패율은 실패 수 / (시작된 실행 수 + 시작 실패 수)다.
+실행 시간 필드가 없는 예전 기록은 화면에 `-`로 표시한다.
+
+이벤트 로그는 회전하므로 지표는 남아 있는 기록 기준이다. 결과의 `oldestEventAt`은
+가장 오래된 보존 이벤트 시각이며 기간 시작이 그보다 앞서면 경고한다.
+hook 기록은 잠금 충돌이나 파일 오류로 빠질 수 있으므로 **hook 차단 수는 하한값**이다.
+설정 오류 때는 hook 차단 이벤트를 기록하지 않는다. hook 차단은 report에서 사유와 도구별로
+집계하며 status 최근 목록에서는 제외한다.
+
+`worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]`로
+수동 개입을 남긴다. `--kind`는 필수이며 **`--note`에 경로·비밀을 넣지 마세요**.
+명령 원문이나 민감한 내용도 기록하지 않는다.

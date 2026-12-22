@@ -336,7 +336,7 @@ func eventColor(e state.Event) string {
 
 func eventSummary(e state.Event) string {
 	var parts []string
-	for _, s := range []string{e.CLI, e.Status, e.Detail} {
+	for _, s := range []string{e.CLI, e.Status, e.Tool, e.Kind, e.Detail} {
 		if s != "" {
 			parts = append(parts, s)
 		}

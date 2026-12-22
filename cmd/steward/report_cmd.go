@@ -2,12 +2,15 @@ package main
 
 import (
 	"fmt"
-	"github.com/nowgnas/steward/internal/config"
-	"github.com/nowgnas/steward/internal/report"
-	"github.com/nowgnas/steward/internal/state"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nowgnas/steward/internal/config"
+	"github.com/nowgnas/steward/internal/report"
+	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/status"
 )
 
 func (a app) runReport(args []string) int {
@@ -45,7 +48,9 @@ func (a app) runReport(args []string) int {
 		if err != nil {
 			return a.usage("invalid --from")
 		}
-		to, err = time.Parse(time.RFC3339, *toArg)
+		if *toArg != "" {
+			to, err = time.Parse(time.RFC3339, *toArg)
+		}
 		if err != nil || !from.Before(to) {
 			return a.usage("invalid --to")
 		}
@@ -58,24 +63,57 @@ func (a app) runReport(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	r := report.Build(events, from, to)
+	r := report.Build(events, from.UTC(), to.UTC())
 	if *asJSON {
 		return a.writeJSON(r)
 	}
 	a.printReport(r)
 	return exitOK
 }
+
+var reportKST = time.FixedZone("KST", 9*60*60)
+
+func reportTime(t time.Time) string { return t.In(reportKST).Format("01-02 15:04") }
+func counts(m map[string]int) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := []string{}
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s %d", k, m[k]))
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
+}
+func duration(sec float64) string {
+	return status.ShortDuration(time.Duration(sec * float64(time.Second)))
+}
 func (a app) printReport(r report.Report) {
-	fmt.Fprintf(a.stdout, "Report %s — %s\n", r.From.Format(time.RFC3339), r.To.Format(time.RFC3339))
-	rows := [][]string{{"slug", "added", "lead(s)", "runs", "failed", "rework", "blocked", "reviews", "interventions", "run(s)", "cleaned"}}
+	fmt.Fprintf(a.stdout, "Report %s — %s (KST)\n", reportTime(r.From), reportTime(r.To))
+	if r.OldestEventAt != nil && r.From.Before(*r.OldestEventAt) {
+		fmt.Fprintf(a.stdout, "경고: 기간 시작이 가장 오래된 보존 이벤트(%s KST)보다 앞섭니다. 회전 등으로 기록이 누락되었을 수 있습니다.\n", reportTime(*r.OldestEventAt))
+	}
+	rows := [][]string{{"slug", "added", "lead", "runs", "failed", "start failed", "rework", "blocked", "reviews", "interventions", "run", "cleaned"}}
 	for _, t := range r.Tasks {
-		lead := "-"
+		lead, run := "-", "-"
 		if t.LeadTimeSec != nil {
-			lead = fmt.Sprintf("%.1f", *t.LeadTimeSec)
+			lead = duration(*t.LeadTimeSec)
 		}
-		rows = append(rows, []string{t.Slug, t.AddedAt.Format(time.RFC3339), lead, fmt.Sprint(t.Runs), fmt.Sprint(t.Failures), fmt.Sprint(t.Rework), fmt.Sprint(t.Blocked), fmt.Sprint(t.Reviews), fmt.Sprint(t.Interventions), fmt.Sprintf("%.3f", t.DurationSec), t.Cleaned})
+		if t.HasDuration {
+			run = duration(t.DurationSec)
+		}
+		rows = append(rows, []string{t.Slug, reportTime(t.AddedAt), lead, fmt.Sprint(t.Runs), fmt.Sprint(t.Failures), fmt.Sprint(t.StartFailures), fmt.Sprint(t.Rework), fmt.Sprint(t.Blocked), fmt.Sprint(t.Reviews), counts(t.Interventions), run, t.Cleaned})
 	}
 	writeTable(a.stdout, rows)
 	s := r.Summary
-	fmt.Fprintf(a.stdout, "\nCompleted: %d  Lead median/max(s): %.1f/%.1f  Rework ratio: %.2f  Run failure rate: %.2f\nInterventions: %v\nHook denied: %v\nCLI cooldowns: %v\n", s.Completed, s.MedianLeadTimeSec, s.MaxLeadTimeSec, s.ReworkRatio, s.RunFailureRate, s.Interventions, s.HookDenied, s.CLICooldowns)
+	median, max := "-", "-"
+	if s.Completed > 0 {
+		median = duration(s.MedianLeadTimeSec)
+		max = duration(s.MaxLeadTimeSec)
+	}
+	fmt.Fprintf(a.stdout, "\nCompleted: %d  Lead median/max: %s/%s  Rework ratio: %.2f  Run failure rate: %.2f  Start failures: %d\nInterventions: %s\nHook denied: %s\nHook denied by tool: %s\nCLI cooldowns: %s\n", s.Completed, median, max, s.ReworkRatio, s.RunFailureRate, s.StartFailures, counts(s.Interventions), counts(s.HookDenied), counts(s.HookDeniedByTool), counts(s.CLICooldowns))
 }

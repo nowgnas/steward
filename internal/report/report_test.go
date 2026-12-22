@@ -2,11 +2,12 @@ package report
 
 import (
 	"encoding/json"
-	"github.com/nowgnas/steward/internal/state"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/nowgnas/steward/internal/state"
 )
 
 func TestLifecycle(t *testing.T) {
@@ -66,5 +67,31 @@ func TestLifecycle(t *testing.T) {
 	r = Build(nil, base, base.Add(time.Minute))
 	if len(r.Tasks) != 0 || r.Tasks == nil || r.Summary.Completed != 0 {
 		t.Fatal(r)
+	}
+}
+
+func TestLifecycleBoundariesAndStartFailures(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	events := []state.Event{}
+	add := func(n int, typ, status, detail string) {
+		events = append(events, state.Event{At: base.Add(time.Duration(n) * time.Minute), Slug: "job", Type: typ, Status: status, Detail: detail})
+	}
+	add(0, state.EventWorkerAdded, "running", "")
+	add(1, state.EventWorkerUpdated, "done", "")
+	add(2, state.EventWorkerUpdated, "running", "")
+	add(3, state.EventWorkerRunFailed, "", "start failed")
+	add(4, state.EventWorkerRunStarted, "", "")
+	add(5, state.EventWorkerRunCompleted, "", "")
+	add(6, state.EventWorkerRemoved, "", "")
+	add(7, state.EventWorkerRunFailed, "", "start failed")
+	add(8, state.EventWorkerAdded, "running", "")
+	add(9, state.EventWorktreeCleaned, "", "prune")
+	r := Build(events, base, base.Add(time.Hour))
+	if len(r.Tasks) != 2 || r.Tasks[0].Rework != 1 || *r.Tasks[0].LeadTimeSec != 60 || r.Tasks[0].HasDuration || r.Summary.StartFailures != 1 || r.Summary.RunFailureRate != 0.5 || r.Summary.ReworkRatio != 0.5 || r.Tasks[1].Cleaned != "prune" || r.OldestEventAt == nil {
+		t.Fatalf("%+v %+v", r, r.Tasks)
+	}
+	r = Build(events, base.Add(time.Minute), base.Add(time.Hour))
+	if r.Summary.ReworkRatio != 0 {
+		t.Fatal(r.Summary)
 	}
 }

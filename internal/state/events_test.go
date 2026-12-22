@@ -256,3 +256,10 @@ func TestTryAppendEventBusy(t *testing.T) {
 		t.Fatal("waited for event lock")
 	}
 }
+
+func TestDurationPresence(t *testing.T) {
+	events := parseEvents([]byte("{\"version\":1,\"type\":\"worker_run_completed\"}\n{\"version\":1,\"type\":\"worker_run_completed\",\"durationSec\":0}\n"))
+	if len(events) != 2 || events[0].DurationKnown || !events[1].DurationKnown {
+		t.Fatal(events)
+	}
+}

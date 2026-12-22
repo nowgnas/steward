@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nowgnas/steward/internal/config"
+	"github.com/nowgnas/steward/internal/state"
 )
 
 type fixtureEnv struct {
@@ -517,5 +518,38 @@ func TestDeniedEventPrivacyAndFailure(t *testing.T) {
 	e.cfg.StateDir = file
 	if got := runHook(input, e.cfg, nil); got != DenyOutput {
 		t.Fatal(got)
+	}
+}
+
+func TestRecordingPanicAfterOutput(t *testing.T) {
+	for _, input := range []string{`{"tool_name":"Write","tool_input":{"file_path":"/repo/secret"}}`, `{"tool_name":"Read"}`} {
+		var out bytes.Buffer
+		called := false
+		run(strings.NewReader(input), &out, func() (config.Config, error) { return config.Config{StateDir: t.TempDir()}, nil }, func(_ config.Config, _ state.Event) {
+			called = true
+			if out.String() != DenyOutput {
+				t.Fatal("recorded before decision output")
+			}
+			panic("recording failure")
+		})
+		if strings.Contains(input, "Write") {
+			if !called || out.String() != DenyOutput {
+				t.Fatal(out.String())
+			}
+		} else if called || out.Len() != 0 {
+			t.Fatal("allow changed")
+		}
+	}
+}
+
+func TestConfigErrorDoesNotRecord(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "absent")
+	var out bytes.Buffer
+	run(strings.NewReader(`{"tool_name":"Write"}`), &out, func() (config.Config, error) { return config.Config{StateDir: dir}, errors.New("bad config") }, func(config.Config, state.Event) { t.Fatal("config error recorded") })
+	if out.String() != DenyOutput {
+		t.Fatal(out.String())
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }

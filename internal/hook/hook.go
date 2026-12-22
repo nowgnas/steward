@@ -46,6 +46,10 @@ type Input struct {
 // Run은 stdin의 PreToolUse JSON을 판정하고, 차단이면 DenyOutput을 stdout에 쓴다.
 // 어떤 경우에도 오류로 끝나지 않는다(종료 코드는 항상 0이어야 한다).
 func Run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, error)) {
+	run(stdin, stdout, loadConfig, appendDenial)
+}
+
+func run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, error), record func(config.Config, state.Event)) {
 	allow := false
 	var cfg config.Config
 	var raw []byte
@@ -55,34 +59,8 @@ func Run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, er
 			allow = false
 		}
 		if !allow {
-			if cfg.StateDir == "" {
-				cfg.StateDir, _ = config.ResolveStateDir()
-			}
-			if cfg.StateDir != "" {
-				var in Input
-				_ = json.Unmarshal(raw, &in)
-				tool := "unknown"
-				if safeToolName(in.ToolName) {
-					tool = in.ToolName
-					if detail != "config_error" {
-						detail = "unknown_tool"
-					}
-				}
-				configError := detail == "config_error"
-				if _, ok := writeTools[in.ToolName]; ok {
-					tool = in.ToolName
-					detail = "write_tool"
-				}
-				if in.ToolName == "Bash" {
-					tool = "Bash"
-					detail = "bash_unknown"
-				}
-				if configError {
-					detail = "config_error"
-				}
-				_ = state.Open(cfg.StateDir).TryAppendEvent(state.Event{Type: state.EventHookDenied, Tool: tool, Detail: detail})
-			}
-			io.WriteString(stdout, DenyOutput) //nolint:errcheck // 쓸 수 없으면 할 수 있는 일이 없다
+			io.WriteString(stdout, DenyOutput) //nolint:errcheck
+			recordDenial(cfg, raw, detail, record)
 		}
 	}()
 
@@ -97,6 +75,34 @@ func Run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, er
 		return
 	}
 	allow = Decide(raw, cfg, cfgErr)
+}
+
+// recordDenial isolates all best-effort recording from the decision output.
+func recordDenial(cfg config.Config, raw []byte, detail string, appendEvent func(config.Config, state.Event)) {
+	defer func() { _ = recover() }()
+	if detail == "config_error" || cfg.StateDir == "" {
+		return
+	}
+	var in Input
+	_ = json.Unmarshal(raw, &in)
+	tool := "unknown"
+	if safeToolName(in.ToolName) {
+		tool = in.ToolName
+		detail = "unknown_tool"
+	}
+	if _, ok := writeTools[in.ToolName]; ok {
+		tool = in.ToolName
+		detail = "write_tool"
+	}
+	if in.ToolName == "Bash" {
+		tool = "Bash"
+		detail = "bash_unknown"
+	}
+	appendEvent(cfg, state.Event{Type: state.EventHookDenied, Tool: tool, Detail: detail})
+}
+
+func appendDenial(cfg config.Config, e state.Event) {
+	_ = state.Open(cfg.StateDir).TryAppendEvent(e)
 }
 
 // Decide는 원본 입력과 설정 로드 결과로 허용 여부를 정한다.

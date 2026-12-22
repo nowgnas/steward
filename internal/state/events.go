@@ -46,16 +46,17 @@ const (
 
 // Event는 events.jsonl의 한 줄이다. 소스 코드·토큰·로컬 경로는 넣지 않는다(Detail은 짧은 비민감 요약).
 type Event struct {
-	Tool        string    `json:"tool,omitempty"`
-	Kind        string    `json:"kind,omitempty"`
-	DurationSec float64   `json:"durationSec,omitempty"`
-	Version     int       `json:"version"`
-	At          time.Time `json:"at"`
-	Type        string    `json:"type"`
-	Slug        string    `json:"slug,omitempty"`
-	CLI         string    `json:"cli,omitempty"`
-	Status      string    `json:"status,omitempty"`
-	Detail      string    `json:"detail,omitempty"`
+	Version       int       `json:"version"`
+	DurationKnown bool      `json:"-"`
+	Tool          string    `json:"tool,omitempty"`
+	Kind          string    `json:"kind,omitempty"`
+	DurationSec   float64   `json:"durationSec,omitempty"`
+	At            time.Time `json:"at"`
+	Type          string    `json:"type"`
+	Slug          string    `json:"slug,omitempty"`
+	CLI           string    `json:"cli,omitempty"`
+	Status        string    `json:"status,omitempty"`
+	Detail        string    `json:"detail,omitempty"`
 }
 
 // AppendEvent는 이벤트 한 줄을 events.jsonl 끝에 더한다. At이 비면 지금(UTC, 초 단위)을 쓴다.
@@ -183,4 +184,22 @@ func oneLine(s string, n int) string {
 		return string(r)
 	}
 	return string(r[:n]) + "…"
+}
+
+// UnmarshalJSON preserves whether legacy events actually supplied a duration.
+func (e *Event) UnmarshalJSON(data []byte) error {
+	type eventAlias Event
+	var v struct {
+		*eventAlias
+		Duration *float64 `json:"durationSec"`
+	}
+	v.eventAlias = (*eventAlias)(e)
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	e.DurationKnown = v.Duration != nil
+	if v.Duration != nil {
+		e.DurationSec = *v.Duration
+	}
+	return nil
 }

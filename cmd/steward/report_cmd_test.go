@@ -95,8 +95,26 @@ func TestReportFixtureOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, err := runApp("", "report", "--from", "2026-01-01T00:00:00Z", "--to", "2026-01-02T00:00:00Z")
-	if code != 0 || !strings.Contains(out, "Completed: 1") || !strings.Contains(out, "10.0/10.0") {
+	if code != 0 || !strings.Contains(out, "Completed: 1") || !strings.Contains(out, "<1m/<1m") {
 		t.Fatalf("%s %s", out, err)
 	}
 	t.Log("\n" + out)
+}
+
+func TestReportFormattingAndFromOnly(t *testing.T) {
+	isolate(t)
+	if got := counts(map[string]int{"test": 2, "commit": 1}); got != "commit 1, test 2" {
+		t.Fatal(got)
+	}
+	if counts(nil) != "-" || duration(6120) != "1h42m" {
+		t.Fatal("format")
+	}
+	code, out, err := runApp("", "report", "--from", "2026-01-01T09:00:00+09:00", "--json")
+	if code != 0 || !strings.Contains(out, `"from":"2026-01-01T00:00:00Z"`) {
+		t.Fatalf("%d %s %s", code, out, err)
+	}
+	code, _, err = runApp("", "worker", "intervene", "job")
+	if code == 0 || !strings.Contains(err, "--kind가 필요합니다") {
+		t.Fatal(code, err)
+	}
 }
