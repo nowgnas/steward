@@ -14,11 +14,15 @@ const (
 	CLIClaude = config.CLIClaude
 	CLICodex  = config.CLICodex
 	CLIAgy    = config.CLIAgy
+	CLICursor = config.CLICursor
 
 	// ModelCodex는 ChatGPT 계정 codex에서도 쓸 수 있는 모델이다(gpt-6-sol은 ChatGPT 계정에서 미지원).
 	ModelClaude = "claude-opus-5-5"
 	ModelCodex  = "gpt-6.1-sol"
 	ModelAgy    = "agy-run"
+	// ModelCursor는 Cursor 워커의 기본 모델이다. Cursor는 여러 계열 모델을 고를 수 있어 배정표(rules)에는
+	// 넣지 않고 명시적으로 고를 때만 쓴다. 계열 판단은 review check가 모델 이름으로 한다.
+	ModelCursor = "claude-opus-5-5-high"
 )
 
 // ErrUnknownTask는 모르는 작업 유형이다(사용법 오류).

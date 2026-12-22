@@ -38,12 +38,13 @@ const (
 )
 
 // displayCLIs는 화면에 보여 주는 CLI 순서다.
-var displayCLIs = []string{config.CLIClaude, config.CLICodex, config.CLIAgy}
+var displayCLIs = []string{config.CLIClaude, config.CLICodex, config.CLIAgy, config.CLICursor}
 
 var defaultModels = map[string]string{
 	config.CLIClaude: route.ModelClaude,
 	config.CLICodex:  route.ModelCodex,
 	config.CLIAgy:    route.ModelAgy,
+	config.CLICursor: route.ModelCursor,
 }
 
 // Input은 Collect의 입력이다.

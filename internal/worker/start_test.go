@@ -194,3 +194,18 @@ func TestChooseTerminal(t *testing.T) {
 		t.Errorf("모르는 터미널: %v", err)
 	}
 }
+
+func TestStartArgvCursor(t *testing.T) {
+	argv, idx, err := StartArgv("cursor", ModeHeadless, "gpt-6.2-sol-high", "do it")
+	want := "cursor-agent -p do it --model gpt-6.2-sol-high --sandbox enabled --trust --output-format text"
+	if err != nil || strings.Join(argv, " ") != want || argv[idx] != "do it" {
+		t.Fatalf("headless = %q %d %v", argv, idx, err)
+	}
+	argv, idx, err = StartArgv("cursor", ModeTerminal, "claude-opus-5-5-high", "do it")
+	if err != nil || strings.Join(argv, " ") != "cursor-agent --model claude-opus-5-5-high do it" || argv[idx] != "do it" {
+		t.Fatalf("terminal = %q %d %v", argv, idx, err)
+	}
+	if err := CheckCommand("cursor", argv, nil); err != nil {
+		t.Fatalf("조립한 명령은 worker run 검사를 통과해야 함: %v", err)
+	}
+}

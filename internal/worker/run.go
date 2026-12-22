@@ -66,8 +66,8 @@ func CheckCommand(cli string, argv []string, commands map[string]string) error {
 		return fmt.Errorf("%w: 경로 없이 실행 파일 이름만 적으세요(PATH에서 찾습니다): %s", ErrCommandNotAllowed, argv[0])
 	}
 	allowed := []string{cli}
-	if alias, ok := commands[cli]; ok {
-		allowed = append(allowed, alias)
+	if c := config.Command(cli, commands); c != cli {
+		allowed = append(allowed, c)
 	}
 	ok := false
 	for _, a := range allowed {
@@ -91,6 +91,7 @@ func CheckCommand(cli string, argv []string, commands map[string]string) error {
 var dirFlags = map[string][]string{
 	config.CLICodex:  {"-C", "--cd", "--add-dir"},
 	config.CLIClaude: {"--add-dir"},
+	config.CLICursor: {"--workspace", "--add-dir", "-w", "--worktree"},
 }
 
 // dirFlag는 arg가 cli의 폴더 옵션이면 그 옵션 이름을 돌려준다(`--cd=x`, `-Cx` 형태 포함).

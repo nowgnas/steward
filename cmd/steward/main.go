@@ -40,9 +40,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward route --task <fix|impl|review|read> [--impl <cli>] [--live] [--json]   (--impl은 review 전용)
                                             --live: 쿨다운 중인 CLI를 건너뛰고 고름
   steward route --table [--markdown]        작업 유형 × CLI 배정표
-  steward route report --cli <claude|codex|agy> --status <ok|limited> [--reset <RFC3339>] [--json]
+  steward route report --cli <claude|codex|agy|cursor> --status <ok|limited> [--reset <RFC3339>] [--json]
                                             실행 결과(한도·리셋 시각)를 쿨다운 기록에 반영
-  steward worker run --cli <claude|codex|agy> [--dir <worktree>] -- <명령...>
+  steward worker run --cli <claude|codex|agy|cursor> [--dir <worktree>] -- <명령...>
                                             기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
                                             (종료 코드는 워커 명령의 값을 그대로 돌려줌. 모델 미지원 오류는 한도와 구분해 알림)
   steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--dry-run]

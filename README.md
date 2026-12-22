@@ -93,7 +93,7 @@ cd steward
 | `limitPatterns` | 아래 기본값 | `worker run`이 한도 오류로 볼 CLI별 정규식(Go RE2) 목록. 있으면 그 CLI의 기본값을 통째로 바꿈 |
 | `staleIdleMinutes` | `120` | `worker stale`이 활성 워커를 오래된 것으로 보는 유휴 시간(분, 1 이상) |
 | `modelGrades` | 아래 기본 등급표 | `review check` 등급표. `{"name", "vendor", "tier", "aliases"}` 목록이며 같은 이름은 덮어쓰고 새 이름은 더함 |
-| `cliCommands` | 없음 | `worker run`이 그 CLI로 인정할 실행 파일 이름(경로 아님). 예: `{"agy": "agy-run"}` |
+| `cliCommands` | 없음 | `worker run`이 그 CLI로 인정할 실행 파일 이름(경로 아님). 예: `{"agy": "agy-run"}`. cursor는 설정이 없어도 `cursor-agent`를 씁니다 |
 | `notify` | 꺼짐 | 선택적 Slack 알림. 아래 [Slack 알림](#slack-알림-선택) 참고 |
 
 경로 값은 절대 경로나 `~/`로 시작해야 합니다. 상태 파일에는 브랜치·경로·커밋 SHA 같은 메타데이터만 기록하고 코드 본문은 저장하지 않습니다.
@@ -160,7 +160,7 @@ steward status --repo ~/src/app --events 20
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
 2. **확인 필요** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 리뷰 대기, 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
 3. **워커** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
-4. **CLI 사용량·쿨다운** — claude·codex·agy의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
+4. **CLI 사용량·쿨다운** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
 5. **Git worktree** — 현재 저장소의 `steward/` worktree, 정리 가능 여부(`wt clean` dry-run과 같은 판단), 경로, 사유
 
 글자는 자르지 않습니다. 표의 마지막 열과 다음 할 일 줄이 화면 폭을 넘으면 공백이나 `/` 뒤에서 끊어 그 열 위치에 맞춰 다음 줄로 이어 씁니다.
@@ -304,6 +304,7 @@ cat review.md | steward review format --slug fix-login             # 정리 결�
   | 모델 | 계열 | 등급 |
   | --- | --- | --- |
   | `claude-opus-5-5` | anthropic | 3 |
+  | `gpt-6.2-sol` | openai | 3 |
   | `gpt-6.1-sol` | openai | 3 |
   | `gpt-6-sol` | openai | 3 |
   | `claude-sonnet-5-5` | anthropic | 2 |
@@ -311,7 +312,25 @@ cat review.md | steward review format --slug fix-login             # 정리 결�
 
   `gpt-6.1-sol`은 route의 codex 기본 모델입니다. `gpt-6-sol`(ChatGPT 계정 codex에서 미지원)은 이전 기본값이라 기존 기록을 판단할 수 있게 남겼습니다.
   agy는 실제 모델명이 정해지지 않아(`agy-run`은 실행 래퍼 이름) 넣지 않았습니다. 설정 `modelGrades`로 추가하세요.
+- **모델 변형:** 등급표에 그대로 없으면 `[...]` 매개변수와 뒤의 추론 강도·속도 표시(`-low`·`-medium`·`-high`·`-xhigh`·`-max`·`-minimal`·`-none`·`-fast`·`-thinking`)를 떼어 가며 다시 찾습니다. Cursor의 `claude-opus-5-5-high-fast`는 `claude-opus-5-5`, `gpt-6.2-sol-xhigh`는 `gpt-6.2-sol`로 판단합니다. `auto`처럼 계열을 알 수 없는 이름은 판단 불가(4)입니다.
 - **`review format`:** stdin이나 `--file`로 받은 리뷰 결과를 정리합니다. 입력은 `## 꼭 고칠 것`·`## 개선할 것` 표제어(단계 무관)가 있는 Markdown이거나, `{"mustFix": [...], "improve": [...]}` JSON입니다. 다른 표제어 아래 내용과 "없음" 항목은 버리고, 출력을 다시 넣어도 결과는 같습니다. 모델을 호출하지 않습니다. `--slug <slug>`를 주면 같은 결과를 상태 폴더 `notes/<slug>-review.md`에 덮어써 저장하고 `review_saved` 이벤트를 남깁니다. 새 관리 세션이 이 파일로 리뷰 결과를 이어받습니다.
+
+### Cursor 워커
+
+Cursor CLI(`cursor-agent`)를 네 번째 워커 CLI `cursor`로 씁니다. Cursor 안에서 Claude·GPT·Gemini 등 여러 계열 모델을 `--model`로 고를 수 있습니다.
+
+```sh
+steward worker add fix-x --cli cursor --model gpt-6.2-sol-high --worktree <경로>
+steward worker start fix-x --prompt-file <notes/ 아래 지시문>
+cursor-agent --list-models   # 쓸 수 있는 모델 이름
+```
+
+- **헤드리스 실행:** `cursor-agent -p <지시문> --model <모델> --sandbox enabled --trust --output-format text`. 샌드박스 안에서는 셸 명령(테스트 등)이 승인 없이 실행되고, worktree 밖 쓰기는 실행 전에 거부됩니다. `--force`는 샌드박스 제한까지 풀어 홈 폴더에도 쓰게 하므로 쓰지 않습니다. 터미널 모드는 `cursor-agent --model <모델> <지시문>`입니다.
+- **응답 없이 멈추면:** 사내 프록시·VPN에서 HTTP/2 스트리밍이 끊기는 경우입니다. `~/.cursor/cli-config.json`의 `network.useHttp1ForAgent`를 `true`로 바꿉니다.
+- **막는 옵션:** `--workspace`, `--add-dir`, `-w`/`--worktree`(다른 폴더에서 일하게 됨).
+- **기본 모델:** `claude-opus-5-5-high`(설정 `models.cursor`로 바꿈). 모델마다 계열이 달라 배정표(`steward route`)의 추천에는 넣지 않고 명시적으로 고를 때만 씁니다. 리뷰 게이트는 CLI가 아니라 모델 계열로 판단하므로, Cursor의 GPT 모델로 구현하고 Claude로 리뷰해도 통과합니다.
+- **쿨다운:** CLI 단위입니다. Cursor 한도에 걸리면 그 안의 모든 모델이 함께 쿨다운입니다.
+- 처음 쓰기 전에 `cursor-agent login`이 필요합니다.
 
 ### worker (상태 추적)
 

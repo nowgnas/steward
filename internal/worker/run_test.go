@@ -326,3 +326,26 @@ func TestRunReportsStartedPID(t *testing.T) {
 		t.Fatalf("Started가 PID로 불려야 함: %d", got)
 	}
 }
+
+func TestCheckCommandCursor(t *testing.T) {
+	for _, argv := range [][]string{{"cursor-agent", "-p", "x"}, {"cursor", "-p", "x"}} {
+		if err := CheckCommand("cursor", argv, nil); err != nil {
+			t.Errorf("%v: %v", argv, err)
+		}
+	}
+	if err := CheckCommand("cursor", []string{"my-agent", "-p", "x"}, map[string]string{"cursor": "my-agent"}); err != nil {
+		t.Errorf("설정 cliCommands가 기본 실행 파일을 덮어씀: %v", err)
+	}
+	for _, argv := range [][]string{
+		{"claude", "-p", "x"},
+		{"cursor-agent", "--workspace", "/repo"},
+		{"cursor-agent", "--workspace=/repo"},
+		{"cursor-agent", "--add-dir", "/x"},
+		{"cursor-agent", "-w"},
+		{"cursor-agent", "--worktree", "other"},
+	} {
+		if err := CheckCommand("cursor", argv, nil); !errors.Is(err, ErrCommandNotAllowed) {
+			t.Errorf("%v는 거부돼야 함: %v", argv, err)
+		}
+	}
+}

@@ -42,10 +42,35 @@ func NewTable(grades []config.ModelGrade) *Table {
 	return t
 }
 
-// Lookup은 모델 이름이나 alias로 등급을 찾는다.
+// variantSuffixes는 Cursor 등이 기본 모델 이름 뒤에 붙이는 추론 강도·속도 표시다.
+// 같은 모델의 변형이라 계열·등급은 기본 이름과 같다(예: claude-opus-5-5-high-fast → claude-opus-5-5).
+var variantSuffixes = []string{"-fast", "-none", "-minimal", "-low", "-medium", "-high", "-xhigh", "-max", "-thinking"}
+
+// Lookup은 모델 이름이나 alias로 등급을 찾는다. 그대로 없으면 `[...]` 매개변수와 변형 접미사를
+// 떼어 가며 다시 찾는다.
 func (t *Table) Lookup(model string) (config.ModelGrade, bool) {
-	g, ok := t.byKey[strings.ToLower(strings.TrimSpace(model))]
-	return g, ok
+	key := strings.ToLower(strings.TrimSpace(model))
+	if g, ok := t.byKey[key]; ok {
+		return g, true
+	}
+	if i := strings.IndexByte(key, '['); i > 0 {
+		key = key[:i]
+	}
+	for {
+		if g, ok := t.byKey[key]; ok {
+			return g, true
+		}
+		trimmed := false
+		for _, s := range variantSuffixes {
+			if strings.HasSuffix(key, s) && len(key) > len(s) {
+				key, trimmed = strings.TrimSuffix(key, s), true
+				break
+			}
+		}
+		if !trimmed {
+			return config.ModelGrade{}, false
+		}
+	}
 }
 
 // Normalize는 alias를 정식 이름으로 바꾼다. 표에 없으면 앞뒤 공백만 뺀다.
