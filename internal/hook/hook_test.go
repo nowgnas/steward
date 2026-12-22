@@ -292,8 +292,6 @@ func TestBashCommands(t *testing.T) {
 		"steward route --task impl", "steward route --task impl --live --json", "steward route report --cli claude --status limited", "steward worker run --cli claude -- claude -p task", "steward worker add job --cli claude", "steward worker update job --status done", "steward worker stale", "steward review check --slug job --cli codex --model gpt-6-sol", "steward review record --slug job --cli claude --model opus", "steward wt list --json", "steward wt clean --apply", "steward version",
 		"steward worker start job --prompt-file /s/notes/job/task.md --dry-run", "steward worker start job --prompt-file ~/.local/state/steward/notes/job.md --mode terminal",
 		"steward status", "steward status --watch --interval 5s", "steward status --compact --no-color", "steward status --json --events 20",
-		"forge status", "forge list", "forge card x", "forge verify", "forge task add x", "forge confirm-plan",
-		"forge task add 'why?'", "forge task add '[wip] x'",
 		"ls || pwd", "ls; pwd",
 		"ls 2>/dev/null", "ls >/dev/null", "ls 1>/dev/null", "ls &>/dev/null", "ls 2>&1", "ls 1>&2",
 		"ls >&1", "ls >&2", "ls 2> /dev/null", "ls 2>&1 | grep x",
@@ -319,6 +317,8 @@ func TestBashCommands(t *testing.T) {
 		"git diff --output=x", "git log --output x",
 		"gh pr create", "gh pr merge 3", "gh issue create", "gh issue comment 2", "gh repo delete", "gh api x", "gh",
 		"gh pr", "forge", "forge publish", "forge vault publish",
+		// forge는 더 이상 내장 허용이 아니다(설정 managerCommands로 허용).
+		"forge status", "forge list", "forge card x", "forge verify", "forge task add x", "forge confirm-plan",
 		"find . -delete", "find . -exec rm {} ;", "find . -execdir rm {} +", "find . -ok rm {} ;",
 		"find . -okdir rm {} ;", "find . -fprint x", "find . -fprint0 x", "find . -fprintf x %p", "find . -fls x",
 		"rg --pre sh x", "rg --pre=./x foo", "fd -x rm", "fd --exec rm", "fd -X rm", "fd -Hx rm", "fd --exec-batch rm",
@@ -482,9 +482,11 @@ func BenchmarkHookProcess(b *testing.B) {
 }
 
 // TestBashWriteRootLocations는 관리 세션이 쓸 수 있는 폴더에 만든 저장소·설정을
-// git·forge가 읽어 명령을 실행하게 하는 우회(core.fsmonitor 등)를 막는지 본다.
+// git이나 managerCommands 명령이 읽어 명령을 실행하게 하는 우회(core.fsmonitor 등)를 막는지 본다.
 func TestBashWriteRootLocations(t *testing.T) {
 	env := newEnv(t)
+	// 기존 forge 내장 허용과 같은 결과가 나오는지, README의 마이그레이션 예시 설정으로 확인한다.
+	env.cfg.ManagerCommands = forgeManagerCommands
 	evil := filepath.Join(env.notes, "evil")
 	bash := func(cmd, cwd string) Input {
 		ti, _ := json.Marshal(map[string]string{"command": cmd})
@@ -611,5 +613,83 @@ func TestConfigErrorDoesNotRecord(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+// forgeManagerCommands는 README의 forge 마이그레이션 예시와 같은 설정이다.
+var forgeManagerCommands = []config.ManagerCommand{
+	{Command: "forge", Subcommands: []string{"status", "list", "card", "verify", "task", "confirm-plan"}},
+}
+
+// TestManagerCommands는 설정 managerCommands로만 추가 명령을 허용하고, 허용한 명령도 하위 명령 목록·
+// 경로 인자·glob 검사를 받으며, 간접 실행 명령이나 hook이 따로 판정하는 명령은 설정으로 넓힐 수 없는지 본다.
+func TestManagerCommands(t *testing.T) {
+	env := newEnv(t)
+	evil := filepath.Join(env.notes, "evil")
+	bash := func(cmd, cwd string) Input {
+		ti, _ := json.Marshal(map[string]string{"command": cmd})
+		return Input{ToolName: "Bash", ToolInput: ti, Cwd: cwd}
+	}
+	none := env.cfg
+	withTool := env.cfg
+	withTool.ManagerCommands = []config.ManagerCommand{
+		{Command: "mytool", Subcommands: []string{"status", "card"}},
+		// 검증을 거치지 않은 값이 와도 hook은 이런 항목을 무시한다.
+		{Command: "bash", Subcommands: []string{"-c"}},
+		{Command: "git", Subcommands: []string{"push"}},
+		{Command: "steward", Subcommands: []string{"x"}},
+		{Command: "sudo", Subcommands: []string{"rm"}},
+		{Command: "/usr/bin/mytool", Subcommands: []string{"status"}},
+		{Command: "empty"},
+	}
+	prefixed := withTool
+	prefixed.AllowedBashPrefixes = []string{"mytool publish"}
+	cases := []struct {
+		name  string
+		cfg   config.Config
+		cmd   string
+		cwd   string
+		allow bool
+	}{
+		{"설정 없으면 forge 차단", none, "forge status", env.repo, false},
+		{"설정 없으면 mytool 차단", none, "mytool status", env.repo, false},
+		{"허용 하위 명령", withTool, "mytool status", env.repo, true},
+		{"허용 하위 명령 인자", withTool, "mytool card x --dirty", env.repo, true},
+		{"제목 인자 glob 글자", withTool, "mytool card 'why?'", env.repo, true},
+		{"하위 명령 없음", withTool, "mytool", env.repo, false},
+		{"모르는 하위 명령", withTool, "mytool publish", env.repo, false},
+		{"하위 명령 앞 옵션", withTool, "mytool --repo x status", env.repo, false},
+		{"경로 옵션이 메모 폴더", withTool, "mytool status --repo " + evil, env.repo, false},
+		{"경로 인자가 메모 폴더", withTool, "mytool card " + evil, env.repo, false},
+		{"cwd가 메모 폴더", withTool, "mytool status", evil, false},
+		{"cwd가 상대 경로", withTool, "mytool status", "rel", false},
+		{"인자 전체 glob", withTool, "mytool card '*'", env.repo, false},
+		{"경로 인자 ~user", withTool, "mytool card ~someone/x", env.repo, false},
+		{"파이프 뒤도 검사", withTool, "ls | mytool card " + evil, env.repo, false},
+		{"bash 설정 무시", withTool, "bash -c ls", env.repo, false},
+		{"git 설정 무시", withTool, "git push", env.repo, false},
+		{"sudo 설정 무시", withTool, "sudo rm x", env.repo, false},
+		{"하위 명령 없는 항목 무시", withTool, "empty x", env.repo, false},
+		{"경로 이름 항목 무시", withTool, "/usr/bin/mytool status", env.repo, false},
+		// allowedBashPrefixes로 허용해도 managerCommands 명령이면 경로 검사는 그대로 받는다.
+		{"접두어 허용 + 일반", prefixed, "mytool publish now", env.repo, true},
+		{"접두어 허용 + 메모 폴더 경로", prefixed, "mytool publish --out " + evil, env.repo, false},
+		{"접두어 허용 + cwd 메모 폴더", prefixed, "mytool publish now", evil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Evaluate(bash(tc.cmd, tc.cwd), tc.cfg); got != tc.allow {
+				t.Fatalf("Evaluate(%q) = %v, want %v", tc.cmd, got, tc.allow)
+			}
+		})
+	}
+}
+
+// TestManagerCommandDeniedCoversIndirect는 설정 검증의 거부 목록이 hook의 간접 실행 명령을 모두 포함하는지 본다.
+func TestManagerCommandDeniedCoversIndirect(t *testing.T) {
+	for c := range indirectCommands {
+		if !config.ManagerCommandDenied[c] {
+			t.Errorf("config.ManagerCommandDenied에 %q가 없습니다", c)
+		}
 	}
 }

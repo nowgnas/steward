@@ -59,7 +59,7 @@ var ErrCommandNotAllowed = errors.New("worker run은 지정한 CLI의 실행 파
 //
 // worker start가 조립한 명령(StartArgv, WithSessionID)도 이 검사를 거친다. 그래서 허용 목록에는
 // worker start가 쓰는 옵션(`--permission-mode acceptEdits`, `--sandbox workspace-write|enabled`,
-// `--allowedTools` 등)이 들어 있다. 이 검사 뒤에 덧붙이는 것은 steward가 스스로 찾은 forge 상태 폴더와
+// `--allowedTools` 등)이 들어 있다. 이 검사 뒤에 덧붙이는 것은 steward가 스스로 찾은 설정 workerWritableDirs 경로와
 // codex git 쓰기 경로의 `--add-dir`뿐이다(AddWritableDirs).
 //
 // approvedTools는 설정 workerAllowedTools의 해당 CLI 목록이다. claude `--allowedTools` 항목 중 넓은 권한
@@ -101,8 +101,8 @@ func CheckCommand(cli string, argv []string, commands map[string]string, approve
 // dirFlags는 CLI별로 작업 폴더를 바꾸거나 다른 폴더 접근을 여는 옵션이다(각 CLI --help 기준).
 // 이 옵션을 허용하면 확인한 worktree가 아닌 곳(예: 메인 체크아웃)에서 일하게 된다.
 // 사용자가 넘기는 인자에는 예외가 없다. 예외는 steward가 이 검사를 마친 뒤 스스로 찾아 덧붙이는
-// forge 상태 폴더 하나(`--add-dir <forge state path>`, AddForgeStateDir)와 codex의 worktree git 쓰기 경로
-// (GitWritableDirs, AddWritableDirs)뿐이다.
+// 설정 workerWritableDirs 경로(WritableDirs)와 codex의 worktree git 쓰기 경로(GitWritableDirs)를
+// AddWritableDirs로 넣는 것뿐이다.
 var dirFlags = map[string][]string{
 	config.CLICodex:  {"-C", "--cd", "--add-dir"},
 	config.CLIClaude: {"--add-dir"},

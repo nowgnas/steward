@@ -157,11 +157,11 @@ func TestTabCommand(t *testing.T) {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 	got, _ = TabCommand("/opt/bin/steward", "codex", "/wt", argv, idx, "/p.md", true, false)
-	if want := `/opt/bin/steward worker run --cli codex --dir /wt --forge-state -- codex -m gpt-6.1-sol "$(cat /p.md)"`; got != want {
-		t.Fatalf("forge-state 탭 명령:\ngot  %s\nwant %s", got, want)
+	if want := `/opt/bin/steward worker run --cli codex --dir /wt --writable-dirs -- codex -m gpt-6.1-sol "$(cat /p.md)"`; got != want {
+		t.Fatalf("writable-dirs 탭 명령:\ngot  %s\nwant %s", got, want)
 	}
 	got, _ = TabCommand("/opt/bin/steward", "codex", "/wt", argv, idx, "/p.md", true, true)
-	if want := `/opt/bin/steward worker run --cli codex --dir /wt --forge-state --git-dirs -- codex -m gpt-6.1-sol "$(cat /p.md)"`; got != want {
+	if want := `/opt/bin/steward worker run --cli codex --dir /wt --writable-dirs --git-dirs -- codex -m gpt-6.1-sol "$(cat /p.md)"`; got != want {
 		t.Fatalf("git-dirs 탭 명령:\ngot  %s\nwant %s", got, want)
 	}
 	argv, idx, _ = StartArgv("claude", ModeTerminal, "claude-opus-5-5", "x", nil)
@@ -232,7 +232,7 @@ func TestStartArgvCursor(t *testing.T) {
 }
 
 // TestStartArgvClaudeAllowedTools는 claude headless에 --allowedTools가 지시문 뒤에 붙고(지시문은 인덱스 2),
-// 설정 목록이 기본값을 대체하며, forge --add-dir와 함께 써도 서로의 값을 먹지 않는 순서인지 확인한다.
+// 설정 목록이 기본값을 대체하며, 쓰기 허용 --add-dir와 함께 써도 서로의 값을 먹지 않는 순서인지 확인한다.
 func TestStartArgvClaudeAllowedTools(t *testing.T) {
 	prompt := "여러 줄\n지시문"
 	defaults := strings.Join(DefaultClaudeAllowedTools, ",")
@@ -276,13 +276,13 @@ func TestStartArgvClaudeAllowedTools(t *testing.T) {
 		t.Fatal("설정 목록이 바뀜")
 	}
 
-	// forge --add-dir는 맨 끝에 붙어 --allowedTools 값 다음에 온다.
+	// --add-dir는 맨 끝에 붙어 --allowedTools 값 다음에 온다.
 	argv, idx, _ = StartArgv("claude", ModeHeadless, "m1", prompt, DefaultClaudeAllowedTools)
-	got, gotIdx := AddWritableDirs("claude", argv, idx, []string{"/state/forge"})
+	got, gotIdx := AddWritableDirs("claude", argv, idx, []string{"/state/tool"})
 	want = []string{"claude", "-p", prompt, "--model", "m1", "--permission-mode", "acceptEdits",
-		"--allowedTools", defaults, "--add-dir", "/state/forge"}
+		"--allowedTools", defaults, "--add-dir", "/state/tool"}
 	if !reflect.DeepEqual(got, want) || gotIdx != 2 || got[gotIdx] != prompt {
-		t.Fatalf("forge와 함께: %q (%d)", got, gotIdx)
+		t.Fatalf("--add-dir와 함께: %q (%d)", got, gotIdx)
 	}
 
 	// claude terminal·codex·cursor에는 덧붙이지 않는다.
@@ -329,10 +329,13 @@ func TestDefaultClaudeAllowedToolsFixedArgs(t *testing.T) {
 	}
 }
 
-// TestAddForgeStateDir는 codex·claude × headless·terminal 명령에 --add-dir <경로>가 정확히 한 번 들어가고
+// TestAddWritableDirsOne은 codex·claude × headless·terminal 명령에 --add-dir <경로>가 정확히 한 번 들어가고
 // 지시문 위치(인덱스·앞뒤 인자)가 바뀌지 않는지 확인한다.
-func TestAddForgeStateDir(t *testing.T) {
-	const dir = "/state/forge/repo-abc"
+func TestAddWritableDirsOne(t *testing.T) {
+	const dir = "/state/tool/repo-abc"
+	one := func(cli string, argv []string, idx int, d string) ([]string, int) {
+		return AddWritableDirs(cli, argv, idx, []string{d})
+	}
 	prompt := "여러 줄\n지시문"
 	cases := []struct {
 		cli, mode string
@@ -350,7 +353,7 @@ func TestAddForgeStateDir(t *testing.T) {
 				t.Fatal(err)
 			}
 			orig := append([]string{}, base...)
-			got, gotIdx := AddForgeStateDir(tc.cli, base, idx, dir)
+			got, gotIdx := one(tc.cli, base, idx, dir)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("argv = %q\nwant  %q", got, tc.want)
 			}
@@ -384,48 +387,84 @@ func TestAddForgeStateDir(t *testing.T) {
 	}
 	// 경로가 비었거나 지원하지 않는 CLI면 그대로다.
 	base, idx, _ := StartArgv("codex", ModeHeadless, "m1", prompt, nil)
-	if got, gotIdx := AddForgeStateDir("codex", base, idx, ""); !reflect.DeepEqual(got, base) || gotIdx != idx {
+	if got, gotIdx := one("codex", base, idx, ""); !reflect.DeepEqual(got, base) || gotIdx != idx {
 		t.Fatalf("빈 경로: %q %d", got, gotIdx)
 	}
 	base, idx, _ = StartArgv("cursor", ModeHeadless, "m1", prompt, nil)
-	if got, gotIdx := AddForgeStateDir("cursor", base, idx, dir); !reflect.DeepEqual(got, base) || gotIdx != idx {
+	if got, gotIdx := one("cursor", base, idx, dir); !reflect.DeepEqual(got, base) || gotIdx != idx {
 		t.Fatalf("cursor: %q %d", got, gotIdx)
 	}
 	// 지시문 위치를 모르면(-1, worker run) 위치는 그대로 두고 경로만 넣는다.
-	if got, gotIdx := AddForgeStateDir("codex", []string{"/bin/codex", "-m", "m1", "x"}, -1, dir); gotIdx != -1 ||
+	if got, gotIdx := one("codex", []string{"/bin/codex", "-m", "m1", "x"}, -1, dir); gotIdx != -1 ||
 		strings.Join(got, " ") != "/bin/codex --add-dir "+dir+" -m m1 x" {
 		t.Fatalf("위치 모름: %q %d", got, gotIdx)
 	}
 }
 
-// TestForgeStateDir는 forge 출력이 쓸 수 있을 때만 경로를 돌려주는지 확인한다(실제 forge 없이).
-func TestForgeStateDir(t *testing.T) {
+// TestWritableDirs는 설정 workerWritableDirs의 path·command가 쓸 수 있을 때만 경로를 돌려주고,
+// 쓸 수 없는 항목은 이유와 함께 건너뛰는지 확인한다(실제 명령 없이).
+func TestWritableDirs(t *testing.T) {
 	wt := t.TempDir()
 	stateDir := t.TempDir()
-	fixed := func(out string, err error) ForgeStateFunc {
-		return func(dir string) (string, error) {
+	fixedDir := t.TempDir()
+	fixed := func(out string, err error) DirCommandFunc {
+		return func(dir string, argv []string) (string, error) {
 			if dir != wt {
-				t.Errorf("forge를 실행한 폴더 = %q, want %q", dir, wt)
+				t.Errorf("명령을 실행한 폴더 = %q, want %q", dir, wt)
+			}
+			if strings.Join(argv, " ") != "tool state path" {
+				t.Errorf("명령 = %q", argv)
 			}
 			return out, err
 		}
 	}
-	got, err := ForgeStateDir(wt, fixed("\n"+stateDir+"/\n\n", nil))
-	if err != nil || got != stateDir {
-		t.Fatalf("정상: got %q err %v", got, err)
+	cmdEntry := config.WorkerWritableDir{Command: []string{"tool", "state", "path"}}
+	got, warns := WritableDirs(wt, []config.WorkerWritableDir{cmdEntry, {Path: fixedDir}}, fixed("\n"+stateDir+"/\n\n", nil), nil)
+	if len(warns) != 0 || !reflect.DeepEqual(got, []string{stateDir, fixedDir}) {
+		t.Fatalf("정상: got %q warns %q", got, warns)
 	}
-	for name, run := range map[string]ForgeStateFunc{
-		"forge 실패":    fixed("", errors.New("exit status 1")),
-		"forge 미설치":   fixed("", errors.New("PATH에서 forge를 찾을 수 없습니다")),
+	for name, run := range map[string]DirCommandFunc{
+		"명령 실패":       fixed("", errors.New("exit status 1")),
+		"명령 미설치":      fixed("", errors.New("PATH에서 tool을 찾을 수 없습니다")),
 		"빈 출력":        fixed("\n  \n", nil),
-		"상대 경로":       fixed("state/forge\n", nil),
+		"상대 경로":       fixed("state/tool\n", nil),
 		"없는 경로":       fixed(filepath.Join(stateDir, "none")+"\n", nil),
 		"파일":          fixed(write(t, filepath.Join(stateDir, "f"), "x")+"\n", nil),
 		"worktree 자신": fixed(wt+"\n", nil),
 		"루트":          fixed("/\n", nil),
 	} {
-		if got, err := ForgeStateDir(wt, run); err == nil || got != "" {
-			t.Errorf("%s: got %q err %v", name, got, err)
+		if got, warns := WritableDirs(wt, []config.WorkerWritableDir{cmdEntry}, run, nil); len(got) != 0 || len(warns) != 1 {
+			t.Errorf("%s: got %q warns %q", name, got, warns)
+		}
+	}
+	// check가 거부하면 그 항목만 뺀다.
+	reject := func(p string) error {
+		if p == fixedDir {
+			return errors.New("겹칩니다")
+		}
+		return nil
+	}
+	got, warns = WritableDirs(wt, []config.WorkerWritableDir{{Path: fixedDir}, cmdEntry}, fixed(stateDir, nil), reject)
+	if !reflect.DeepEqual(got, []string{stateDir}) || len(warns) != 1 || !strings.Contains(warns[0], "workerWritableDirs[0]: 겹칩니다") {
+		t.Fatalf("check 거부: got %q warns %q", got, warns)
+	}
+	// run이 없으면 command 항목은 건너뛴다.
+	if got, warns := WritableDirs(wt, []config.WorkerWritableDir{cmdEntry}, nil, nil); len(got) != 0 || len(warns) != 1 {
+		t.Fatalf("run 없음: got %q warns %q", got, warns)
+	}
+}
+
+// TestOverlaps는 같은 경로·상위·하위만 겹친다고 보는지 확인한다(접두사 함정 제외).
+func TestOverlaps(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"/a/b", "/a/b", true}, {"/a", "/a/b", true}, {"/a/b/c", "/a/b", true},
+		{"/a/b", "/a/bc", false}, {"/x", "/y", false}, {"", "/a", false}, {"/a", "", false},
+	} {
+		if got := Overlaps(tc.a, tc.b); got != tc.want {
+			t.Errorf("Overlaps(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
 	}
 }
@@ -536,4 +575,37 @@ func TestAddWritableDirs(t *testing.T) {
 	if got, gotIdx := AddWritableDirs("codex", base, idx, []string{"", ""}); !reflect.DeepEqual(got, base) || gotIdx != idx {
 		t.Fatalf("빈 목록: %q %d", got, gotIdx)
 	}
+}
+
+// TestRunDirCommand는 실제 실행 파일을 dir에서 인자와 함께 실행하고 stdout만 돌려주는지 확인한다.
+func TestRunDirCommand(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	exe := write(t, filepath.Join(bin, "tool"), "#!/bin/sh\necho \"$1 $2\" >&2\npwd\necho \"$1-$2\"\n")
+	if err := os.Chmod(exe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := RunDirCommand(exe, []string{"state", "path"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 2 || !samePathT(lines[0], dir) || lines[1] != "state-path" {
+		t.Fatalf("out=%q", out)
+	}
+	if LastLine(out) != "state-path" {
+		t.Fatalf("LastLine=%q", LastLine(out))
+	}
+	fail := write(t, filepath.Join(bin, "fail"), "#!/bin/sh\nexit 3\n")
+	if err := os.Chmod(fail, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunDirCommand(fail, nil, dir); err == nil {
+		t.Fatal("실패한 명령은 오류여야 함")
+	}
+}
+
+func samePathT(a, b string) bool {
+	ra, _ := filepath.EvalSymlinks(a)
+	rb, _ := filepath.EvalSymlinks(b)
+	return ra == rb
 }

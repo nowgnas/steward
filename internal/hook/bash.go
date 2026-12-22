@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/nowgnas/steward/internal/config"
 )
 
 // Bash 판정은 허용 목록 방식이다. 셸 문법을 완전히 해석하지 않고,
@@ -39,11 +41,36 @@ type bashPolicy struct {
 	prefixes   [][]string
 	cwd        string   // hook 입력의 cwd. 상대 경로 해석에 쓴다
 	writeRoots []string // 관리 세션이 쓸 수 있는 루트(심볼릭 링크 해제됨)
+	// managers는 설정 managerCommands다(명령 → 허용 하위 명령). 이 명령은 경로 인자 검사를 받는다.
+	managers map[string]map[string]bool
 }
 
 // evaluateBash는 쓰기 루트 없이 판정한다(테스트·단순 판정용).
 func evaluateBash(command string, prefixes [][]string) bool {
 	return bashPolicy{prefixes: prefixes}.allow(command)
+}
+
+// managerCommands는 설정 managerCommands를 판정용 표로 바꾼다. 설정 로드가 이미 거르지만,
+// 검증을 거치지 않은 값이 와도 간접 실행 명령과 hook이 따로 판정하는 명령은 넣지 않는다.
+func managerCommands(list []config.ManagerCommand) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for _, m := range list {
+		if m.Command == "" || indirectCommands[m.Command] || config.ManagerCommandDenied[m.Command] ||
+			strings.ContainsAny(m.Command, "/\\") || len(m.Subcommands) == 0 {
+			continue
+		}
+		subs := out[m.Command]
+		if subs == nil {
+			subs = map[string]bool{}
+			out[m.Command] = subs
+		}
+		for _, s := range m.Subcommands {
+			if s != "" && !strings.HasPrefix(s, "-") {
+				subs[s] = true
+			}
+		}
+	}
+	return out
 }
 
 // allow는 command의 모든 조각이 허용될 때만 true다.
@@ -328,13 +355,18 @@ func (p bashPolicy) allowSegment(words []string) bool {
 	if indirectCommands[cmd] {
 		return false
 	}
-	// 관리 세션이 쓸 수 있는 폴더에 만든 저장소·설정을 git·forge가 읽어 명령을
-	// 실행하게 하는 우회(core.fsmonitor, diff.external, commands.yaml 등)를 막는다.
+	// 관리 세션이 쓸 수 있는 폴더에 만든 저장소·설정을 git이나 managerCommands 명령이 읽어 명령을
+	// 실행하게 하는 우회(core.fsmonitor, diff.external, 도구별 설정 파일 등)를 막는다.
 	if !p.safeLocations(cmd, args) {
 		return false
 	}
 	if builtinAllowed(cmd, args) {
 		return true
+	}
+	if subs, ok := p.managers[cmd]; ok {
+		if allowManagerCommand(subs, args) {
+			return true
+		}
 	}
 	for _, p := range p.prefixes {
 		if hasWordPrefix(words, p) {
@@ -344,7 +376,7 @@ func (p bashPolicy) allowSegment(words []string) bool {
 	return false
 }
 
-// safeLocations는 git이 동작할 저장소(cwd와 -C 대상)와 forge의 경로 인자가
+// safeLocations는 git이 동작할 저장소(cwd와 -C 대상)와 managerCommands 명령의 cwd·경로 인자가
 // 쓰기 루트 밖인지 본다. 경로를 해석할 수 없으면 차단한다.
 func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 	if len(p.writeRoots) == 0 {
@@ -359,11 +391,12 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 			return p.gitLocationsSafe(args[1:])
 		}
 		return true
-	case "forge":
+	}
+	if _, ok := p.managers[cmd]; ok {
 		if p.cwd != "" && (!filepath.IsAbs(p.cwd) || underAny(p.cwd, p.writeRoots)) {
 			return false
 		}
-		for _, pv := range forgePathValues(args) {
+		for _, pv := range pathArgValues(args) {
 			v := pv.value
 			if unsafePathArg(v) {
 				return false
@@ -425,53 +458,53 @@ func unsafePathArg(s string) bool {
 	return strings.ContainsAny(s, "*?[")
 }
 
-// forgePathValue는 forge 인자 중 경로로 쓰일 수 있는 값이다. option이면 경로 옵션의 값이다.
-type forgePathValue struct {
+// pathArgValue는 managerCommands 명령 인자 중 경로로 쓰일 수 있는 값이다. option이면 경로 옵션의 값이다.
+type pathArgValue struct {
 	value  string
 	option bool
 }
 
-// forgePathValues는 forge 인자 중 경로로 쓰일 수 있는 값만 고른다: 경로 옵션(forgePathOption)의 값과,
+// pathArgValues는 managerCommands 명령 인자 중 경로로 쓰일 수 있는 값만 고른다: 경로 옵션(pathOption)의 값과,
 // '/'·'~'가 들었거나 '.'으로 시작하는 값(k=v의 v 포함. bash는 대입처럼 보이는 인자의 = 뒤 ~도 확장한다).
-// 제목 같은 일반 인자(forge task add 'why?')는 여기서 고르지 않는다. 그런 인자가 셸에서 확장돼도
+// 제목 같은 일반 인자(tool task add 'why?')는 여기서 고르지 않는다. 그런 인자가 셸에서 확장돼도
 // cwd(쓰기 루트 밖으로 확인함) 안의 이름일 뿐이고, '/'가 없는 이름은 원래도 경로로 검사하지 않았다.
-// 다만 인자 전체가 glob인 경우(*, ?, [a-z]*)는 builtinAllowed가 따로 막는다(forgeGlobArg).
+// 다만 인자 전체가 glob인 경우(*, ?, [a-z]*)는 allowManagerCommand가 따로 막는다(bareGlobArg).
 //
-// 경로 옵션 뒤에 '-'로 시작하는 인자가 오면 값으로 먹지 않는다. forgePathOption은 이름으로 넓게 잡아서
+// 경로 옵션 뒤에 '-'로 시작하는 인자가 오면 값으로 먹지 않는다. pathOption은 이름으로 넓게 잡아서
 // --dirty·--outline 같은 불리언 옵션도 경로 옵션으로 보는데, 그 뒤의 --repo=<notes 경로>를 값으로
 // 먹어 버리면 그 경로가 검사되지 않는다.
-func forgePathValues(args []string) []forgePathValue {
-	var out []forgePathValue
+func pathArgValues(args []string) []pathArgValue {
+	var out []pathArgValue
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		name, v, hasValue := strings.Cut(a, "=")
-		if strings.HasPrefix(a, "-") && forgePathOption(name) {
+		if strings.HasPrefix(a, "-") && pathOption(name) {
 			if hasValue {
-				out = append(out, forgePathValue{v, true})
+				out = append(out, pathArgValue{v, true})
 			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				out = append(out, forgePathValue{args[i+1], true})
+				out = append(out, pathArgValue{args[i+1], true})
 				i++
 			}
 			continue
 		}
 		// 붙여 쓴 짧은 옵션(-r/notes/x, -C../x)의 경로 부분도 본다.
 		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && !hasValue && len(a) > 2 && pathLikeArg(a[2:]) {
-			out = append(out, forgePathValue{a[2:], true})
+			out = append(out, pathArgValue{a[2:], true})
 		}
 		if !strings.HasPrefix(a, "-") && pathLikeArg(a) {
-			out = append(out, forgePathValue{a, false})
+			out = append(out, pathArgValue{a, false})
 		}
 		if hasValue && pathLikeArg(v) {
-			out = append(out, forgePathValue{v, false})
+			out = append(out, pathArgValue{v, false})
 		}
 	}
 	return out
 }
 
-// forgeGlobArg는 인자 전체가 파일 이름 glob으로 동작할 수 있는지 본다(*, ?, ??, [ab]*, *.md).
-// 이런 인자는 cwd의 파일 이름으로 확장되고, 그 이름이 --out=... 같은 옵션이면 forge가 옵션으로 읽는다.
+// bareGlobArg는 인자 전체가 파일 이름 glob으로 동작할 수 있는지 본다(*, ?, ??, [ab]*, *.md).
+// 이런 인자는 cwd의 파일 이름으로 확장되고, 그 이름이 --out=... 같은 옵션이면 명령이 옵션으로 읽는다.
 // why?처럼 낱말 끝의 문장 부호 '?'는 glob이어도 cwd 안의 이름 하나만 가리키므로 막지 않는다.
-func forgeGlobArg(s string) bool {
+func bareGlobArg(s string) bool {
 	// 공백이 든 인자는 따옴표로 묶여 넘어온 것이라 셸이 확장하지 않는다(`[wip] 제목 *`).
 	if s == "" || strings.ContainsAny(s, " \t\n") || !strings.ContainsAny(s, "*?[") {
 		return false
@@ -483,9 +516,9 @@ func forgeGlobArg(s string) bool {
 	return true
 }
 
-// forgePathOption은 이름으로 보아 경로를 받는 forge 옵션인지 본다(--repo, --dir, --path 등과 -C).
-// forge 옵션 목록을 이 저장소가 갖고 있지 않아 이름으로 넓게 잡는다.
-func forgePathOption(name string) bool {
+// pathOption은 이름으로 보아 경로를 받는 옵션인지 본다(--repo, --dir, --path 등과 -C).
+// managerCommands 명령의 옵션 목록을 steward가 알지 못해 이름으로 넓게 잡는다.
+func pathOption(name string) bool {
 	if name == "-C" {
 		return true
 	}
@@ -558,23 +591,28 @@ func builtinAllowed(cmd string, args []string) bool {
 		return allowGh(args)
 	case "steward":
 		return true
-	case "forge":
-		if len(args) == 0 || !forgeSubcommands[args[0]] {
-			return false
-		}
-		for _, pv := range forgePathValues(args[1:]) {
-			if unsafePathArg(pv.value) {
-				return false
-			}
-		}
-		for _, a := range args[1:] {
-			if !strings.HasPrefix(a, "-") && forgeGlobArg(a) {
-				return false
-			}
-		}
-		return true
 	}
 	return false
+}
+
+// allowManagerCommand는 managerCommands 명령을 판정한다. 첫 인자가 허용한 하위 명령이어야 하고,
+// 경로로 쓰일 수 있는 인자에 glob·~user가 없어야 하며, 인자 전체가 glob인 인자가 없어야 한다.
+// cwd와 경로 인자가 쓰기 루트 밖인지는 safeLocations가 먼저 본다.
+func allowManagerCommand(subs map[string]bool, args []string) bool {
+	if len(args) == 0 || !subs[args[0]] {
+		return false
+	}
+	for _, pv := range pathArgValues(args[1:]) {
+		if unsafePathArg(pv.value) {
+			return false
+		}
+	}
+	for _, a := range args[1:] {
+		if !strings.HasPrefix(a, "-") && bareGlobArg(a) {
+			return false
+		}
+	}
+	return true
 }
 
 func anyArg(args []string, pred func(string) bool) bool {
@@ -615,10 +653,6 @@ var findDenied = map[string]bool{
 
 func allowFind(args []string) bool {
 	return !anyArg(args, func(a string) bool { return findDenied[a] })
-}
-
-var forgeSubcommands = map[string]bool{
-	"status": true, "list": true, "card": true, "verify": true, "task": true, "confirm-plan": true,
 }
 
 // git 전역 옵션 중 읽기에 쓰는 것만 건너뛴다. -c, --git-dir, --exec-path 등은

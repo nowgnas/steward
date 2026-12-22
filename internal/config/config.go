@@ -198,6 +198,137 @@ type Config struct {
 	ContextWarnPercent int `json:"contextWarnPercent,omitempty"`
 	// ContextAttentionPercent 이상이면 빨강으로 보여 주고, 관리 세션은 Attention(context_high)에 올린다. 0이면 기본값.
 	ContextAttentionPercent int `json:"contextAttentionPercent,omitempty"`
+	// ManagerCommands는 관리 세션 hook이 추가로 허용할 명령과 하위 명령이다. allowedBashPrefixes와 달리
+	// cwd와 경로 인자가 쓰기 허용 폴더 밖인지, 인자에 glob·~user가 없는지를 hook이 함께 검사한다.
+	ManagerCommands []ManagerCommand `json:"managerCommands,omitempty"`
+	// WorkerWritableDirs는 `worker start`가 codex·claude 워커에 `--add-dir`로 덧붙일 쓰기 허용 폴더다.
+	// 고정 경로(path)나, worktree에서 실행해 stdout 마지막 줄로 경로를 돌려받는 명령(command)을 받는다.
+	WorkerWritableDirs []WorkerWritableDir `json:"workerWritableDirs,omitempty"`
+
+	// configPath는 이 설정을 읽은 파일 경로다(LoadFile이 채움). 실행 중에 찾은 쓰기 허용 폴더가
+	// 설정 폴더와 겹치는지 볼 때 쓴다.
+	configPath string
+}
+
+// ManagerCommand는 관리 세션 hook이 허용할 명령 하나다. Subcommands 중 하나가 첫 인자일 때만 허용한다.
+type ManagerCommand struct {
+	Command     string   `json:"command"`
+	Subcommands []string `json:"subcommands"`
+}
+
+// WorkerWritableDir는 워커 쓰기 허용 폴더 하나다. Path와 Command 중 하나만 쓴다.
+type WorkerWritableDir struct {
+	// Path는 고정 폴더다(절대 경로이거나 ~/로 시작).
+	Path string `json:"path,omitempty"`
+	// Command는 worktree에서 실행할 명령이다. Command[0]은 경로 없는 실행 파일 이름이고
+	// 실행 파일은 PATH에서 찾는다(관리 세션·워커가 쓸 수 있는 곳의 실행 파일은 쓰지 않음).
+	Command []string `json:"command,omitempty"`
+}
+
+// ConfigDir는 설정 파일이 든 폴더(심볼릭 링크를 푼 경로)다. 파일 경로를 모르면 빈 문자열이다.
+func (c Config) ConfigDir() string {
+	if c.configPath == "" {
+		return ""
+	}
+	return filepath.Dir(resolveExisting(filepath.Clean(c.configPath)))
+}
+
+// managerCommandName은 명령·하위 명령 이름으로 받는 형식이다(경로·옵션·glob·셸 문자 없음).
+var managerCommandName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+
+// ManagerCommandDenied는 managerCommands에 넣을 수 없는 명령이다. 다른 명령을 대신 실행하는 명령과
+// hook이 따로 판정하는 git·steward·gh는 이 설정으로 넓히지 않는다(넓히려면 allowedBashPrefixes를 쓴다).
+var ManagerCommandDenied = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "csh": true, "tcsh": true,
+	"xargs": true, "eval": true, "exec": true, "source": true, ".": true,
+	"command": true, "builtin": true, "sudo": true, "doas": true, "nohup": true,
+	"time": true, "nice": true, "timeout": true, "watch": true, "parallel": true, "env": true,
+	"git": true, "steward": true, "gh": true,
+}
+
+// validateManagerCommands는 managerCommands 형식을 확인한다.
+func validateManagerCommands(list []ManagerCommand) error {
+	seen := map[string]bool{}
+	for _, m := range list {
+		if !managerCommandName.MatchString(m.Command) {
+			return fmt.Errorf("managerCommands의 command는 경로가 아닌 실행 파일 이름이어야 합니다(영문·숫자·._+-): %q", m.Command)
+		}
+		if ManagerCommandDenied[m.Command] {
+			return fmt.Errorf("managerCommands에 %s를 넣을 수 없습니다(다른 명령을 실행하거나 hook이 따로 판정하는 명령)", m.Command)
+		}
+		if seen[m.Command] {
+			return fmt.Errorf("managerCommands에 %s가 두 번 있습니다", m.Command)
+		}
+		seen[m.Command] = true
+		if len(m.Subcommands) == 0 {
+			return fmt.Errorf("managerCommands.%s의 subcommands가 비어 있습니다(허용할 하위 명령을 적으세요)", m.Command)
+		}
+		subs := map[string]bool{}
+		for _, s := range m.Subcommands {
+			if !managerCommandName.MatchString(s) {
+				return fmt.Errorf("managerCommands.%s의 하위 명령 %q가 잘못되었습니다(영문·숫자·._+-, '-'로 시작하지 않음)", m.Command, s)
+			}
+			if subs[s] {
+				return fmt.Errorf("managerCommands.%s에 하위 명령 %s가 두 번 있습니다", m.Command, s)
+			}
+			subs[s] = true
+		}
+	}
+	return nil
+}
+
+// normalizeWorkerWritableDirs는 workerWritableDirs 형식을 확인하고 path를 절대 경로로 정리한다.
+// 고정 경로는 루트·홈 자체이거나 상태 폴더·설정 폴더와 겹치면 오류다(워커가 steward 기록이나 설정을 고칠 수 있게 됨).
+func (c *Config) normalizeWorkerWritableDirs() error {
+	for i, d := range c.WorkerWritableDirs {
+		hasPath, hasCmd := d.Path != "", len(d.Command) > 0
+		if hasPath == hasCmd {
+			return fmt.Errorf("workerWritableDirs[%d]에는 path와 command 중 하나만 적어야 합니다", i)
+		}
+		if hasCmd {
+			name := d.Command[0]
+			if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) || strings.HasPrefix(name, "-") {
+				return fmt.Errorf("workerWritableDirs[%d].command[0]는 경로가 아닌 실행 파일 이름이어야 합니다: %q", i, name)
+			}
+			for _, a := range d.Command {
+				if strings.ContainsAny(a, "\x00\n\r") {
+					return fmt.Errorf("workerWritableDirs[%d].command에 줄바꿈·NUL이 있습니다", i)
+				}
+			}
+			continue
+		}
+		dir, err := absPath(fmt.Sprintf("workerWritableDirs[%d].path", i), d.Path)
+		if err != nil {
+			return err
+		}
+		if err := rejectBroadRoot(fmt.Sprintf("workerWritableDirs[%d].path", i), dir); err != nil {
+			return err
+		}
+		if err := c.CheckWorkerWritableDir(dir); err != nil {
+			return fmt.Errorf("workerWritableDirs[%d].path: %w", i, err)
+		}
+		c.WorkerWritableDirs[i].Path = dir
+	}
+	return nil
+}
+
+// CheckWorkerWritableDir는 워커 쓰기 허용 폴더 p가 상태 폴더나 설정 폴더와 겹치지 않는지 본다
+// (같거나, 한쪽이 다른 쪽 아래). 겹치면 워커가 workers.json 같은 기록이나 설정·hook 설정을 고칠 수 있다.
+// 실행 중에 명령으로 찾은 경로에도 같은 검사를 쓴다.
+func (c Config) CheckWorkerWritableDir(p string) error {
+	rp := resolveExisting(filepath.Clean(p))
+	if c.StateDir != "" {
+		state := resolveExisting(c.StateDir)
+		if within(rp, state) || within(state, rp) {
+			return fmt.Errorf("상태 폴더(%s)와 겹칩니다: %s", c.StateDir, p)
+		}
+	}
+	if dir := c.ConfigDir(); dir != "" {
+		if within(rp, dir) || within(dir, rp) {
+			return fmt.Errorf("설정 폴더(%s)와 겹칩니다: %s", dir, p)
+		}
+	}
+	return nil
 }
 
 // 컨텍스트 사용률 기준의 기본값(%).
@@ -491,6 +622,14 @@ func (c *Config) normalize(configPath string) error {
 	}
 
 	if err := c.checkWriteBoundaries(configPath); err != nil {
+		return err
+	}
+
+	if err := validateManagerCommands(c.ManagerCommands); err != nil {
+		return err
+	}
+	c.configPath = configPath
+	if err := c.normalizeWorkerWritableDirs(); err != nil {
 		return err
 	}
 

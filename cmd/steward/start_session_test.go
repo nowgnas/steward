@@ -16,10 +16,10 @@ import (
 
 var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// startApp은 worker start 테스트용 app이다(forge 없음, 시계 고정, 세션 id 고정).
+// startApp은 worker start 테스트용 app이다(설정 명령 실행 안 함, 시계 고정, 세션 id 고정).
 func startApp(stdout, stderr *bytes.Buffer) app {
 	return app{stdin: strings.NewReader(""), stdout: stdout, stderr: stderr, now: func() time.Time { return fixedNow },
-		forgeState: noForge, newSessionID: fixedSessionID, sessionPoll: 20 * time.Millisecond}
+		dirCommand: noDirCommand, newSessionID: fixedSessionID, sessionPoll: 20 * time.Millisecond}
 }
 
 func runWith(a app, args ...string) (int, string, string) {
