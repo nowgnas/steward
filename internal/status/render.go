@@ -69,6 +69,7 @@ func Render(w io.Writer, s Snapshot, o RenderOptions) error {
 	renderHeader(&b, p, s, o)
 	renderAttention(&b, p, s)
 	renderWorkers(&b, p, s)
+	renderSessions(&b, p, s)
 	renderCLIs(&b, p, s)
 	renderWorktrees(&b, p, s)
 	renderEvents(&b, p, s)
@@ -157,6 +158,8 @@ func attentionLabel(kind string) (string, string) {
 		return "▲ idle too long", colorYellow
 	case AttentionReview:
 		return "● waiting for human review", colorYellow
+	case AttentionContextHigh:
+		return "▲ context high", colorRed
 	}
 	return "● " + kind, colorYellow
 }
@@ -348,7 +351,8 @@ func eventSummary(e state.Event) string {
 }
 
 // Compact는 프롬프트·tmux 상태줄용 한 줄 요약이다(줄바꿈 없음).
-// 예: steward | attention 1 | workers 2(Running1 Human-review1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2
+// 예: steward | attention 1 | workers 2(Running1 Human-review1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2 | ctx 72%
+// ctx는 비율을 계산한 관리 세션이 있을 때만 붙이고, 여러 개면 가장 높은 값이다.
 func Compact(s Snapshot, color bool) string {
 	p := painter{color: color}
 	parts := []string{p.paint(colorBold, "steward")}
@@ -397,6 +401,13 @@ func Compact(s Snapshot, color bool) string {
 		wt = fmt.Sprintf("wt %d", len(s.Worktrees))
 	}
 	parts = append(parts, wt)
+	if pct, ok := maxManagerPercent(s.Sessions); ok {
+		color := contextColor(Session{Percent: &pct}, s.contextLimits)
+		if color == colorGreen {
+			color = ""
+		}
+		parts = append(parts, p.paint(color, fmt.Sprintf("ctx %d%%", pct)))
+	}
 	return strings.Join(parts, " | ")
 }
 
