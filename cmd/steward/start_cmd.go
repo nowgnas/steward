@@ -20,11 +20,9 @@ import (
 
 const workerStartUsage = "사용법: steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--dry-run]"
 
-// 상태 폴더 아래 worker start가 쓰는 폴더.
-const (
-	logsDirName    = "logs"    // headless 워커 출력
-	promptsDirName = "prompts" // terminal 탭이 읽을 지시문 사본(관리 세션은 쓸 수 없는 곳)
-)
+// promptsDirName은 terminal 탭이 읽을 지시문 사본 폴더다(상태 폴더 아래, 관리 세션은 쓸 수 없는 곳).
+// headless 워커 출력 로그 경로는 status도 읽으므로 config.WorkerLogPath에 둔다.
+const promptsDirName = "prompts"
 
 // startPlan은 worker start가 조립한 실행 계획이다.
 type startPlan struct {
@@ -166,7 +164,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	p.gitDirs = a.findGitDirs(p.w.CLI, p.w.Worktree, untrustedRoots(cfg, rec))
 
 	if mode == worker.ModeHeadless {
-		p.logPath = filepath.Join(cfg.StateDir, logsDirName, slug+".log")
+		p.logPath = config.WorkerLogPath(cfg.StateDir, slug)
 		// 실행할 때는 execWorker가 명령 확인 뒤 같은 경로를 덧붙인다. 여기 argv는 보여 주기용이다.
 		p.shownArgv, _ = worker.AddWritableDirs(p.w.CLI, p.argv, p.promptIdx,
 			append([]string{p.forgeStateDir}, p.gitDirs...))

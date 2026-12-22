@@ -35,6 +35,7 @@ const (
 	AttentionReviewGate  = "review_gate"  // 최근 리뷰 게이트 불통과·판단 불가
 	AttentionProcessGone = "process_gone" // 기록된 PID의 프로세스가 없음
 	AttentionStale       = "stale"        // 활성 상태인데 오래 갱신 없음
+	AttentionNoOutput    = "no_output"    // PID는 살아 있는데 headless 로그에 오래 출력 없음(멈춤 의심)
 	AttentionReview      = "review"       // 사람 리뷰 대기(에이전트 리뷰 reviewing은 올리지 않음)
 	AttentionContextHigh = "context_high" // 관리 세션 컨텍스트 사용률이 contextAttentionPercent 이상
 )
@@ -117,6 +118,10 @@ type Worker struct {
 	// Alive는 PID가 있을 때만 채운다.
 	Alive *bool `json:"alive,omitempty"`
 	Stale bool  `json:"stale"`
+	// SilentSeconds는 PID가 살아 있는 활성 워커의 headless 로그(worker start)가 마지막으로 바뀐 뒤 지난 시간이다.
+	// 로그가 없으면(worker run·terminal) 0이다. Silent는 그 시간이 유휴 기준을 넘었는지다.
+	SilentSeconds int64 `json:"silentSeconds,omitempty"`
+	Silent        bool  `json:"silent,omitempty"`
 	// Notes는 이 slug의 메모 파일 이름이다(notes/<slug>.md, notes/<slug>-*.md).
 	Notes []string `json:"notes,omitempty"`
 }
@@ -180,7 +185,9 @@ func Collect(ctx context.Context, in Input) Snapshot {
 		s.addError("worker records", err)
 	}
 	for _, w := range workers {
-		s.Workers = append(s.Workers, workerView(w, now, in.StaleIdle, alive))
+		v := workerView(w, now, in.StaleIdle, alive)
+		markSilent(&v, in.StateDir, now, in.StaleIdle)
+		s.Workers = append(s.Workers, v)
 	}
 	s.collectSessions(in, store, workers, now)
 
@@ -307,6 +314,22 @@ func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive fu
 	return v
 }
 
+// markSilent는 PID가 살아 있는 활성 워커의 headless 로그가 staleIdle 넘게 바뀌지 않았으면 멈춤 의심으로 표시한다.
+// 살아 있는 워커는 갱신 시각으로 유휴 초과를 판단하지 않으므로(오래 걸리는 작업), 출력이 멈춘 것만 따로 본다.
+// 로그는 worker start(headless)만 남기므로 worker run·terminal 워커는 판단하지 않는다.
+func markSilent(v *Worker, stateDir string, now time.Time, staleIdle time.Duration) {
+	if v.Alive == nil || !*v.Alive || !worker.Active(v.Status) || stateDir == "" || staleIdle <= 0 {
+		return
+	}
+	info, err := os.Stat(config.WorkerLogPath(stateDir, v.Slug))
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	silent := now.Sub(info.ModTime())
+	v.SilentSeconds = nonNegative(silent)
+	v.Silent = silent > staleIdle
+}
+
 func nonNegative(d time.Duration) int64 {
 	if d < 0 {
 		return 0
@@ -387,6 +410,12 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 		if w.Stale {
 			add(AttentionStale, w.Slug, fmt.Sprintf("%s for %s without update", worker.StatusLabel(w.Status), worker.FormatIdle(time.Duration(w.IdleSeconds)*time.Second)),
 				fmt.Sprintf("Check the worker session, then run: steward worker update %s --status <running|reviewing|review|blocked|done>", w.Slug))
+		}
+	}
+	for _, w := range s.Workers {
+		if w.Silent {
+			add(AttentionNoOutput, w.Slug, fmt.Sprintf("PID %d alive but no output for %s (headless log)", w.PID, worker.FormatIdle(time.Duration(w.SilentSeconds)*time.Second)),
+				fmt.Sprintf("Check logs/%s.log; if hung, stop PID %d, then run: steward worker update %s --status blocked", w.Slug, w.PID, w.Slug))
 		}
 	}
 	for _, w := range s.Workers {

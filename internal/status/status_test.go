@@ -641,3 +641,66 @@ func TestWrapText(t *testing.T) {
 		}
 	}
 }
+
+// PID가 살아 있는 워커는 유휴 초과로 보지 않지만, headless 로그가 유휴 기준 넘게 멈춰 있으면 no_output으로 올린다.
+func TestSilentLiveWorker(t *testing.T) {
+	gitEnv(t)
+	dir := t.TempDir()
+	h := func(d time.Duration) time.Time { return now.Add(-d) }
+	err := state.Open(dir).UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+		return []state.Worker{
+			{Slug: "hung", CLI: "claude", Status: "running", PID: 1111, CreatedAt: h(4 * time.Hour), UpdatedAt: h(4 * time.Hour)},
+			{Slug: "chatty", CLI: "claude", Status: "running", PID: 1111, CreatedAt: h(4 * time.Hour), UpdatedAt: h(4 * time.Hour)},
+			{Slug: "no-log", CLI: "claude", Status: "running", PID: 1111, CreatedAt: h(4 * time.Hour), UpdatedAt: h(4 * time.Hour)},
+			{Slug: "dead", CLI: "claude", Status: "running", PID: 2222, CreatedAt: h(4 * time.Hour), UpdatedAt: h(4 * time.Hour)},
+			{Slug: "parked", CLI: "claude", Status: "done", PID: 1111, CreatedAt: h(4 * time.Hour), UpdatedAt: h(4 * time.Hour)},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := filepath.Join(dir, "logs")
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for slug, age := range map[string]time.Duration{"hung": 3 * time.Hour, "chatty": time.Minute, "dead": 3 * time.Hour, "parked": 3 * time.Hour} {
+		p := filepath.Join(logs, slug+".log")
+		if err := os.WriteFile(p, []byte("=== start ===\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, h(age), h(age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := Collect(context.Background(), baseInput(dir, t.TempDir()))
+	kinds := map[string][]string{}
+	for _, a := range s.Attention {
+		kinds[a.Kind] = append(kinds[a.Kind], a.Slug)
+	}
+	if got := strings.Join(kinds[AttentionNoOutput], ","); got != "hung" {
+		t.Fatalf("no_output = %q, want hung (attention %+v)", got, s.Attention)
+	}
+	if got := strings.Join(kinds[AttentionProcessGone], ","); got != "dead" {
+		t.Fatalf("process_gone = %q, want dead", got)
+	}
+	if got := strings.Join(kinds[AttentionStale], ","); got != "dead" {
+		t.Fatalf("stale = %q, want dead(살아 있는 PID는 stale로 올리지 않음)", got)
+	}
+	for _, w := range s.Workers {
+		if w.Slug == "hung" && (w.SilentSeconds != int64(3*time.Hour/time.Second) || !w.Silent) {
+			t.Fatalf("hung = %+v", w)
+		}
+		if w.Slug != "hung" && w.Silent {
+			t.Fatalf("%s는 무출력으로 보지 않음: %+v", w.Slug, w)
+		}
+	}
+
+	var b bytes.Buffer
+	if err := Render(&b, s, RenderOptions{Width: 120}); err != nil {
+		t.Fatal(err)
+	}
+	if out := b.String(); !strings.Contains(out, "▲ no output") || !strings.Contains(out, "no output for 3h") {
+		t.Fatalf("화면에 무출력 항목이 없음:\n%s", out)
+	}
+}

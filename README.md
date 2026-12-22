@@ -163,7 +163,7 @@ steward status --repo ~/src/app --events 20
 화면 구성(화면 글자는 영어로 출력합니다):
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`가 `staleIdleMinutes` 넘게 바뀌지 않음. 멈춤 의심), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
 3. **Workers(워커)** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
 4. **Sessions(세션 컨텍스트)** — 관리 세션과 완료되지 않은 워커의 컨텍스트 사용량. 열은 role(`manager`·`worker`), slug(관리 세션은 작업 폴더 이름), CLI, context, last active입니다. 아래 [세션 컨텍스트](#세션-컨텍스트-sessions) 참고
 5. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)

@@ -156,6 +156,8 @@ func attentionLabel(kind string) (string, string) {
 		return "✖ process gone", colorRed
 	case AttentionStale:
 		return "▲ idle too long", colorYellow
+	case AttentionNoOutput:
+		return "▲ no output", colorYellow
 	case AttentionReview:
 		return "● waiting for human review", colorYellow
 	case AttentionContextHigh:

@@ -33,6 +33,11 @@ func ReviewNotePath(stateDir, slug string) string {
 	return filepath.Join(NotesDir(stateDir), slug+"-review.md")
 }
 
+// WorkerLogPath는 worker start(headless)가 워커 출력을 남기는 로그 경로다.
+func WorkerLogPath(stateDir, slug string) string {
+	return filepath.Join(stateDir, "logs", slug+".log")
+}
+
 // CLI 식별자. #1 규약으로 claude·codex·agy 세 개로 고정한다.
 // route 등 다른 패키지도 이 값을 쓴다(config가 route를 가져오면 순환이 생기므로 여기에 둔다).
 const (
