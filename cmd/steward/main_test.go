@@ -18,6 +18,7 @@ import (
 
 	"github.com/nowgnas/steward/internal/hook"
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/status"
 )
 
 // isolate는 사용자 설정·상태 폴더를 읽지 않도록 환경을 임시 경로로 돌린다.
@@ -681,6 +682,8 @@ func TestStatusFlagsAndExitCodes(t *testing.T) {
 		{"watch+compact", []string{"status", "-w", "--compact"}, exitUsage},
 		{"위치 인자", []string{"status", "now"}, exitUsage},
 		{"모르는 옵션", []string{"status", "--bogus"}, exitUsage},
+		{"width", []string{"status", "--width", "140", "--repo", outside}, exitOK},
+		{"width 음수", []string{"status", "--width", "-1"}, exitUsage},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -689,6 +692,24 @@ func TestStatusFlagsAndExitCodes(t *testing.T) {
 				t.Fatalf("종료 코드 = %d, want %d (stderr=%q)", code, tc.want, stderr)
 			}
 		})
+	}
+
+	t.Setenv("COLUMNS", "")
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"status", "--no-color", "--repo", outside}, 100},
+		{[]string{"status", "--no-color", "--width", "130", "--repo", outside}, 130},
+	} {
+		_, out, _ := runAt(fixedNow, tc.args...)
+		if first := strings.SplitN(out, "\n", 2)[0]; status.DisplayWidth(first) != tc.want {
+			t.Errorf("%v 머리글 폭 = %d, want %d", tc.args, status.DisplayWidth(first), tc.want)
+		}
+	}
+	t.Setenv("COLUMNS", "120")
+	if _, out, _ := runAt(fixedNow, "status", "--no-color", "--repo", outside); status.DisplayWidth(strings.SplitN(out, "\n", 2)[0]) != 120 {
+		t.Errorf("파이프 출력은 COLUMNS를 따름: %q", strings.SplitN(out, "\n", 2)[0])
 	}
 
 	t.Setenv("STEWARD_CONFIG", filepath.Join(t.TempDir(), "bad.json"))
