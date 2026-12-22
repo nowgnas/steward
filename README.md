@@ -426,7 +426,7 @@ steward git -C ~/work/app-wt/fix-login log --oneline -10
 steward git show --stat HEAD
 ```
 
-워커는 worktree와 공통 git 디렉터리의 설정(`.git/config`, `config.worktree`, `info/attributes`)을 바꿀 수 있습니다. 평범한 `git status`·`git diff`·`git log`도 그 설정에 따라 외부 프로그램을 실행하므로, 관리 세션은 git 조회를 `steward git`으로만 합니다(hook이 평범한 조회를 막고 이 명령을 안내합니다).
+워커는 worktree와 공통 git 디렉터리의 설정(`.git/config`, `config.worktree`, `info/attributes`)을 바꿀 수 있습니다. 평범한 `git status`·`git diff`·`git log`도 그 설정에 따라 외부 프로그램을 실행할 수 있습니다. hook은 평범한 조회를 허용하고 위험한 작업만 승인 대상으로 남기므로, 외부 프로그램을 끈 채로 보고 싶을 때 `steward git`을 씁니다.
 
 - **받는 형태:** `steward git [-C <경로>]... <하위 명령> [인자...]`. 하위 명령은 `status`, `diff`, `log`, `show`, `ls-files`, `rev-parse`입니다. 하위 명령 앞에는 `-C`만 받습니다(`-c`, `--git-dir`, `--work-tree`, `--exec-path`, `--no-pager` 등은 사용법 오류).
 - **끄는 것:**
@@ -438,7 +438,7 @@ steward git show --stat HEAD
 - **종료 코드:** git의 값을 그대로 돌려줍니다(`diff --exit-code`의 1 등). 사용법 오류는 2, 설정을 읽지 못하는 등 실행 전 오류는 1입니다. stdin은 넘기지 않습니다.
 - **git 실행 파일:** PATH의 `git`을 쓰되, 상태 폴더·`worktreeDir`·`allowedWritePaths`·`-C` 대상 아래에 있으면 쓰지 않습니다.
 - `steward wt list`·`wt clean`·`steward status`가 worktree 변경 여부를 볼 때 쓰는 `git status`도 같은 방법으로 외부 프로그램을 끕니다(서브모듈 변경은 삭제 판단에 필요해 그대로 봅니다).
-- **남은 한계:** 드라이버 이름은 실행 직전에 읽으므로, 읽은 뒤 실행 전에 워커가 새 드라이버를 추가하는 경쟁은 막지 못합니다. `wt` 명령의 `git status`는 서브모듈 안의 filter 설정까지는 덮지 못합니다. hook이 평범한 형태로 허용하는 `git branch`·`git tag` 목록·`git worktree list`는 이 래퍼를 거치지 않습니다(서명을 읽는 `--format`·`--sort`는 차단).
+- **남은 한계:** 드라이버 이름은 실행 직전에 읽으므로, 읽은 뒤 실행 전에 워커가 새 드라이버를 추가하는 경쟁은 막지 못합니다. `wt` 명령의 `git status`는 서브모듈 안의 filter 설정까지는 덮지 못합니다. 평범한 `git` 조회는 이 래퍼를 거치지 않습니다.
 
 ### wt
 

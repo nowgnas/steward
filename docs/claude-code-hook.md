@@ -37,8 +37,8 @@
 - 허용 명령: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `which`, `echo`, `printf`, `grep`, `rg`, `fd`, `stat`, `file`, `tree`, `date`, `uname`, `ps`, `true`, `false`, `find`(`-delete`·`-exec` 등 제외)
   - 쓰기·실행 옵션은 차단: `rg --pre`, `fd -x/-X/--exec*`, `tree -o/--output/-R`, `file -C/--compile`, `date -s/--set`. GNU 긴 옵션 약어(`--compi`, `--se` 등)도 접두어로 막습니다.
   - `env`는 토큰이 든 환경 변수를 그대로 출력하므로 허용하지 않습니다.
-- `git`: 평범한 형태로는 외부 프로그램이 끼어들 여지가 없는 목록 조회만 허용합니다: `remote` 이름 목록, `tag`·`branch` 목록, `worktree list`. `status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`는 `-c`를 붙여도 차단하고 차단 사유에서 `steward git`을 안내합니다. 저장소 설정(워커가 바꿀 수 있음)의 `core.fsmonitor`, `diff.external`, textconv, `.gitattributes`의 clean/process filter, `log.showSignature`·형식 별칭으로 인한 gpg.program, 부분 클론의 지연 가져오기(원격 helper·`ext::`)가 이 조회들에서 실행될 수 있기 때문입니다. `steward git`이 이것들을 끄는 방법은 README의 [git](../README.md#git-관리-세션의-git-조회)에 있습니다.
-  - 그 밖에 승인 대상으로 남는 것: 쓰기 하위 명령(commit·push·reset·checkout 등), 서명을 읽는 `branch --format=%(signature…)`·`--sort=signature`, 임의 `-c`(`core.pager` 등. 외부 프로그램을 끄는 `-c core.fsmonitor=`·`-c log.showSignature=false`·`-c core.hooksPath=/dev/null`은 목록 조회에 붙여도 허용), 토큰이 든 URL을 출력하는 `remote -v`·`show`·`get-url`.
+- `git`: 읽기 전용 조회(`status`, `diff`, `log`, `show`, `ls-files`, `rev-parse`, `remote` 이름 목록, `tag`·`branch` 목록, `worktree list`)는 평범한 형태 그대로 허용합니다. 위험한 작업만 승인 대상으로 남깁니다: 쓰기 하위 명령(commit·push·reset·checkout 등), `--output`, 외부 프로그램을 켜는 `--ext-diff`·`--textconv`·`--show-signature`·서명 형식(`%G`가 든 인자), 서명을 읽는 `branch --format=%(signature…)`·`--sort=signature`, 임의 `-c`(`core.pager` 등. 외부 프로그램을 끄는 `-c core.fsmonitor=`·`-c log.showSignature=false`·`-c core.hooksPath=/dev/null`은 허용), 토큰이 든 URL을 출력하는 `remote -v`·`show`·`get-url`.
+  - 알려진 한계: 평범한 조회에서는 저장소 설정(워커가 바꿀 수 있음)의 `core.fsmonitor`, `diff.external`, textconv, `.gitattributes`의 clean/process filter, `log.showSignature`·형식 별칭으로 인한 gpg.program, 부분 클론의 지연 가져오기가 실행될 수 있습니다. 이것들을 끈 채로 조회하는 `steward git`이 있고, 방법은 README의 [git](../README.md#git-관리-세션의-git-조회)에 있습니다.
   - 전역 옵션은 `-C <dir>`, `--no-pager` 등 읽기용과 위 `-c` 값만 허용합니다. 경로 인자에 glob(`*?[...]`)이나 `~user`가 있으면 셸 확장과 검사 경로가 달라질 수 있어 차단합니다.
   - `git`·`steward git`의 `cwd`·`-C` 대상과 `forge`의 경로 인자·`cwd`가 쓰기 허용 폴더(`notes/`, `allowedWritePaths`) 안이면 차단합니다. `forge`의 경로 인자는 경로 옵션(`--repo`·`--dir`·`--path`처럼 이름에 repo·dir·path·root·file·cwd·state·vault·out·config가 든 긴 옵션과 `-C`)의 값과, `/`·`~`가 들었거나 `.`으로 시작하는 인자(`k=v`의 `v` 포함)입니다. 이 값에 glob(`*?[...]`)이나 `~user`가 있으면 차단하고, 제목 같은 다른 인자(`forge task add 'why?'`)는 보지 않습니다.
 - `gh`: `issue view|list`, `pr view|list|diff|checks|status`, `repo view`, `run view|list`
@@ -122,11 +122,11 @@ echo '{}' | sh -c 'steward-없음 hook pre-tool-use || exit 2'; echo "종료 코
 echo '{"tool_name":"Edit","tool_input":{"file_path":"/tmp/x.go"}}' | steward hook pre-tool-use
 # → 차단 JSON 출력, 종료 코드 0
 
-echo '{"tool_name":"Bash","tool_input":{"command":"steward git status"}}' | steward hook pre-tool-use
+echo '{"tool_name":"Bash","tool_input":{"command":"git status"}}' | steward hook pre-tool-use
 # → 출력 없음(허용), 종료 코드 0
 
 echo '{"tool_name":"Bash","tool_input":{"command":"git status"}}' | steward hook pre-tool-use
-# → 차단 JSON 출력(steward git 안내), 종료 코드 0
+# → 차단 JSON 출력, 종료 코드 0
 ```
 
 ## 설정 파일 예시

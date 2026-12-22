@@ -17,7 +17,7 @@ import (
 
 // DenyOutput은 차단할 때 stdout에 쓰는 JSON이다.
 // 사유에 다음 행동(위임 방법)을 넣어 관리 세션이 스스로 우회로를 찾지 않게 한다.
-const DenyOutput = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 코드·문서 수정은 steward wt create <slug>로 worktree를 만든 뒤 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다. git 조회(status·diff·log·show·ls-files·rev-parse)는 저장소 설정의 외부 프로그램을 끈 steward git <하위 명령>으로 실행하세요."}}`
+const DenyOutput = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 코드·문서 수정은 steward wt create <slug>로 worktree를 만든 뒤 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다."}}`
 
 // maxInput은 stdin에서 읽을 최대 크기다. 넘으면 판단 불가로 차단한다.
 const maxInput = 8 << 20

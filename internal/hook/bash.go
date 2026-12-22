@@ -630,19 +630,21 @@ var gitGlobalFlags = map[string]bool{
 
 // gitSafeConfig는 전역 `-c`로 받는 정확한 설정 값이다. 모두 저장소 설정이 정한 외부 프로그램을
 // 끄는 방향이다(fsmonitor 끄기, 서명 확인(gpg.program) 끄기, 훅 끄기). 그 밖의 -c는 core.pager처럼
-// 명령을 실행하게 할 수 있어 판단 불가로 둔다. 조회 하위 명령은 이 값을 붙여도 허용하지 않고
-// `steward git`으로 안내한다(여기서는 남은 목록 조회에 붙은 경우만 받는다).
+// 명령을 실행하게 할 수 있어 판단 불가로 둔다.
 var gitSafeConfig = map[string]bool{
 	"core.fsmonitor=":          true,
 	"log.showSignature=false":  true,
 	"core.hooksPath=/dev/null": true,
 }
 
-// allowGit은 저장소 설정의 외부 프로그램이 끼어들 여지가 없는 조회만 평범한 git으로 허용한다:
-// remote 이름 목록, tag·branch 목록, worktree list.
-// status·diff·log·show·ls-files·rev-parse는 저장소 설정(core.fsmonitor, diff.external, textconv,
-// clean/process filter, gpg.program, 부분 클론의 지연 가져오기 등)에 따라 외부 프로그램을 실행할 수 있어
-// 평범한 형태를 허용하지 않는다. 관리 세션은 그 옵션들을 끈 채로 실행하는 `steward git`을 쓴다(DenyOutput 안내).
+// gitReadSubcommands는 평범한 git으로 허용하는 읽기 전용 조회다. 저장소 설정이 정한 외부 프로그램이
+// 실행될 수 있는 것은 알려진 한계로 두고, 끈 채로 보고 싶으면 `steward git`을 쓴다.
+var gitReadSubcommands = map[string]bool{
+	"status": true, "log": true, "diff": true, "show": true, "rev-parse": true, "ls-files": true,
+}
+
+// allowGit은 읽기 전용 조회를 평범한 형태 그대로 허용한다. 위험한 작업(쓰기 하위 명령, --output,
+// 외부 프로그램을 켜는 옵션, 임의 -c)만 승인 대상으로 남긴다.
 func allowGit(args []string) bool {
 	i := 0
 	for i < len(args) {
@@ -672,17 +674,46 @@ func allowGit(args []string) bool {
 		return false
 	}
 	sub, rest := args[i], args[i+1:]
-	switch sub {
-	case "remote":
+	if anyArg(rest, func(a string) bool { return isLong(a, "--output") }) {
+		return false
+	}
+	switch {
+	case gitReadSubcommands[sub]:
+		return !anyArg(rest, func(a string) bool {
+			return isLong(a, "--ext-diff") || isLong(a, "--textconv") || isLong(a, "--show-signature") ||
+				gitFormatHasSignature(a)
+		})
+	case sub == "remote":
 		return allowGitRemote(rest)
-	case "tag":
+	case sub == "tag":
 		return allowGitTag(rest)
-	case "branch":
+	case sub == "branch":
 		return allowGitBranch(rest)
-	case "worktree":
+	case sub == "worktree":
 		return len(rest) > 0 && rest[0] == "list" && !anyArg(rest[1:], func(a string) bool {
 			return !strings.HasPrefix(a, "-")
 		})
+	}
+	return false
+}
+
+// gitFormatHasSignature는 형식 문자열에 서명 자리표시자(%G…)가 있는지 본다(safegit과 같은 기준).
+func gitFormatHasSignature(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '%' {
+			continue
+		}
+		j := i + 1
+		if j < len(s) && s[j] == '%' {
+			i = j
+			continue
+		}
+		if j < len(s) && strings.IndexByte("+- ", s[j]) >= 0 {
+			j++
+		}
+		if j < len(s) && (s[j] == 'G' || s[j] == 'g') {
+			return true
+		}
 	}
 	return false
 }
