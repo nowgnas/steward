@@ -1219,7 +1219,7 @@ func TestNotifyOnTransition(t *testing.T) {
 		return stdout.String(), stderr.String()
 	}
 
-	// 허용 목록 밖(회사 저장소 등)이면 보내지 않고 로컬 이벤트만 남긴다.
+	// 허용 목록 밖(비공개 저장소 등)이면 보내지 않고 로컬 이벤트만 남긴다.
 	writeCfg(`["github.com/company/*"]`)
 	run(fixedNow, "worker", "add", "job", "--cli", "claude")
 	run(fixedNow, "worker", "update", "job", "--status", "review")

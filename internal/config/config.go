@@ -411,7 +411,7 @@ type Notify struct {
 	SlackTokenEnv string `json:"slackTokenEnv,omitempty"`
 	SlackChannel  string `json:"slackChannel,omitempty"`
 	// AllowedRepos는 외부 알림을 보내도 되는 저장소다(remote URL 또는 경로 패턴).
-	// 비어 있거나 맞는 항목이 없으면 외부로 보내지 않는다(회사 저장소 차단).
+	// 비어 있거나 맞는 항목이 없으면 외부로 보내지 않는다(비공개 저장소 차단).
 	AllowedRepos []string `json:"allowedRepos,omitempty"`
 }
 
