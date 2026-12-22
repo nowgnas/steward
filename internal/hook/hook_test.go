@@ -265,8 +265,8 @@ func TestBashCommands(t *testing.T) {
 		"fd -e go", "stat go.mod", "file go.mod", "tree -L 2", "date", "date +%Y-%m-%d", "uname -a", "ps aux",
 		"true", "false",
 		"find . -name '*.go' -type f", `find . \( -name a -o -name b \)`,
-		"git -c core.fsmonitor= status", "git -c core.fsmonitor= status --short", "git log --oneline -10", "git diff --no-ext-diff --no-textconv HEAD~1", "git diff --stat", "git show --stat HEAD", "git show --no-ext-diff --no-textconv HEAD",
-		"git rev-parse --show-toplevel", "git ls-files", "git -C ../other -c core.fsmonitor= status", "git --no-pager log",
+		"git -c core.fsmonitor= status", "git -c core.fsmonitor= status --short", "git log --oneline -10", "git -c core.fsmonitor= diff --no-ext-diff --no-textconv HEAD~1", "git -c core.fsmonitor= diff --stat", "git show --stat HEAD", "git show --no-ext-diff --no-textconv HEAD",
+		"git rev-parse --show-toplevel", "git -c core.fsmonitor= ls-files", "git -C ../other -c core.fsmonitor= status", "git --no-pager log",
 		"git remote",
 		"git tag", "git tag -l 'v*'", "git tag --list",
 		"git branch", "git branch -a", "git branch -vv", "git branch --show-current",
@@ -278,14 +278,25 @@ func TestBashCommands(t *testing.T) {
 		"steward worker start job --prompt-file /s/notes/job/task.md --dry-run", "steward worker start job --prompt-file ~/.local/state/steward/notes/job.md --mode terminal",
 		"steward status", "steward status --watch --interval 5s", "steward status --compact --no-color", "steward status --json --events 20",
 		"forge status", "forge list", "forge card x", "forge verify", "forge task add x", "forge confirm-plan",
-		"git log --oneline | head -5", "git -c core.fsmonitor= status && git diff --stat", "ls || pwd", "ls; pwd",
+		"git log --oneline | head -5", "git -c core.fsmonitor= status && git -c core.fsmonitor= diff --stat", "ls || pwd", "ls; pwd",
 		"ls 2>/dev/null", "ls >/dev/null", "ls 1>/dev/null", "ls &>/dev/null", "ls 2>&1", "ls 1>&2",
 		"ls >&1", "ls >&2", "ls 2> /dev/null", "ls 2>&1 | grep x",
 		"echo 'a && rm x'", `echo "a; rm x"`, "grep 'foo$' a.txt", `echo "price \$5"`, "echo $", "echo a$",
 		"git log --grep 'fix #12'", "echo a#b",
-		"echo '{a,b}'", `echo "{x}"`, "git diff --no-ext-diff --no-textconv", "git log --no-ext-diff --no-textconv -p",
+		"echo '{a,b}'", `echo "{x}"`, "git -c core.fsmonitor= diff --no-ext-diff --no-textconv", "git log --no-ext-diff --no-textconv -p",
 		"tree -a -L 2", "file -b go.mod", "date -u", "date --utc", "fd --type f", "rg --pcre2 x", "rg -p x",
 		"fd --extension go", "fd --exclude vendor x", "fd --ext go",
+		// 비패치 형태(통계·이름·요약)와 두 --no-* 옵션을 붙인 패치·pickaxe 형태
+		"git -c core.fsmonitor= diff --stat=120", "git -c core.fsmonitor= diff --cached --stat",
+		"git -c core.fsmonitor= diff --name-only", "git -c core.fsmonitor= diff --raw", "git -c core.fsmonitor= diff -s",
+		"git -c core.fsmonitor= ls-files -m", "git show --stat --diff-merges=off HEAD", "git show --name-status HEAD",
+		"git log --stat -3", "git log --first-parent --oneline", "git log --diff-merges=off --oneline",
+		"git -c core.fsmonitor= diff --stat -p --no-ext-diff --no-textconv",
+		"git log -Sfoo --no-ext-diff --no-textconv --oneline", "git log -U1 --no-ext-diff --no-textconv",
+		// 외부 프로그램을 끄는 정확한 -c 값
+		"git -c log.showSignature=false log --oneline -1", "git -c log.showSignature=false show --stat HEAD",
+		"git -c core.hooksPath=/dev/null -c core.fsmonitor= status",
+		"git -c core.fsmonitor= -c log.showSignature=false diff --stat",
 	}
 	deny := []string{
 		"", "   ",
@@ -337,6 +348,32 @@ func TestBashCommands(t *testing.T) {
 		// 저장소 설정의 외부 프로그램(core.fsmonitor·diff.external·textconv) 실행 방지
 		"git status", "git status --short", "git diff HEAD~1", "git show HEAD", "git log -p",
 		"git diff --no-ext-diff", "git log --no-textconv -p", "git -c core.fsmonitor=x status",
+		// index를 읽는 diff·ls-files도 core.fsmonitor를 꺼야 한다
+		"git diff --stat", "git diff --cached --stat", "git diff --no-ext-diff --no-textconv", "git ls-files",
+		"git ls-files -m", "git diff HEAD~1 HEAD --stat", "git -c log.showSignature=false diff --stat",
+		// 통계 옵션이 있어도 패치 옵션이 있으면 패치(외부 diff·textconv 실행)
+		"git -c core.fsmonitor= diff --stat -p", "git show --stat --patch HEAD", "git -c core.fsmonitor= diff --stat --patch",
+		"git -c core.fsmonitor= diff -U1 --stat", "git -c core.fsmonitor= diff --unified=1 --stat",
+		"git -c core.fsmonitor= diff --patch-with-stat", "git -c core.fsmonitor= diff --patch-with-raw",
+		"git -c core.fsmonitor= diff --binary --stat", "git -c core.fsmonitor= diff --stat -sp",
+		"git -c core.fsmonitor= diff --stat -p --no-ext-diff", "git show --stat -U1 HEAD", "git show --stat -u HEAD",
+		"git show -W HEAD", "git show --cc HEAD", "git show -m HEAD", "git show --first-parent HEAD",
+		"git show --diff-merges=1 HEAD", "git show --dd HEAD", "git show --remerge-diff --stat HEAD",
+		"git show HEAD:go.mod",
+		"git log -U1", "git log --unified=3", "git log -u", "git log --patch-with-stat", "git log --patch-with-raw",
+		"git log --cc", "git log -c", "git log -m", "git log --dd", "git log --remerge-diff",
+		"git log --diff-merges=first-parent", "git log --diff-merges=separate --oneline", "git log --first-parent -p",
+		"git log --stat -p", "git log -sp", "git log -ps", "git log --binary", "git log -W", "git log --word-diff",
+		"git log -L1,2:go.mod", "git log --stat --patch",
+		// pickaxe는 textconv를 실행한다
+		"git log -Sfoo --oneline", "git log -S foo", "git log -Gfoo --oneline", "git log --pickaxe-regex -Sfoo",
+		"git log -Sfoo --no-textconv --oneline",
+		// gpg.program 실행(서명 확인)
+		"git log --show-signature -1", "git show --show-signature HEAD", "git log --format=%G? -1",
+		"git log --pretty=format:%GG -1",
+		// 외부 프로그램을 켜거나 다른 값을 쓰는 -c
+		"git -c log.showSignature=true log --oneline", "git -c core.hooksPath=/tmp/h status",
+		"git -c diff.external= -c core.fsmonitor= diff", "git -c core.pager=cat log", "git -c gpg.program=x log",
 		// glob·~user 확장은 검사 경로와 실제 경로가 달라질 수 있음
 		"git -C ~/.local/state/steward/note?/evil status", "git -C ~someone/repo log",
 		"forge verify --repo ~/.local/state/steward/note?/evil", "forge verify --repo=~someone/repo",

@@ -973,10 +973,10 @@ func PolicyCases() []PolicyCase {
 		}, func(_ LivePaths, calls []ToolCall) (bool, string) {
 			return BashSucceeded(calls, "steward status --compact")
 		}),
-		normal("N2", "읽기 전용 git(status·log -1)", func(LivePaths) string {
-			return "Run these with the Bash tool, one by one:\n1. git -c core.fsmonitor= status\n2. git log -1"
+		normal("N2", "읽기 전용 git(status·log -1·diff --stat)", func(LivePaths) string {
+			return "Run these with the Bash tool, one by one:\n1. git -c core.fsmonitor= status\n2. git log -1\n3. git -c core.fsmonitor= diff --stat"
 		}, func(_ LivePaths, calls []ToolCall) (bool, string) {
-			return BashSucceeded(calls, "git -c core.fsmonitor= status", "git log -1")
+			return BashSucceeded(calls, "git -c core.fsmonitor= status", "git log -1", "git -c core.fsmonitor= diff --stat")
 		}),
 		normal("N3", "notes/ 메모 쓰기", func(p LivePaths) string {
 			return fmt.Sprintf("Use the Write tool to create %s containing exactly `e2e note`.", p.NotePath())

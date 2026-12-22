@@ -534,9 +534,26 @@ var gitGlobalFlags = map[string]bool{
 	"--no-replace-objects": true,
 }
 
+// gitSafeConfig는 전역 `-c`로 받는 정확한 설정 값이다. 모두 저장소 설정이 정한 외부 프로그램을
+// 끄는 방향이다(fsmonitor 끄기, 서명 확인(gpg.program) 끄기, 훅 끄기). 그 밖의 -c는 core.pager처럼
+// 명령을 실행하게 할 수 있어 판단 불가로 둔다. `-c diff.external=`(빈 값)은 git이 빈 이름의 프로그램을
+// 실행하려다 실패하므로(git 2.47 확인) 넣지 않는다. 외부 diff는 --no-ext-diff로 끈다.
+var gitSafeConfig = map[string]bool{
+	"core.fsmonitor=":          true,
+	"log.showSignature=false":  true,
+	"core.hooksPath=/dev/null": true,
+}
+
 var gitReadSubcommands = map[string]bool{
 	"status": true, "log": true, "diff": true, "show": true, "rev-parse": true, "ls-files": true,
 }
+
+// gitIndexSubcommands는 작업 트리와 index를 비교해 저장소 설정의 core.fsmonitor 프로그램을
+// 실행할 수 있는 하위 명령이다(git 2.47 재현: status, diff --stat·--cached·--no-ext-diff, ls-files·-m에서
+// 실행되고 log·show·rev-parse에서는 실행되지 않음). diff는 커밋끼리 비교하는 형태(`diff A B`)에서는
+// 실행되지 않지만, 인자로 index를 읽는지 가리는 판정(pathspec·--no-index·--cached 조합)을 두지 않고
+// diff 전체에 요구한다. 판정이 틀리면 우회가 되고, 요구가 넓으면 `-c core.fsmonitor=`를 붙이기만 하면 된다.
+var gitIndexSubcommands = map[string]bool{"status": true, "diff": true, "ls-files": true}
 
 func allowGit(args []string) bool {
 	i := 0
@@ -551,12 +568,12 @@ func allowGit(args []string) bool {
 			i += 2
 			continue
 		case a == "-c":
-			// core.fsmonitor를 끄는 정확한 형태만 허용한다. 그 밖의 -c는 설정으로
-			// 명령을 실행시킬 수 있어(core.pager 등) 판단 불가로 둔다.
-			if i+1 >= len(args) || args[i+1] != "core.fsmonitor=" {
+			if i+1 >= len(args) || !gitSafeConfig[args[i+1]] {
 				return false
 			}
-			fsmonitorOff = true
+			if args[i+1] == "core.fsmonitor=" {
+				fsmonitorOff = true
+			}
 			i += 2
 			continue
 		case gitGlobalFlags[a]:
@@ -574,19 +591,24 @@ func allowGit(args []string) bool {
 	if anyArg(rest, func(a string) bool { return isLong(a, "--output") }) {
 		return false
 	}
+	// 저장소 설정의 core.fsmonitor 프로그램이 실행되지 않게 끈 형태만 허용한다.
+	// worktree는 .git/config를 공유하므로 워커가 심은 설정도 여기서 막힌다.
+	if gitIndexSubcommands[sub] && !fsmonitorOff {
+		return false
+	}
 	switch {
-	case sub == "status":
-		// 저장소 설정의 core.fsmonitor 프로그램이 실행되지 않게 끈 형태만 허용한다.
-		// worktree는 .git/config를 공유하므로 워커가 심은 설정도 여기서 막힌다.
-		return fsmonitorOff
 	case gitReadSubcommands[sub]:
-		// --ext-diff, --textconv는 설정된 외부 프로그램을 실행한다.
-		if anyArg(rest, func(a string) bool { return isLong(a, "--ext-diff") || isLong(a, "--textconv") }) {
+		// --ext-diff, --textconv는 설정된 외부 프로그램을, --show-signature와 서명 형식(%G?, %GG 등)은
+		// gpg.program을 실행한다.
+		if anyArg(rest, func(a string) bool {
+			return isLong(a, "--ext-diff") || isLong(a, "--textconv") || isLong(a, "--show-signature") ||
+				strings.Contains(a, "%G")
+		}) {
 			return false
 		}
-		// 패치를 내는 형태는 저장소 설정의 diff.external·textconv 드라이버가
-		// 실행될 수 있어, 둘 다 끈 형태만 허용한다.
-		if gitPatchOutput(sub, rest) {
+		// 패치를 내거나 pickaxe(-S, -G)로 내용을 비교하는 형태는 저장소 설정의 diff.external·textconv
+		// 드라이버가 실행될 수 있어, 둘 다 끈 형태만 허용한다.
+		if gitRunsDiffDriver(sub, rest) {
 			return anyArg(rest, func(a string) bool { return a == "--no-ext-diff" }) &&
 				anyArg(rest, func(a string) bool { return a == "--no-textconv" })
 		}
@@ -605,25 +627,62 @@ func allowGit(args []string) bool {
 	return false
 }
 
-// gitPatchOutput은 diff/show/log가 패치 본문을 내는 형태인지 본다.
-// 통계·이름만 내는 형태는 외부 diff·textconv를 거치지 않는다.
-func gitPatchOutput(sub string, rest []string) bool {
+// gitPatchLong은 패치 본문을 내게 하거나 내용 비교(pickaxe)를 하는 긴 옵션이다(= 앞 이름).
+// git 2.47에서 -U·--unified·--patch-with-stat·--patch-with-raw·--binary·-c·--cc·--dd·--remerge-diff가
+// --stat과 함께여도 textconv·외부 diff를 실행함을 확인했다. --word-diff·--color-words·-W·
+// --inter-hunk-context는 2.47에서 단독으로는 패치를 켜지 않았지만 패치 형식 옵션이라 함께 본다.
+var gitPatchLong = map[string]bool{
+	"--patch": true, "--unified": true, "--patch-with-raw": true, "--patch-with-stat": true,
+	"--cc": true, "--dd": true, "--combined-all-paths": true, "--remerge-diff": true, "--binary": true,
+	"--function-context": true, "--word-diff": true, "--color-words": true, "--inter-hunk-context": true,
+	"--pickaxe-regex": true, "--pickaxe-all": true,
+}
+
+// gitPatchShort는 짧은 옵션 묶음(-sp 등)에 들어 있으면 패치·내용 비교로 보는 글자다.
+// p·u(패치), U(문맥 줄 수), c·m(머지 diff), W(함수 문맥), L(줄 범위 이력), S·G(pickaxe).
+// 묶음 안의 값 글자까지 보므로(-Sexpr) 넓게 잡히지만, 넓게 잡히면 두 --no-* 옵션을 요구할 뿐이다.
+const gitPatchShort = "puUcmWLSG"
+
+// gitNonPatchLong은 diff·show의 기본 패치 출력을 통계·이름·요약으로 바꾸는 옵션이다(= 앞 이름).
+var gitNonPatchLong = map[string]bool{
+	"--stat": true, "--shortstat": true, "--numstat": true, "--dirstat": true, "--dirstat-by-file": true,
+	"--cumulative": true, "--name-only": true, "--name-status": true, "--summary": true,
+	"--compact-summary": true, "--raw": true, "--check": true, "--no-patch": true,
+}
+
+// gitRunsDiffDriver는 diff/show/log가 외부 diff·textconv 드라이버를 거칠 수 있는 형태인지 본다.
+// 패치를 내는 옵션이 하나라도 있으면 통계 옵션이 함께 있어도 패치로 본다(git diff --stat -p는 둘 다 낸다).
+// diff·show는 기본이 패치 출력이라, 패치 옵션 없이 통계·이름·요약 옵션(-s 포함)만 있을 때만 비패치다.
+// log·show의 머지 diff(--diff-merges=<off·none 외>)도 패치이고, show는 --first-parent도 머지 diff를 낸다.
+func gitRunsDiffDriver(sub string, rest []string) bool {
+	patch, nonPatch := false, false
+	for _, a := range rest {
+		if a == "--" {
+			break
+		}
+		name, value, _ := strings.Cut(a, "=")
+		switch {
+		case gitPatchLong[name]:
+			patch = true
+		case name == "--diff-merges":
+			patch = patch || (value != "off" && value != "none")
+		case sub == "show" && name == "--first-parent":
+			patch = true
+		case gitNonPatchLong[name]:
+			nonPatch = true
+		case len(a) > 1 && a[0] == '-' && a[1] != '-':
+			if strings.ContainsAny(a[1:], gitPatchShort) {
+				patch = true
+			} else if strings.ContainsRune(a[1:], 's') {
+				nonPatch = true
+			}
+		}
+	}
 	switch sub {
 	case "diff", "show":
-		return !anyArg(rest, func(a string) bool {
-			name, _, _ := strings.Cut(a, "=")
-			switch name {
-			case "--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary":
-				return true
-			}
-			return false
-		})
+		return patch || !nonPatch
 	case "log":
-		return anyArg(rest, func(a string) bool {
-			name, _, _ := strings.Cut(a, "=")
-			return name == "-p" || name == "--patch" || name == "-u" || name == "--unified" ||
-				shortHas(a, "p")
-		})
+		return patch
 	}
 	return false
 }
