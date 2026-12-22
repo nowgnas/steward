@@ -13,7 +13,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 ## 할 수 있는 것
 
 - 읽기·조회: `Read`, `Grep`, `Glob`, `git status|log|diff|show`, `gh issue|pr view|list` 등
-- 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format`, `steward wt create|list|clean`, `steward status [--compact|--json]`, `forge status|list|card|verify|task|confirm-plan`
+- 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format`, `steward wt create|list|clean`, `steward repos [--json]`, `steward status [--compact|--json]`, `forge status|list|card|verify|task|confirm-plan`
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 
 ## 흐름
@@ -31,9 +31,10 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    - 헤드리스 워커는 `steward worker start`(내부적으로 `worker run` 경로)로 띄우면 한도 오류를 자동으로 기록한다(5단계).
    - 대화형 워커가 한도 오류(사용량 한도·429 등)로 멈추면 `steward route report --cli <cli> --status limited [--reset <RFC3339>]`로 기록하고, 한도가 풀린 것을 확인하면 `--status ok`로 해제한다.
    - "모델 오류: 지정한 모델을 이 계정에서 쓸 수 없습니다"는 한도가 아니다(쿨다운 기록 없음). `steward worker update <slug> --model <다른 모델>`로 바꾼 뒤 다시 띄운다.
-5. **worktree 생성·워커 위임** — 순서대로 한다.
-   1. `steward wt create <slug>`로 작업별 worktree를 만든다. worktree는 **이 명령으로만** 만든다. `EnterWorktree` 같은 도구나 `git worktree add`는 hook에 막히고, 만들어도 steward 기록에 남지 않는다.
-   2. `steward worker add <slug> --cli <cli> [--model <model>]`로 기록한다(4단계의 추천 CLI·모델). 결과가 **대기**면 띄우지 않는다. 모델을 비우면 route 추천 모델을 쓴다.
+5. **worktree 생성·워커 위임** — 순서대로 한다. 관리 세션 하나에서 여러 저장소 작업을 맡으므로 저장소는 이 세션의 현재 폴더로 가정하지 않는다.
+   0. **저장소 정하기** — 요청에 저장소(이름이나 경로)가 있으면 그것을 쓴다. 이름만 있으면 `steward repos --json`의 `name`과 맞춰 경로를 찾는다. 요청에 없으면 `steward repos --json`으로 후보(최근 작업 순)를 받아 `AskUserQuestion`으로 고르게 한다: 최근 저장소 최대 3개를 선택지로(라벨은 이름, 설명은 `~` 경로와 활성 워커 수), 목록에 없는 폴더는 "Other"로 경로를 받는다. 후보가 없으면 경로를 묻는다. 고른 경로가 git 저장소가 아니면(`wt create`가 실패) 다시 묻는다. 한 번 정한 저장소는 같은 요청의 다른 작업에도 쓰되, 새 요청마다 다시 확인한다.
+   1. `steward wt create <slug> --repo <저장소 경로>`로 작업별 worktree를 만든다. worktree는 **이 명령으로만** 만든다. `EnterWorktree` 같은 도구나 `git worktree add`는 hook에 막히고, 만들어도 steward 기록에 남지 않는다. slug는 저장소가 달라도 진행 중인 다른 워커와 겹치지 않게 정한다(워커 기록은 slug가 키다).
+   2. `steward worker add <slug> --cli <cli> [--model <model>] --worktree <1에서 출력된 경로>`로 기록한다(4단계의 추천 CLI·모델). `--worktree`를 주면 같은 slug의 worktree가 다른 저장소에 있어도 헷갈리지 않는다. 결과가 **대기**면 띄우지 않는다. 모델을 비우면 route 추천 모델을 쓴다.
    3. 승인된 스펙을 지시문으로 상태 폴더의 `notes/` 아래 파일(예: `notes/<slug>/task.md`)에 `Write`로 쓴다. 여러 줄·따옴표를 그대로 써도 된다. 지시문 첫 글자가 `-`이면 거부되니 제목 줄로 시작한다.
    4. `steward worker start <slug> --prompt-file <notes/ 아래 경로> --dry-run`으로 조립된 명령(CLI·모델·worktree)을 확인한다.
    5. `steward worker start <slug> --prompt-file <경로>`를 **Bash 백그라운드 실행(`run_in_background`)으로** 띄운다. 기본 `--mode headless`가 기본값이며, 끝날 때까지 기다리므로 포그라운드로 돌리지 않는다. 끝나면 알림이 오니 그때 결과를 확인한다. 출력은 상태 폴더 `logs/<slug>.log`에 남고 종료 코드는 워커의 값 그대로다.
