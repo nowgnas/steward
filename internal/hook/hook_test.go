@@ -496,3 +496,26 @@ func TestDenyReasonSuggestsDelegation(t *testing.T) {
 		t.Fatalf("차단 사유에 위임 방법과 메모 위치가 있어야 함: %s", DenyOutput)
 	}
 }
+
+func TestDeniedEventPrivacyAndFailure(t *testing.T) {
+	e := newEnv(t)
+	input := []byte(`{"tool_name":"Write","tool_input":{"file_path":"/private/secret","content":"secret payload"}}`)
+	if got := runHook(input, e.cfg, nil); got != DenyOutput {
+		t.Fatal(got)
+	}
+	data, err := os.ReadFile(filepath.Join(e.stateDir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"type":"hook_denied"`)) || !bytes.Contains(data, []byte(`"tool":"Write"`)) || bytes.Contains(data, []byte("secret")) || bytes.Contains(data, []byte("private")) {
+		t.Fatal(string(data))
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.StateDir = file
+	if got := runHook(input, e.cfg, nil); got != DenyOutput {
+		t.Fatal(got)
+	}
+}

@@ -23,6 +23,8 @@ func (a app) runWorker(args []string) int {
 		return a.usage(workerUsage)
 	}
 	switch args[0] {
+	case "intervene":
+		return a.workerIntervene(args[1:])
 	case "run":
 		return a.runWorkerRun(args[1:])
 	case "start":
@@ -435,4 +437,34 @@ func (a app) finishWorker(cfg config.Config, wt state.Worktree, pid int) {
 	if err != nil {
 		fmt.Fprintf(a.stderr, "steward: 경고: 워커 기록의 PID를 지우지 못했습니다: %v\n", err)
 	}
+}
+
+func (a app) workerIntervene(args []string) int {
+	fs := newFlagSet("worker intervene")
+	kind := fs.String("kind", "", "")
+	note := fs.String("note", "", "")
+	rest, err := parseInterspersed(fs, args)
+	if err != nil || len(rest) != 1 {
+		return a.usage("worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]")
+	}
+	switch *kind {
+	case "test", "commit", "fix", "rerun", "other":
+	default:
+		return a.usage("unknown intervention kind: %s", *kind)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return a.fail(err)
+	}
+	workers, err := state.Open(cfg.StateDir).ListWorkers()
+	if err != nil {
+		return a.fail(err)
+	}
+	for _, w := range workers {
+		if w.Slug == rest[0] {
+			a.recordEvent(cfg, state.Event{Type: state.EventWorkerIntervened, Slug: w.Slug, Kind: *kind, Detail: *note})
+			return exitOK
+		}
+	}
+	return a.fail(fmt.Errorf("worker not found: %s", rest[0]))
 }

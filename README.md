@@ -492,3 +492,39 @@ docs/               설정 문서
 | Phase 1 | `steward` 스킬, write 차단 hook, 정적 배정표(`routing.md`), worktree 생성·정리 |
 | Phase 2 | 한도·리셋 기록 기반 자동 분산과 폴백, 리뷰 게이트 자동화, 단일 터미널 상태 뷰(`steward status`)·이벤트 로그·선택적 Slack 알림 |
 | Phase 3 | 멀티 프로젝트 리드 계층, 작업 큐와 GitHub Issues 동기화 |
+
+## Report
+
+`steward report` summarizes the retained `events.jsonl` and `events.jsonl.1`
+(default: last 7 days). Use `--since 24h` or `--since 7d`, or specify both
+`--from 2026-01-01T00:00:00Z --to 2026-02-01T00:00:00Z`.
+`--json` emits version 1 with `from`, `to`, `tasks`, and `summary`.
+
+The time window includes `from` and excludes `to`. Each `worker_added` starts a
+separate task, including reused slugs. Tasks with activity in the window appear
+in registration order. Earlier retained events supply lifecycle context; counters
+count events inside the window. Missing registrations cannot be reconstructed.
+Rotation limits history: these are recorded observations, not a complete audit.
+
+- `added`: registration time. `lead(s)`: first registration to first `done`, or `-`.
+  Completion count and median/max lead time use first completions in the window.
+- `runs` / `failed`: run starts / failed runs. Failure rate is failures divided by
+  starts in the window (0 when there are no starts); runs crossing boundaries can
+  skew this ratio.
+- `rework`: `review` or `reviewing` to `running` transitions. Rework ratio is the
+  fraction of displayed tasks with at least one such transition in the window.
+- `blocked`: transitions into `blocked`. `reviews`: `review_saved` events.
+- `interventions`: counts by kind. `run(s)`: summed recorded run durations in seconds
+  for runs ending in the window; older events without durations contribute zero.
+- `cleaned`: latest retained merge/fresh cleanup result (`merged`, `fresh`), or `-`.
+  Pruning alone does not establish a merge result.
+- Summary also counts hook denials by category and cooldowns by CLI.
+
+When a person or managing session performs work because a worker could not,
+record it with `steward worker intervene <slug> --kind <test|commit|fix|rerun|other>`.
+The worker must exist. Optional `--note` accepts a short non-sensitive description;
+control characters become spaces and detail is limited to 120 characters plus an
+ellipsis. Never include secrets, paths, or command text in notes. Hook denial events
+contain only a tool identifier and category; recording is best effort and never
+waits for the event lock. Run end events include `durationSec`; applied worktree
+cleanup records successful removals and pruning only.

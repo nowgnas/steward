@@ -68,6 +68,8 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             리뷰 결과(Markdown·JSON)를 '꼭 고칠 것'·'개선할 것'으로 정리(stdin)
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
+  steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
+  steward worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--repo <경로>] [--base <브랜치>] [--json]
   steward status [--watch|-w [--interval <기간>]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
   steward repos [--limit <N>] [--json]
@@ -125,6 +127,8 @@ func (a app) run(args []string) int {
 		return a.runWorker(args[1:])
 	case "review":
 		return a.runReview(args[1:])
+	case "report":
+		return a.runReport(args[1:])
 	case "status":
 		return a.runStatus(args[1:])
 	case "repos":
@@ -506,6 +510,22 @@ func (a app) wtClean(ctx context.Context, m *worktree.Manager, opts worktree.Cle
 	if err != nil {
 		return a.fail(err)
 	}
+	if apply {
+		if cfg, err := config.Load(); err == nil {
+			for _, it := range rep.Items {
+				if !it.Done || it.Action == worktree.ActionSkip || !strings.HasPrefix(it.Branch, "steward/") {
+					continue
+				}
+				reason := "merged"
+				if it.Action == worktree.ActionPrune {
+					reason = "prune"
+				} else if strings.Contains(it.Reason, "fresh") {
+					reason = "fresh"
+				}
+				a.recordEvent(cfg, state.Event{Type: state.EventWorktreeCleaned, Slug: strings.TrimPrefix(it.Branch, "steward/"), Detail: reason})
+			}
+		}
+	}
 	code := exitOK
 	if rep.Failed > 0 {
 		code = exitError
@@ -693,13 +713,15 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		stdin = nil
 		fmt.Fprintln(x.stderr, "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin")
 	}
+	runStart := time.Now()
 	res, err := worker.Run(ctx, worker.Options{
 		Argv: argv, Dir: x.dir, Stdin: stdin, Stdout: x.stdout, Stderr: x.stderr,
 		Interactive: interactive, StdinIsTerminal: stdinIsTerminal, Patterns: pats,
 		Started: started,
 	})
+	durationSec := time.Since(runStart).Seconds()
 	if err != nil {
-		a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunFailed, Slug: rec.Slug, CLI: x.cli, Detail: "start failed"})
+		a.recordEvent(cfg, state.Event{Type: state.EventWorkerRunFailed, Slug: rec.Slug, CLI: x.cli, DurationSec: durationSec, Detail: "start failed"})
 		return a.fail(err)
 	}
 	a.recordWorkerResult(cfg, x.cli, eventSlugs, res, interactive)
@@ -713,7 +735,7 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		detail = "model unsupported · " + detail
 	}
 	for _, slug := range eventSlugs {
-		a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: x.cli, Detail: detail})
+		a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: x.cli, Detail: detail, DurationSec: durationSec})
 	}
 	return res.ExitCode
 }

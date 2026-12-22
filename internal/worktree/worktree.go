@@ -642,6 +642,7 @@ func (m *Manager) remove(ctx context.Context, it *CleanItem) error {
 	if _, err := git(ctx, m.mainRoot, "worktree", "remove", it.Path); err != nil {
 		return fmt.Errorf("worktree 삭제 실패: %w", err)
 	}
+	it.Done = true // The worktree is gone even if branch/state cleanup fails.
 	if _, err := git(ctx, m.mainRoot, "branch", "-d", it.Branch); err != nil {
 		return fmt.Errorf("worktree는 지웠지만 브랜치 삭제 실패: %w", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nowgnas/steward/internal/config"
+	"github.com/nowgnas/steward/internal/state"
 )
 
 // DenyOutput은 차단할 때 stdout에 쓰는 JSON이다.
@@ -46,20 +47,55 @@ type Input struct {
 // 어떤 경우에도 오류로 끝나지 않는다(종료 코드는 항상 0이어야 한다).
 func Run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, error)) {
 	allow := false
+	var cfg config.Config
+	var raw []byte
+	detail := "invalid_input"
 	defer func() {
 		if recover() != nil {
 			allow = false
 		}
 		if !allow {
+			if cfg.StateDir == "" {
+				cfg.StateDir, _ = config.ResolveStateDir()
+			}
+			if cfg.StateDir != "" {
+				var in Input
+				_ = json.Unmarshal(raw, &in)
+				tool := "unknown"
+				if safeToolName(in.ToolName) {
+					tool = in.ToolName
+					if detail != "config_error" {
+						detail = "unknown_tool"
+					}
+				}
+				configError := detail == "config_error"
+				if _, ok := writeTools[in.ToolName]; ok {
+					tool = in.ToolName
+					detail = "write_tool"
+				}
+				if in.ToolName == "Bash" {
+					tool = "Bash"
+					detail = "bash_unknown"
+				}
+				if configError {
+					detail = "config_error"
+				}
+				_ = state.Open(cfg.StateDir).TryAppendEvent(state.Event{Type: state.EventHookDenied, Tool: tool, Detail: detail})
+			}
 			io.WriteString(stdout, DenyOutput) //nolint:errcheck // 쓸 수 없으면 할 수 있는 일이 없다
 		}
 	}()
 
-	raw, err := io.ReadAll(io.LimitReader(stdin, maxInput+1))
+	var cfgErr error
+	cfg, cfgErr = loadConfig()
+	if cfgErr != nil {
+		detail = "config_error"
+	}
+	var err error
+	raw, err = io.ReadAll(io.LimitReader(stdin, maxInput+1))
 	if err != nil || len(raw) > maxInput {
 		return
 	}
-	cfg, cfgErr := loadConfig()
 	allow = Decide(raw, cfg, cfgErr)
 }
 
@@ -252,4 +288,17 @@ func isStrictlyUnder(root, target string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// Tool identifiers only; arbitrary malformed input must never become telemetry.
+func safeToolName(s string) bool {
+	if len(s) == 0 || len(s) > 80 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
 }
