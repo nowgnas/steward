@@ -319,9 +319,9 @@ func eventColor(e state.Event) string {
 		return colorBlue
 	case state.EventWorkerUpdated:
 		switch e.Status {
-		case worker.StatusRunning:
+		case worker.StatusRunning, worker.StatusReviewing:
 			return colorBlue
-		case worker.StatusReviewing, worker.StatusReview:
+		case worker.StatusReview:
 			return colorYellow
 		case worker.StatusBlocked:
 			return colorRed

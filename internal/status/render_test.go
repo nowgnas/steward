@@ -23,7 +23,7 @@ func TestEventColor(t *testing.T) {
 		{state.EventWorkerRunStarted, "", colorBlue},
 		{state.EventWorkerAdded, "", colorBlue},
 		{state.EventWorkerUpdated, worker.StatusRunning, colorBlue},
-		{state.EventWorkerUpdated, worker.StatusReviewing, colorYellow},
+		{state.EventWorkerUpdated, worker.StatusReviewing, colorBlue},
 		{state.EventWorkerUpdated, worker.StatusReview, colorYellow},
 		{state.EventWorkerUpdated, worker.StatusBlocked, colorRed},
 		{state.EventWorkerUpdated, worker.StatusDone, colorGreen},
