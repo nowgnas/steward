@@ -35,6 +35,7 @@ flowchart TD
 | `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류·모델 미지원 오류를 감지 |
 | `steward-open` | (zsh) 관리 세션·대시보드·워커를 새 터미널 탭으로 여는 도우미. 터미널은 설정 `terminal`(기본 macOS Terminal.app)을 따름. `install.sh`가 함께 설치 |
 | `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
+| `steward review risk` | 워커 worktree 변경의 위험도(낮음·보통·높음)와 근거를 규모·테스트 변경·민감 경로 규칙으로 표시(표시만, 자동 머지 없음) |
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·에이전트 리뷰·사람 리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 | `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
 | `steward repos` | 최근 작업한 저장소 목록. 관리 세션이 새 작업의 저장소를 고르게 할 때 후보로 씀 |
@@ -103,6 +104,7 @@ cd steward
 | `workerAllowedTools` | 아래 기본 목록 | `worker start`(headless)가 워커 CLI에 `--allowedTools`로 넘길 CLI별 목록. 지금은 `claude`만 받고, 기본은 기본 목록 교체(`replace`). `workerAllowedToolsMode`로 더하기(`extend`) 선택 가능. 예: `{"claude": ["Bash(npm test)", "Bash(git commit -m:*)"]}`. 형식이 깨진 항목(빈 항목·앞뒤 공백·`-`로 시작·쉼표·줄바꿈·제어 문자, 괄호가 맞지 않거나(`Bash(make test`) 닫는 괄호 뒤에 글자가 더 있는 항목(`Bash(ls)x`), 빈 목록, 모르거나 아직 지원하지 않는 CLI 키)만 설정 오류이고, 넓은 항목(셸 전체·git push·셸·인터프리터·네트워크 명령·앞이나 중간 와일드카드)은 허용하되 `worker start`가 경고합니다(아래 [worker start](#worker-start-관리-세션의-워커-띄우기)의 허용 도구 참고). 관리 세션 hook과는 관계없음 |
 | `workerAllowedToolsMode` | `"replace"` | 전역 목록 적용 방식. `replace`는 기본 목록 교체, `extend`는 기본 목록 + 설정 목록(첫 등장 순서로 중복 제거). 다른 값은 설정 오류 |
 | `workerAllowedToolsByRepo` | 없음 | `{"repo": "/src/projects/*", "mode": "extend", "claude": ["Bash(make e2e)"]}` 항목의 배열. 절대 경로 또는 glob 중 가장 긴 패턴 하나가 전역 규칙을 대신함. 항목의 `mode` 기본값도 `replace`. 상대 경로·잘못된 glob·지원하지 않는 CLI 키·잘못된 도구 목록은 설정 오류 |
+| `reviewSensitivePathsByRepo` | 없음 | `{"repo": "/src/projects/*", "paths": ["internal/billing/**", "*.tf"]}` 항목의 배열. `review risk`·`status`·`review format --slug`가 기본 민감 경로에 **더해** 민감 경로로 볼 패턴(기본값을 끄지 않음). `repo`는 `workerAllowedToolsByRepo`와 같은 절대 경로 또는 glob이고, 맞는 항목을 모두 합칩니다. `paths`는 저장소 루트 기준 슬래시 경로 glob(슬래시 없으면 어느 폴더의 파일 이름에든 맞음, `**`는 0개 이상의 폴더). 상대 `repo`·빈 `paths`·잘못된 glob·절대 경로·`..`·역슬래시는 설정 오류 |
 | `notify` | 꺼짐 | 선택적 Slack 알림. 아래 [Slack 알림](#slack-알림-선택) 참고 |
 | `sessionLogRoots` | `{"claude": "~/.claude/projects", "codex": "~/.codex/sessions"}` | CLI별 세션 기록(transcript·rollout) 루트. 키는 `claude`·`codex`만 받고, 주지 않은 키는 기본값을 씁니다. steward는 이 루트 아래(심볼릭 링크를 푼 실제 경로 기준)의 기록만 엽니다. 루트·홈 자체는 설정 오류 |
 | `contextWindows` | 없음 | 모델 이름(정확 일치)별 컨텍스트 창 크기(토큰, 양수). 기본 표·기록 값보다 우선합니다. 예: `{"claude-opus-5-5": 200000}` |
@@ -219,7 +221,7 @@ steward status --repo ~/src/app --events 20
 화면 구성(화면 글자는 영어로 출력합니다):
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 아직 열린 리뷰 게이트 불통과·판단 불가(아래 "리뷰 게이트 Attention"), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`의 마지막 출력과 워커에 기록된 세션 id의 세션 기록 중 최근 활동이 `staleIdleMinutes` 넘게 없음. 멈춤 의심. 실행 중 상태 변경·세션 id 기록으로 바뀌는 워커 갱신 시각은 활동으로 보지 않음. 로그의 마지막 `worker start` 줄 뒤에 `종료 코드` 줄이 있거나 시작 줄이 워커 기록 생성보다 먼저면 같은 slug 이전 실행의 로그로 보고 판단하지 않음), 마지막 실행 결과 확인 필요(`run_result`: 헤드리스 실행이 완료 보고 없이 끝남. 결과 줄 없음·형식 오류·부분 완료·막힘 보고·완료 보고지만 비0 종료·근거 대조 불일치(아래 worker run의 "근거 대조"). 대화형 실행, 완료·막힘 상태 워커, 다시 실행 중인 워커, 실행 뒤 `worker update --status`로 사람이 상태를 정한 워커, 이 기능 전 기록(`lastRun` 없음)은 올리지 않음), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 인계 메모 충돌(`handoff`: 대체된 결정을 따르는 항목·겹친 slug·여러 작성자. 아래 "인계 메모 충돌 검사"), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 아직 열린 리뷰 게이트 불통과·판단 불가(아래 "리뷰 게이트 Attention"), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`의 마지막 출력과 워커에 기록된 세션 id의 세션 기록 중 최근 활동이 `staleIdleMinutes` 넘게 없음. 멈춤 의심. 실행 중 상태 변경·세션 id 기록으로 바뀌는 워커 갱신 시각은 활동으로 보지 않음. 로그의 마지막 `worker start` 줄 뒤에 `종료 코드` 줄이 있거나 시작 줄이 워커 기록 생성보다 먼저면 같은 slug 이전 실행의 로그로 보고 판단하지 않음), 마지막 실행 결과 확인 필요(`run_result`: 헤드리스 실행이 완료 보고 없이 끝남. 결과 줄 없음·형식 오류·부분 완료·막힘 보고·완료 보고지만 비0 종료·근거 대조 불일치(아래 worker run의 "근거 대조"). 대화형 실행, 완료·막힘 상태 워커, 다시 실행 중인 워커, 실행 뒤 `worker update --status`로 사람이 상태를 정한 워커, 이 기능 전 기록(`lastRun` 없음)은 올리지 않음), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음. 아래 줄에 `risk high (score 13): hook 2, CI/infra 1`처럼 변경 위험도와 이유를 붙이고 `--json`에는 `attention[].risk`(`low`·`medium`·`high`·`unknown`)·`riskReason`으로 넣음. 워커당 3초 안에 변경을 읽지 못하거나 worktree 기록이 없으면 `risk unknown`이고 status는 실패하지 않음. `--watch`는 결과를 15초 재사용), 인계 메모 충돌(`handoff`: 대체된 결정을 따르는 항목·겹친 slug·여러 작성자. 아래 "인계 메모 충돌 검사"), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
 3. **Workers(워커)** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
 4. **Sessions(세션 컨텍스트)** — 관리 세션과 완료되지 않은 워커의 컨텍스트 사용량. 열은 role(`manager`·`worker`), slug(관리 세션은 작업 폴더 이름), CLI, context, last active입니다. 아래 [세션 컨텍스트](#세션-컨텍스트-sessions) 참고
 5. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
@@ -497,6 +499,7 @@ steward review check --slug fix-login --cli agy --model agy-pro       # 리뷰 �
 cat review.md | steward review format                               # 꼭 고칠 것 / 개선할 것으로 정리
 cat review.md | steward review format --slug fix-login             # 정리 결과를 notes/fix-login-review.md에도 저장
 steward review dismiss --slug fix-login --reason "사용자가 직접 리뷰하기로 함"  # 불통과 판정을 재리뷰하지 않기로 기록
+steward review risk fix-login [--json]                              # 변경 위험도(낮음·보통·높음)와 근거
 ```
 
 - **통과 조건:** 리뷰 모델이 기록된 **모든** 구현 모델과 다른 계열(`vendor`)이고, 구현 모델 중 가장 높은 등급(`tier`) 이상일 때만 통과합니다.
@@ -518,7 +521,18 @@ steward review dismiss --slug fix-login --reason "사용자가 직접 리뷰하�
   `gpt-6.1-sol`은 route의 codex 기본 모델입니다. `gpt-6-sol`(ChatGPT 계정 codex에서 미지원)은 이전 기본값이라 기존 기록을 판단할 수 있게 남겼습니다.
   agy는 실제 모델명이 정해지지 않아(`agy-run`은 실행 래퍼 이름) 넣지 않았습니다. 설정 `modelGrades`로 추가하세요.
 - **모델 변형:** 등급표에 그대로 없으면 `[...]` 매개변수와 뒤의 추론 강도·속도 표시(`-low`·`-medium`·`-high`·`-xhigh`·`-max`·`-minimal`·`-none`·`-fast`·`-thinking`)를 떼어 가며 다시 찾습니다. Cursor의 `claude-opus-5-5-high-fast`는 `claude-opus-5-5`, `gpt-6.2-sol-xhigh`는 `gpt-6.2-sol`로 판단합니다. `auto`처럼 계열을 알 수 없는 이름은 판단 불가(4)입니다.
-- **`review format`:** stdin이나 `--file`로 받은 리뷰 결과를 정리합니다. 입력은 `## 꼭 고칠 것`·`## 개선할 것` 표제어(단계 무관)가 있는 Markdown이거나, `{"mustFix": [...], "improve": [...]}` JSON입니다. 다른 표제어 아래 내용과 "없음" 항목은 버리고, 출력을 다시 넣어도 결과는 같습니다. 모델을 호출하지 않습니다. `--slug <slug>`를 주면 같은 결과를 상태 폴더 `notes/<slug>-review.md`에 덮어써 저장하고 `review_saved` 이벤트를 남깁니다. 새 관리 세션이 이 파일로 리뷰 결과를 이어받습니다.
+- **`review format`:** stdin이나 `--file`로 받은 리뷰 결과를 정리합니다. 입력은 `## 꼭 고칠 것`·`## 개선할 것` 표제어(단계 무관)가 있는 Markdown이거나, `{"mustFix": [...], "improve": [...]}` JSON입니다. 다른 표제어 아래 내용과 "없음" 항목은 버리고, 출력을 다시 넣어도 결과는 같습니다. 모델을 호출하지 않습니다. `--slug <slug>`를 주면 같은 결과를 상태 폴더 `notes/<slug>-review.md`에 덮어써 저장하고 `review_saved` 이벤트를 남깁니다. 새 관리 세션이 이 파일로 리뷰 결과를 이어받습니다. `--slug`가 있으면 출력과 메모 끝에 `## 변경 위험도` 한 줄(아래 `review risk` 요약, 계산하지 못하면 "확인 못 함: 이유")을 붙이고 `--json`에는 `risk`(또는 `riskError`)를 넣습니다. 위험도 계산 실패는 저장을 막지 않습니다.
+- **`review risk <slug>`:** slug의 steward worktree 기록(`wt create`)을 찾아 기록된 기준 커밋 대비 변경(커밋·미커밋·미추적, worker run 근거 대조와 같은 읽기 방식)을 규칙으로 점수화합니다. `--slug <slug>`로 줘도 됩니다. 모델을 호출하지 않고, 파일 내용은 보거나 남기지 않으며(경로·줄 수만), 상태 폴더·저장소에 아무것도 쓰지 않습니다. 등급과 상관없이 종료 코드는 0이고(표시만, 자동 머지·차단 없음), 기록이 없거나 변경을 읽지 못하면 실행 오류(1)입니다.
+
+  | 규칙 (`rule`) | 점수 |
+  | --- | --- |
+  | 민감 경로: 인증(`sensitive_auth`: auth·login·session·oauth·token·password 등), 결제(`sensitive_payment`: payment·billing·invoice·checkout 등), hook(`sensitive_hook`: hook·husky·.pre-commit-config.yaml 등), 보안 경계(`sensitive_security`: permission·secret·crypto·sandbox·`.env`·`*.pem` 등), CI·인프라(`sensitive_ci`: `.github/**`·`.gitlab-ci.yml`·Dockerfile·`*.tf` 등), 마이그레이션(`sensitive_migration`), 설정 `reviewSensitivePathsByRepo`(`sensitive_repo_config`) | 분류마다 +5 |
+  | 의존성 파일(`sensitive_deps`: go.mod·go.sum·package.json·lock 파일 등) | +3 |
+  | 테스트가 아닌 코드 파일이 바뀌었는데 테스트 파일 변경이 없음(`no_test_changes`) | +2 |
+  | 변경 줄 수(추가+삭제, `size_lines`) 200·500·1000 이상 | +1·+2·+3 |
+  | 변경 파일 수(`size_files`) 10·20 이상 | +1·+2 |
+
+  합계 5 이상 높음(`high`), 2 이상 보통(`medium`), 그 아래 낮음(`low`). 인증·결제 등 단어는 폴더·파일 이름을 구분자와 camelCase로 나눈 단어와 정확히 맞을 때만 봅니다(`tokenizer`는 아님). 이진 파일과 크기 상한으로 세지 않은 미추적 파일은 줄 수에 넣지 않습니다. `--json`은 `version`, `slug`, `level`, `score`, `reasons[]`(`rule`·`points`·`count`·`paths` 최대 10개·`patterns`), `files`, `additions`, `deletions`, `lines`, `binaryFiles`, `codeFiles`, `testFiles`, `testsChanged`입니다.
 
 ### Cursor 워커
 
