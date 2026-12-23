@@ -431,24 +431,35 @@ func ParseOutput(stdout string) (string, Usage) {
 	return stdout, Usage{}
 }
 
-// hookDenialPart는 차단 이벤트의 도구 이름·사유 코드로 결과에 남겨도 되는 모양이다. hook은 정해진 이름과
-// 코드(write_tool, bash_unknown 등)만 기록하지만, 다른 값이 섞여도 명령 원문이나 경로가 결과로 새지 않게 이
-// 모양이 아니면 "other"로 바꾼다.
-var hookDenialPart = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+// hookDenialTool·hookDenialDetail은 차단 이벤트의 도구 이름·사유 코드로 결과에 남겨도 되는 모양이다. hook은
+// 정해진 이름과 코드(write_tool, bash_unknown 등)만 기록하지만, 다른 값이 섞여도 명령 원문이나 경로가 결과로
+// 새지 않게 이 모양이 아니면 "other"로 바꾼다. 도구 이름은 MCP 도구(mcp__my-server__do-thing)처럼 하이픈과
+// 긴 이름을 받고, 사유 코드는 hook이 쓰는 snake_case만 받는다. '/'·'.'·공백·':'은 어느 쪽에도 없다.
+var (
+	hookDenialTool   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,127}$`)
+	hookDenialDetail = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+)
 
 // HookDenialKey는 hook 차단 이벤트의 도구 이름과 사유 코드를 "도구:사유" 키로 만든다. 빈 값은 "unknown"이다.
 func HookDenialKey(tool, detail string) string {
-	part := func(v string) string {
+	part := func(v string, ok *regexp.Regexp) string {
 		switch {
 		case v == "":
 			return "unknown"
-		case hookDenialPart.MatchString(v):
+		case ok.MatchString(v):
 			return v
 		default:
 			return "other"
 		}
 	}
-	return part(tool) + ":" + part(detail)
+	return part(tool, hookDenialTool) + ":" + part(detail, hookDenialDetail)
+}
+
+// CleanHookDenialKey는 결과 파일에서 읽은 키를 다시 HookDenialKey 모양으로 만든다. 결과 파일은 손으로 고치거나
+// 다른 버전이 쓸 수 있으므로, summary는 키를 믿지 않고 첫 ':'로 나눠 다시 거른다.
+func CleanHookDenialKey(key string) string {
+	tool, detail, _ := strings.Cut(key, ":")
+	return HookDenialKey(tool, detail)
 }
 
 // collectSteward는 격리한 상태 폴더의 기록(워커·이벤트·리뷰 메모)에서 steward 지표를 읽는다.

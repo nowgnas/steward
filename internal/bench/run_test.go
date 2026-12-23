@@ -187,6 +187,10 @@ func TestHookDenialKey(t *testing.T) {
 		{"Bash", "cat /etc/passwd", "Bash:other"},
 		{"mcp__x__y", "unknown_tool", "mcp__x__y:unknown_tool"},
 		{"Bash", strings.Repeat("a", 65), "Bash:other"},
+		{"mcp__my-server__do-thing", "unknown_tool", "mcp__my-server__do-thing:unknown_tool"},
+		{"Bash", "bash-unknown", "Bash:other"},
+		{"../etc/passwd", "write_tool", "other:write_tool"},
+		{"Bash|x", "a\nb", "other:other"},
 	} {
 		if got := HookDenialKey(c.tool, c.detail); got != c.want {
 			t.Errorf("HookDenialKey(%q, %q) = %q, want %q", c.tool, c.detail, got, c.want)
@@ -226,9 +230,9 @@ func TestSummarizeHookDenials(t *testing.T) {
 	md := buf.String()
 	for _, want := range []string{
 		"## 구성별 hook 차단 사유(상위 5개)",
-		"| B | Bash:bash_unknown | 3 | 75% |",
-		"| B | Write:write_tool | 1 | 25% |",
-		"| C | " + HookDeniedUnrecorded + " | 2 | 100% |",
+		"| B | Bash:bash_unknown | 3 | 75.0% |",
+		"| B | Write:write_tool | 1 | 25.0% |",
+		"| C | " + HookDeniedUnrecorded + " | 2 | 100.0% |",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("요약에 %q 없음:\n%s", want, md)
@@ -248,7 +252,8 @@ func TestSummarizeHookDenials(t *testing.T) {
 	s = Summarize([]Result{{Version: 1, Task: "t", Config: "B", HookDenied: total, HookDeniedBy: many}})
 	buf.Reset()
 	s.WriteMarkdown(&buf)
-	if !strings.Contains(buf.String(), "| B | 그 밖의 사유 2개 | | |") {
+	// 상위 5개는 7·6·5·4·3, 나머지 2개는 2+1=3, 전체 28.
+	if !strings.Contains(buf.String(), "| B | 그 밖의 사유 2개 | 3 | 10.7% |") {
 		t.Errorf("나머지 사유 줄 없음:\n%s", buf.String())
 	}
 
@@ -256,6 +261,50 @@ func TestSummarizeHookDenials(t *testing.T) {
 	b, err := json.Marshal(Summarize(rs))
 	if err != nil || !strings.Contains(string(b), `"hookDeniedBy":{"Bash:bash_unknown":3,"Write:write_tool":1}`) {
 		t.Fatalf("JSON: %v %s", err, b)
+	}
+}
+
+// TestSummarizeHookDenialsUntrusted는 결과 파일의 hookDeniedBy를 믿지 않고 키를 다시 거르며, 사유별 합계를
+// 늘 hookDenied와 맞추는지 본다(부분 기록·합계 초과·잘못된 키).
+func TestSummarizeHookDenialsUntrusted(t *testing.T) {
+	rs := []Result{
+		// 일부만 기록: 모자란 1회는 사유 기록 없음.
+		{Version: 1, Task: "t1", Config: "B", HookDenied: 3, HookDeniedBy: map[string]int{"Write:write_tool": 2}},
+		// 합계 초과: 사유를 버리고 전체를 불일치로 센다.
+		{Version: 1, Task: "t2", Config: "B", HookDenied: 2, HookDeniedBy: map[string]int{"Write:write_tool": 5}},
+		// 표를 깨거나 경로가 든 키, 0·음수 횟수.
+		{Version: 1, Task: "t3", Config: "B", HookDenied: 3, HookDeniedBy: map[string]int{
+			"Bash|x:y\nz": 1, "/home/u/.ssh/id:write_tool": 1, "Write:write_tool": 1, "Edit:write_tool": 0, "Read:x": -2}},
+		// 차단 0회인데 사유가 있으면 무시한다.
+		{Version: 1, Task: "t4", Config: "B", HookDeniedBy: map[string]int{"Write:write_tool": 4}},
+	}
+	s := Summarize(rs)
+	c := s.Configs[0]
+	want := map[string]int{
+		"Write:write_tool":   3,
+		HookDeniedUnrecorded: 1,
+		HookDeniedMismatch:   2,
+		"other:other":        1,
+		"other:write_tool":   1,
+	}
+	if !reflect.DeepEqual(c.HookDeniedBy, want) {
+		t.Fatalf("hookDeniedBy = %v, want %v", c.HookDeniedBy, want)
+	}
+	sum := 0
+	for _, n := range c.HookDeniedBy {
+		sum += n
+	}
+	if sum != c.HookDenied || c.HookDenied != 8 {
+		t.Fatalf("사유 합계 %d, hookDenied %d", sum, c.HookDenied)
+	}
+	var buf bytes.Buffer
+	s.WriteMarkdown(&buf)
+	md := buf.String()
+	if strings.Contains(md, "Bash|x") || strings.Contains(md, ".ssh") {
+		t.Fatalf("걸러지지 않은 키가 출력됨:\n%s", md)
+	}
+	if !strings.Contains(md, "| B | Write:write_tool | 3 | 37.5% |") {
+		t.Fatalf("비율 분모는 hookDenied 합계여야 함:\n%s", md)
 	}
 }
 
@@ -272,7 +321,7 @@ func TestReadResultsOldFormat(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	Summarize(rs).WriteMarkdown(&buf)
-	if !strings.Contains(buf.String(), "| B | "+HookDeniedUnrecorded+" | 1 | 100% |") {
+	if !strings.Contains(buf.String(), "| B | "+HookDeniedUnrecorded+" | 1 | 100.0% |") {
 		t.Errorf("예전 결과 요약:\n%s", buf.String())
 	}
 }
