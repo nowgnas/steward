@@ -591,3 +591,27 @@ func TestCodexSessionTouchSkipsRewriteWithin60s(t *testing.T) {
 		t.Fatalf("60초 뒤에는 lastSeen 갱신 = %+v", list)
 	}
 }
+
+// Codex hook은 전역이라 steward와 관계없는 프로젝트의 Codex 세션도 manager로 등록한다(#66: 모두 보여 주기).
+// 같은 cwd가 아니면 서로 밀어내지 않고 각각 남는다.
+func TestCodexSessionTouchRegistersEveryProject(t *testing.T) {
+	env, transcript := codexEnv(t)
+	for _, c := range []struct{ id, cwd string }{
+		{"thread-manager", "/work/steward-manager"},
+		{"thread-other", "/home/me/unrelated-app"},
+		{"thread-blank", ""},
+	} {
+		if out := runCodexTouch(codexRaw(t, c.id, transcript, c.cwd), env.cfg, nil); out != "" {
+			t.Fatalf("%s: stdout은 비어야 함: %q", c.id, out)
+		}
+	}
+	list := listSessions(t, env.stateDir)
+	if len(list) != 3 {
+		t.Fatalf("모든 Codex 세션이 등록돼야 함 = %+v", list)
+	}
+	for _, s := range list {
+		if s.Role != state.SessionRoleManager || s.CLI != config.CLICodex {
+			t.Fatalf("manager/codex로 등록돼야 함 = %+v", s)
+		}
+	}
+}
