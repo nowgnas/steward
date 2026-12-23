@@ -140,6 +140,27 @@ func TestAssessRiskNoTestsAndSize(t *testing.T) {
 	}
 }
 
+// 삭제만 한 테스트 파일, 이진·줄 수를 세지 못한 테스트 파일, 줄 변경 없는 테스트 파일은 테스트 변경이 아니다.
+func TestAssessRiskDeletedTestsDoNotCount(t *testing.T) {
+	for _, test := range []worktree.FileChange{
+		{Path: "internal/report/report_test.go", Deletions: 40},
+		{Path: "internal/report/testdata/golden.bin", Binary: true},
+		{Path: "internal/report/report_test.go"},
+	} {
+		r := AssessRisk([]worktree.FileChange{{Path: "internal/report/report.go", Additions: 10}, test}, nil)
+		if r.TestsChanged || r.TestFiles != 0 || r.Level != RiskMedium || !slices.Equal(reasonRules(r), []string{RuleNoTestChanges}) {
+			t.Errorf("%+v: 테스트 변경으로 세면 안 됨: %+v", test, r)
+		}
+	}
+	r := AssessRisk([]worktree.FileChange{
+		{Path: "internal/report/report.go", Additions: 10},
+		{Path: "internal/report/report_test.go", Additions: 1, Deletions: 40},
+	}, nil)
+	if !r.TestsChanged || r.TestFiles != 1 || r.Level != RiskLow {
+		t.Fatalf("줄을 추가한 테스트 수정은 테스트 변경: %+v", r)
+	}
+}
+
 func TestAssessRiskRepoPatterns(t *testing.T) {
 	changes := []worktree.FileChange{
 		{Path: "infra/prod/main.go", Additions: 1},

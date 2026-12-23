@@ -527,7 +527,7 @@ steward review risk fix-login [--json]                              # 변경 위
   | 규칙 (`rule`) | 점수 |
   | --- | --- |
   | 민감 경로: 인증(`sensitive_auth`: auth·login·session·oauth·token·password 등), 결제(`sensitive_payment`: payment·billing·invoice·checkout 등), hook(`sensitive_hook`: hook·husky·.pre-commit-config.yaml 등), 보안 경계(`sensitive_security`: permission·secret·crypto·sandbox·`.env`·`*.pem` 등), CI·인프라(`sensitive_ci`: `.github/**`·`.gitlab-ci.yml`·Dockerfile·`*.tf` 등), 의존성 파일(`sensitive_deps`: go.mod·go.sum·package.json·lock 파일 등), 마이그레이션(`sensitive_migration`), 설정 `reviewSensitivePathsByRepo`(`sensitive_repo_config`) | 분류마다 +5 |
-  | 테스트가 아닌 코드 파일이 바뀌었는데 테스트 파일 변경이 없음(`no_test_changes`) | +2 |
+  | 테스트가 아닌 코드 파일이 바뀌었는데 테스트 파일 변경이 없음(`no_test_changes`. 줄을 추가한 텍스트 테스트 파일만 테스트 변경으로 셈: 삭제만 한 테스트, 이진·줄 수를 세지 못한 파일, 줄 변경 없는 파일은 세지 않음) | +2 |
   | 변경 줄 수(추가+삭제, `size_lines`) 200·500·1000 이상 | +1·+2·+3 |
   | 변경 파일 수(`size_files`) 10·20 이상 | +1·+2 |
 
