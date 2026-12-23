@@ -33,8 +33,9 @@ const maxUntrackedCountBytes = 1 << 20
 // 변경(스테이징 여부 무관), 무시되지 않은 미추적 파일을 모두 담는다. 서브모듈은 보지 않는다.
 //
 // 워커가 저장소 설정을 바꿀 수 있으므로 git은 safegit 방식(외부 diff·textconv·filter·fsmonitor·훅·원격 전송
-// 끔)으로만 실행한다. 기준은 기록된 기준 ref(BaseRef, 없으면 Base)와 HEAD의 merge-base이고(워커가 기준을
-// 새로 받아 rebase했어도 다른 사람의 변경을 세지 않게), 찾지 못하면 기록된 기준 커밋(BaseCommit)이다.
+// 끔)으로만 실행한다. 기준은 기록된 기준 브랜치(BaseRef, 없으면 Base)와 HEAD의 merge-base이고(워커가 기준을
+// 새로 받아 rebase했어도 다른 사람의 변경을 세지 않게), 그 값이 기록된 기준 커밋(BaseCommit)과 맞지 않으면
+// BaseCommit이다(changeBase).
 func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 	if wt.Path == "" {
 		return nil, errors.New("worktree 경로가 기록에 없습니다")
@@ -74,24 +75,86 @@ func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 }
 
 // changeBase는 변경을 비교할 기준 커밋을 정한다.
+//
+// 기록된 기준 이름(BaseRef, Base)은 워커가 같은 이름의 태그·브랜치를 만들거나 기준 브랜치를 HEAD로 옮겨
+// merge-base를 HEAD로 만들 수 있으므로 그대로 믿지 않는다. 이름은 전체 ref(refs/heads/·refs/remotes/)로만
+// 풀고(태그는 보지 않음), 그 merge-base가 기록된 기준 커밋(BaseCommit)의 자손이 아니거나 기준이 워커 HEAD까지
+// 옮겨진 경우(merge-base가 HEAD이고 HEAD가 BaseCommit이 아님)는 BaseCommit을 쓴다.
 func changeBase(ctx context.Context, wt state.Worktree) (string, error) {
-	for _, ref := range []string{wt.BaseRef, wt.Base} {
-		if ref == "" || strings.HasPrefix(ref, "-") {
-			continue
-		}
-		out, err := safeGitRaw(ctx, wt.Path, "merge-base", "HEAD", ref)
-		if c := strings.TrimSpace(out); err == nil && c != "" {
-			return c, nil
-		}
-	}
+	recorded := ""
 	if wt.BaseCommit != "" && !strings.HasPrefix(wt.BaseCommit, "-") {
 		if out, err := safeGitRaw(ctx, wt.Path, "rev-parse", "--verify", "--quiet", wt.BaseCommit+"^{commit}"); err == nil {
-			if c := strings.TrimSpace(out); c != "" {
-				return c, nil
+			recorded = strings.TrimSpace(out)
+		}
+	}
+	head := ""
+	if out, err := safeGitRaw(ctx, wt.Path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
+		head = strings.TrimSpace(out)
+	}
+	if head != "" {
+		for _, ref := range baseRefCandidates(wt.BaseRef, wt.Base) {
+			out, err := safeGitRaw(ctx, wt.Path, "show-ref", "--verify", "--hash", ref)
+			commit := strings.TrimSpace(out)
+			if err != nil || commit == "" {
+				continue
+			}
+			out, err = safeGitRaw(ctx, wt.Path, "merge-base", head, commit)
+			mb := strings.TrimSpace(out)
+			if err != nil || mb == "" {
+				continue
+			}
+			if recorded == "" {
+				return mb, nil
+			}
+			if mb == head && head != recorded {
+				continue // 기준이 워커 HEAD까지 옮겨짐(또는 HEAD가 기준에 이미 들어감): 변경이 0건으로 보이지 않게 한다.
+			}
+			if isAncestor(ctx, wt.Path, recorded, mb) {
+				return mb, nil
 			}
 		}
 	}
+	if recorded != "" {
+		return recorded, nil
+	}
 	return "", errors.New("기준 커밋을 찾지 못했습니다")
+}
+
+// baseRefCandidates는 기록된 기준 이름을 전체 ref 이름 후보로 바꾼다. 이미 전체 이름이면 그대로 쓰되 태그 등
+// 브랜치가 아닌 ref는 버린다. 짧은 이름은 "/"가 있으면 원격 추적 브랜치(origin/main)를 먼저 본다.
+func baseRefCandidates(names ...string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(ref string) {
+		if !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
+	}
+	for _, n := range names {
+		if n == "" || strings.HasPrefix(n, "-") {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(n, "refs/heads/"), strings.HasPrefix(n, "refs/remotes/"):
+			add(n)
+		case strings.HasPrefix(n, "refs/"):
+			// 태그·기타 ref는 기준으로 보지 않는다.
+		case strings.Contains(n, "/"):
+			add("refs/remotes/" + n)
+			add("refs/heads/" + n)
+		default:
+			add("refs/heads/" + n)
+			add("refs/remotes/" + n)
+		}
+	}
+	return out
+}
+
+// isAncestor는 a가 b의 조상(같음 포함)인지다. 판단하지 못하면 거짓이다.
+func isAncestor(ctx context.Context, dir, a, b string) bool {
+	_, err := safeGitRaw(ctx, dir, "merge-base", "--is-ancestor", a, b)
+	return err == nil
 }
 
 // parseNumstat은 `git diff --numstat -z --no-renames` 출력(추가\t삭제\t경로\0)을 읽는다.
