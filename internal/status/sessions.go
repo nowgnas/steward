@@ -37,6 +37,9 @@ type Session struct {
 	LastActive    *time.Time `json:"lastActive"`
 	// TranscriptPath는 홈을 ~로 줄인 기록 경로다. 찾지 못했으면 빈 값.
 	TranscriptPath string `json:"transcriptPath"`
+	// Enforced는 관리 세션의 쓰기를 PreToolUse hook이 막는지다. false면 session-touch로 등록만 된(hook 없는) 세션이다.
+	// 워커는 null.
+	Enforced *bool `json:"enforced"`
 
 	// superseded는 같은 cwd에 lastSeen이 더 최근인 관리 세션이 있다는 뜻이다.
 	// 이미 새 세션으로 옮겼는데 이전 세션 때문에 전환 권유가 반복되지 않도록 context_high·compact ctx에서 뺀다.
@@ -81,7 +84,8 @@ func (s *Snapshot) collectSessions(in Input, store *state.Store, workers []state
 		if m.Role != RoleManager || now.Sub(m.LastSeen) > managerVisible {
 			continue
 		}
-		v := Session{Role: RoleManager, Slug: managerSlug(m.Cwd), CLI: m.CLI, SessionID: m.ID}
+		enforced := m.Enforced
+		v := Session{Role: RoleManager, Slug: managerSlug(m.Cwd), CLI: m.CLI, SessionID: m.ID, Enforced: &enforced}
 		if j, ok := latest[m.Cwd]; ok && j != i {
 			v.superseded = true
 		}
@@ -250,21 +254,34 @@ func (v Session) current() bool {
 	return v.Role == RoleManager && !v.superseded
 }
 
+// noHook은 hook 없이 등록만 된 관리 세션인지다.
+func (v Session) noHook() bool {
+	return v.Role == RoleManager && v.Enforced != nil && !*v.Enforced
+}
+
+// roleText는 Sessions 표의 role 칸 글자다. hook 없는 관리 세션은 구분해서 쓴다.
+func roleText(v Session) string {
+	if v.noHook() {
+		return v.Role + " (no hook)"
+	}
+	return v.Role
+}
+
 // maxManagerPercent는 비율이 계산된 지금 쓰는 관리 세션 중 가장 높은 사용률이다.
-func maxManagerPercent(list []Session) (int, bool) {
-	best, ok := 0, false
+// noHook은 그 세션이 hook 없는 세션인지다.
+func maxManagerPercent(list []Session) (best int, noHook bool, ok bool) {
 	for _, v := range list {
 		if v.current() && v.Percent != nil && (!ok || *v.Percent > best) {
-			best, ok = *v.Percent, true
+			best, noHook, ok = *v.Percent, v.noHook(), true
 		}
 	}
-	return best, ok
+	return best, noHook, ok
 }
 
 func renderSessions(b *strings.Builder, p painter, s Snapshot) {
 	section(b, p, fmt.Sprintf("Sessions (%d)", len(s.Sessions)), colorCyan)
 	if len(s.Sessions) == 0 {
-		note(b, p, "No active sessions. The manager session appears after its next tool call (steward hook).")
+		note(b, p, "No active sessions. The manager session appears after its next tool call (steward hook pre-tool-use) or its next steward command (steward hook session-touch).")
 		return
 	}
 	header := []string{"role", "slug", "CLI", "context", "last active"}
@@ -275,7 +292,7 @@ func renderSessions(b *strings.Builder, p painter, s Snapshot) {
 			last = cell{ShortDuration(s.GeneratedAt.Sub(*v.LastActive)) + " ago", colorDim}
 		}
 		rows = append(rows, []cell{
-			{v.Role, ""}, {orDash(v.Slug), colorBold}, {orDash(v.CLI), ""},
+			{roleText(v), ""}, {orDash(v.Slug), colorBold}, {orDash(v.CLI), ""},
 			{contextText(v), contextColor(v, s.contextLimits)}, last,
 		})
 	}

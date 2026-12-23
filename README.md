@@ -27,6 +27,7 @@ flowchart TD
 | 명령 | 하는 일 |
 | --- | --- |
 | `steward hook pre-tool-use` | Claude Code `PreToolUse` hook. 관리 세션의 쓰기 도구·쓰기성 Bash를 차단(허용 목록 방식, fail-closed) |
+| `steward hook session-touch` | Claude Code `PostToolUse` hook. 판정·차단 없이, `steward`로 시작하는 Bash 명령을 쓴 세션을 hook 없는 관리 세션으로 `status`에 등록 |
 | `steward route` | 작업 유형(`fix`·`impl`·`review`·`read`)별 CLI·모델·폴백 추천. `--live`는 쿨다운 중인 CLI를 건너뜀. 배정표는 [`routing.md`](routing.md) |
 | `steward route report` | CLI 실행 결과(한도·리셋 시각)를 쿨다운 기록(`limits.json`)에 반영 |
 | `steward wt` | 워커용 worktree 생성·목록·안전한 정리 |
@@ -228,7 +229,10 @@ set -g status-interval 10
   worker   ui         cursor  unknown                         -
 ```
 
+hook 없이 연 관리 세션([session-touch](#hook-없는-관리-세션-등록session-touch)으로 등록)은 role 칸에 `manager (no hook)`으로 보입니다.
+
 - **관리 세션**: `steward hook pre-tool-use`가 도구 호출마다 입력의 `session_id`·`transcript_path`·`cwd`를 상태 폴더의 `sessions.json`에 남깁니다. `transcript_path`가 claude 세션 기록 루트(`sessionLogRoots.claude`) 아래일 때만 남기고, 같은 세션은 60초 안에 다시 쓰지 않으며, 잠금을 못 잡으면 기다리지 않고 건너뜁니다. 기록 실패는 hook 판정과 종료 코드에 영향을 주지 않고, hook은 기록 내용을 읽지 않습니다. `status`는 `lastSeen`이 30분 안인 관리 세션만 최근 순으로 보여 줍니다.
+- **hook 없는 관리 세션**: `steward hook session-touch`(PostToolUse)는 같은 검증(세션 id 형식, 기록 루트 아래 transcript, 절대 경로 cwd)을 거쳐 `"enforced": false`로 남깁니다. 같은 세션이 `pre-tool-use`로도 기록되면 한 줄로만 보이고, 마지막 enforced 기록이 2분(`SessionTouchInterval`의 두 배) 안이면 session-touch는 그 기록을 덮지 않습니다. 그보다 오래된 enforced 기록에 session-touch가 오면(예: `steward-open`으로 연 세션을 hook 없이 `claude --resume`으로 이어 연 경우) hook 없는 세션으로 바꿉니다. 진행 중인 워커의 세션(워커 기록의 `session`과 같은 id, worktree 안의 cwd)은 등록하지 않습니다. `enforced` 필드가 없는 예전 기록은 enforced로 읽습니다. 컨텍스트 사용률·색·`context_high`는 hook 세션과 같게 적용하고, 표의 role은 `manager (no hook)`, `--compact`는 사용률 뒤 `no-hook`(예: `ctx 85% no-hook`), `--json`은 세션의 `enforced`(관리 세션 `true`/`false`, 워커 `null`)로 구분합니다.
 - **워커 세션**: 완료가 아닌 워커마다 worktree 경로로 기록을 찾습니다. 워커 기록에 `session`이 있으면 그 id의 기록을 먼저 찾습니다. `worker start`가 띄운 claude·codex 워커는 `session`이 자동으로 기록되므로(아래 [worker start](#worker-start-관리-세션의-워커-띄우기)의 세션 id) 추정 없이 그 세션의 기록을 읽습니다. id가 없거나 그 기록을 못 찾으면 아래처럼 worktree 기준으로 추정합니다.
   - claude: `<claude 루트>/<worktree 경로의 영문·숫자 밖 글자를 -로 바꾼 이름>/` 아래 `<session>.jsonl`, 없으면 가장 최근 `.jsonl`(예전 서브에이전트 파일 `agent-*.jsonl`은 제외)
   - codex: `<codex 루트>/YYYY/MM/DD/rollout-*.jsonl` 중 최근 7일 폴더에서 파일 이름이 `-<session>.jsonl`로 끝나거나 첫 줄 `session_meta.id`가 `session`인 파일, 없으면 첫 줄 `session_meta.cwd`가 worktree인 가장 최근 파일
@@ -515,6 +519,7 @@ steward wt clean --include-fresh --apply # 커밋 없이 끝난 작업(리포트
 
 ```sh
 echo '{"tool_name":"Edit","tool_input":{"file_path":"/tmp/x.go"}}' | steward hook pre-tool-use
+echo '{"tool_name":"Bash","tool_input":{"command":"steward status"},"session_id":"…","transcript_path":"…","cwd":"…"}' | steward hook session-touch
 ```
 
 ## Claude Code hook 연결
@@ -537,6 +542,27 @@ claude --settings ~/.config/steward/claude-settings.json
 ```
 
 > **`|| exit 2`를 빼지 마세요.** Claude Code는 hook 종료 코드가 0·2가 아니면(명령을 못 찾음 127, 실행 권한 없음 126 등) 막지 않는 오류로 보고 도구를 **그대로 실행**합니다. `steward`가 PATH에 없거나 실행되지 않을 때도 차단되도록 실패를 종료 코드 2로 바꿉니다. 시간 초과도 같은 이유로 통과되므로 `timeout`을 너무 짧게 두지 마세요.
+
+### hook 없는 관리 세션 등록(session-touch)
+
+`claude --settings`로 hook을 건 세션(`steward-open`이 여는 관리 세션)이 아니라 평범하게 연 세션에서 steward를 지휘해도 `steward status`의 Sessions 칸에서 컨텍스트 사용률을 보려면, 등록만 하는 `PostToolUse` hook을 사용자 설정(`~/.claude/settings.json` 등)에 넣습니다.
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/path/to/steward hook session-touch", "timeout": 10 }] }
+    ]
+  }
+}
+```
+
+- `/path/to/steward`는 설치한 위치(`command -v steward`의 결과)로 바꿉니다.
+- **이 hook은 쓰기를 막지 않습니다.** 판정을 하지 않고, 어떤 입력에도 아무것도 출력하지 않고 종료 코드 0으로 끝납니다(입력·설정 오류, 잠금 실패, 상태 폴더 쓰기 실패 포함). 관리 세션의 쓰기를 막으려면 위의 `PreToolUse` hook을 건 세션(`steward-open`)을 쓰세요. `|| exit 2`는 붙이지 않습니다.
+- Bash 명령의 첫 단어가 정확히 `steward`일 때만 등록합니다. `ls`·`git status` 같은 다른 명령이나 Bash가 아닌 도구는 등록하지 않으므로, 전역 설정에 넣어도 steward를 지휘하지 않는 세션은 잡히지 않습니다. 앞에 환경 변수 대입(`FOO=1 steward …`)이나 `env`·전체 경로가 붙은 명령도 보수적으로 등록하지 않습니다.
+- 진행 중인 워커의 세션은 `steward` 명령을 실행해도 등록하지 않습니다. 워커 기록에 `session`이 있으면 그 id로, 없으면 cwd가 워커 worktree 안인지로 거릅니다. 워커 기록을 읽지 못하면 거르지 않고 등록합니다.
+- 쓰기를 막는 hook으로 연 세션을 나중에 hook 없이 `claude --resume`으로 이어 열면, 마지막 hook 기록에서 2분이 지난 뒤의 `steward` 명령부터 `manager (no hook)`으로 바뀝니다.
+- 등록 후 30분 안에 다시 `steward` 명령을 쓰지 않으면 Sessions 칸에서 사라집니다(hook 세션과 같은 기준).
 
 스킬은 `scripts/install.sh`가 `skills/cos/SKILL.md`를 Claude Code 스킬 폴더 `~/.claude/skills/cos/`에 설치합니다(스킬 이름 `cos`).
 

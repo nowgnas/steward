@@ -61,10 +61,10 @@ func newSessionFixture(t *testing.T, managerTokens int) sessionFixture {
 		os.Chtimes(p, mtime, mtime)
 	}
 	store := state.Open(f.stateDir)
-	if _, err := store.TouchSession(state.Session{ID: "mgr-old", Role: "manager", CLI: "claude", TranscriptPath: old, Cwd: "/work/steward"}, now.Add(-31*time.Minute)); err != nil {
+	if _, err := store.TouchSession(state.Session{ID: "mgr-old", Role: "manager", CLI: "claude", TranscriptPath: old, Cwd: "/work/steward", Enforced: true}, now.Add(-31*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.TouchSession(state.Session{ID: "mgr-1", Role: "manager", CLI: "claude", TranscriptPath: f.manager, Cwd: "/work/steward"}, now.Add(-5*time.Minute)); err != nil {
+	if _, err := store.TouchSession(state.Session{ID: "mgr-1", Role: "manager", CLI: "claude", TranscriptPath: f.manager, Cwd: "/work/steward", Enforced: true}, now.Add(-5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -231,7 +231,7 @@ func TestSessionsJSON(t *testing.T) {
 	if len(doc.Sessions) != 5 {
 		t.Fatalf("sessions = %d", len(doc.Sessions))
 	}
-	keys := []string{"role", "slug", "cli", "model", "sessionId", "contextTokens", "contextWindow", "percent", "lastActive", "transcriptPath"}
+	keys := []string{"role", "slug", "cli", "model", "sessionId", "contextTokens", "contextWindow", "percent", "lastActive", "transcriptPath", "enforced"}
 	for _, item := range doc.Sessions {
 		if len(item) != len(keys) {
 			t.Errorf("필드 수 = %d: %v", len(item), item)
@@ -245,6 +245,9 @@ func TestSessionsJSON(t *testing.T) {
 	m := doc.Sessions[0]
 	if string(m["percent"]) != "85" || string(m["contextTokens"]) != "170000" || string(m["sessionId"]) != `"mgr-1"` {
 		t.Fatalf("관리 세션 JSON = %v", m)
+	}
+	if string(m["enforced"]) != "true" || string(doc.Sessions[1]["enforced"]) != "null" {
+		t.Fatalf("enforced는 관리 세션만 true/false, 워커는 null: %v / %v", m, doc.Sessions[1])
 	}
 	if ui := doc.Sessions[4]; string(ui["percent"]) != "null" || string(ui["contextTokens"]) != "null" || string(ui["transcriptPath"]) != `""` {
 		t.Fatalf("unknown JSON = %v", ui)
@@ -272,7 +275,7 @@ func TestSessionsRejectOutsideRoot(t *testing.T) {
 	f := newSessionFixture(t, 170000)
 	// 상태 파일의 경로가 루트 밖을 가리키면 읽지 않는다.
 	outside := writeLog(t, filepath.Join(realTemp(t), "evil.jsonl"), claudeLine("claude-sonnet-4-5", 10))
-	if _, err := state.Open(f.stateDir).TouchSession(state.Session{ID: "mgr-1", Role: "manager", CLI: "claude", TranscriptPath: outside, Cwd: "/work/steward"}, now.Add(-time.Minute)); err != nil {
+	if _, err := state.Open(f.stateDir).TouchSession(state.Session{ID: "mgr-1", Role: "manager", CLI: "claude", TranscriptPath: outside, Cwd: "/work/steward", Enforced: true}, now.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	s := Collect(context.Background(), f.input())
@@ -323,7 +326,7 @@ func TestSessionsSameCwdOnlyLatestCounts(t *testing.T) {
 	store := state.Open(f.stateDir)
 	// 같은 cwd의 이전 관리 세션(95%)이 아직 30분 안에 있다. lastSeen은 mgr-1(5분 전)보다 이르다.
 	prev := writeLog(t, filepath.Join(f.claudeRoot, "-work-steward", "mgr-prev.jsonl"), claudeLine("claude-sonnet-4-5", 190000))
-	if _, err := store.TouchSession(state.Session{ID: "mgr-prev", Role: "manager", CLI: "claude", TranscriptPath: prev, Cwd: "/work/steward"}, now.Add(-10*time.Minute)); err != nil {
+	if _, err := store.TouchSession(state.Session{ID: "mgr-prev", Role: "manager", CLI: "claude", TranscriptPath: prev, Cwd: "/work/steward", Enforced: true}, now.Add(-10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	s := Collect(context.Background(), f.input())
@@ -345,7 +348,7 @@ func TestSessionsSameCwdOnlyLatestCounts(t *testing.T) {
 
 	// 다른 cwd의 관리 세션은 따로 본다.
 	other := writeLog(t, filepath.Join(f.claudeRoot, "-work-other", "mgr-o.jsonl"), claudeLine("claude-sonnet-4-5", 170000))
-	if _, err := store.TouchSession(state.Session{ID: "mgr-o", Role: "manager", CLI: "claude", TranscriptPath: other, Cwd: "/work/other"}, now.Add(-20*time.Minute)); err != nil {
+	if _, err := store.TouchSession(state.Session{ID: "mgr-o", Role: "manager", CLI: "claude", TranscriptPath: other, Cwd: "/work/other", Enforced: true}, now.Add(-20*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	s = Collect(context.Background(), f.input())
@@ -357,7 +360,7 @@ func TestSessionsSameCwdOnlyLatestCounts(t *testing.T) {
 	}
 
 	// 이전 세션을 다시 쓰기 시작하면(lastSeen이 더 최근) 그 세션이 기준이 된다.
-	if _, err := store.TouchSession(state.Session{ID: "mgr-prev", Role: "manager", CLI: "claude", TranscriptPath: prev, Cwd: "/work/steward"}, now.Add(-time.Minute)); err != nil {
+	if _, err := store.TouchSession(state.Session{ID: "mgr-prev", Role: "manager", CLI: "claude", TranscriptPath: prev, Cwd: "/work/steward", Enforced: true}, now.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	s = Collect(context.Background(), f.input())
@@ -446,5 +449,54 @@ func TestFormatTokens(t *testing.T) {
 		if got := FormatTokens(n); got != want {
 			t.Errorf("FormatTokens(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+// TestSessionsNoHookManager는 hook 없이 등록만 된 관리 세션(enforced=false)도 사용률·context_high를 같게 받고,
+// 표·compact·JSON에서 구분되어 보이는지 본다.
+func TestSessionsNoHookManager(t *testing.T) {
+	gitEnv(t)
+	f := newSessionFixture(t, 20000)
+	store := state.Open(f.stateDir)
+	other := writeLog(t, filepath.Join(f.claudeRoot, "-work-other", "mgr-o.jsonl"), claudeLine("claude-sonnet-4-5", 170000))
+	if _, err := store.TouchSession(state.Session{ID: "mgr-o", Role: "manager", CLI: "claude", TranscriptPath: other, Cwd: "/work/other"}, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	s := Collect(context.Background(), f.input())
+	o := sessionBySlug(t, s.Sessions, RoleManager, "other")
+	if o.Enforced == nil || *o.Enforced || o.Percent == nil || *o.Percent != 85 {
+		t.Fatalf("hook 없는 관리 세션 = %+v", o)
+	}
+	if m := sessionBySlug(t, s.Sessions, RoleManager, "steward"); m.Enforced == nil || !*m.Enforced {
+		t.Fatalf("hook 관리 세션 = %+v", m)
+	}
+	if high := contextHigh(s.Attention); len(high) != 1 || high[0].Slug != "other" || !strings.Contains(high[0].Message, "85% (170k/200k)") {
+		t.Fatalf("hook 없는 세션도 context_high를 올려야 함: %+v", high)
+	}
+
+	var b bytes.Buffer
+	if err := Render(&b, s, RenderOptions{Width: 120}); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if strings.Count(out, "manager (no hook)") != 1 || !strings.Contains(out, "[████████░░] 85% (170k/200k)") {
+		t.Fatalf("Sessions 칸에 hook 없는 세션 구분이 없음:\n%s", out)
+	}
+	if got := Compact(s, false); !strings.HasSuffix(got, " | ctx 85% no-hook") {
+		t.Fatalf("compact = %q", got)
+	}
+
+	// 사용률이 가장 높은 세션이 hook 세션이면 표시하지 않는다.
+	if _, err := store.TouchSession(state.Session{ID: "mgr-o", Role: "manager", CLI: "claude", TranscriptPath: other, Cwd: "/work/other", Enforced: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	s = Collect(context.Background(), f.input())
+	if got := Compact(s, false); !strings.HasSuffix(got, " | ctx 85%") {
+		t.Fatalf("compact = %q", got)
+	}
+	b.Reset()
+	Render(&b, s, RenderOptions{Width: 120})
+	if strings.Contains(b.String(), "no hook") {
+		t.Fatalf("enforced로 올라간 세션은 구분 표시가 없어야 함:\n%s", b.String())
 	}
 }

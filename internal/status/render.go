@@ -403,12 +403,17 @@ func Compact(s Snapshot, color bool) string {
 		wt = fmt.Sprintf("wt %d", len(s.Worktrees))
 	}
 	parts = append(parts, wt)
-	if pct, ok := maxManagerPercent(s.Sessions); ok {
+	if pct, noHook, ok := maxManagerPercent(s.Sessions); ok {
 		color := contextColor(Session{Percent: &pct}, s.contextLimits)
 		if color == colorGreen {
 			color = ""
 		}
-		parts = append(parts, p.paint(color, fmt.Sprintf("ctx %d%%", pct)))
+		ctx := p.paint(color, fmt.Sprintf("ctx %d%%", pct))
+		if noHook {
+			// 한 줄 요약은 공백으로 항목을 나누므로 하이픈으로 붙인다.
+			ctx += " no-hook"
+		}
+		parts = append(parts, ctx)
 	}
 	return strings.Join(parts, " | ")
 }
