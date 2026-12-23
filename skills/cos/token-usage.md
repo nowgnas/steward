@@ -2,6 +2,8 @@
 
 관리 세션(COS)이 워커 CLI에 일을 맡길 때 반복되는 컨텍스트와 불필요한 왕복을 줄이는 규칙입니다. 목표는 비용 절감이고, 품질·검증 기준은 그대로 둡니다.
 
+이 파일은 COS 스킬과 함께 설치됩니다(`scripts/install.sh`가 `skills/cos/`의 파일을 스킬 폴더로 복사, 기본 `~/.claude/skills/cos/token-usage.md`). 원본은 steward 저장소의 `skills/cos/token-usage.md`입니다.
+
 - 테스트·리뷰·수용 기준을 줄여서 토큰을 아끼지 않습니다. 리뷰에서 실제 결함이 나오므로 리뷰 횟수를 일률적으로 줄이지 않습니다.
 - 모델이나 effort를 자동으로 낮추지 않습니다. 고르는 기준만 정합니다.
 - CLI의 프롬프트 캐시 수명·가격은 steward가 제어하지 않습니다. 한 CLI의 수치나 명령을 다른 CLI에 적용하지 않습니다.
@@ -36,9 +38,16 @@
 ### 3. 모델과 effort는 기본값으로 시작
 
 - `steward route` 추천 모델과 CLI의 기본 effort로 시작합니다.
-- 더 높은 effort나 상위 모델은 이럴 때만 고릅니다: 같은 작업이 기본 설정에서 한 번 실패했고 원인이 난이도로 보일 때, 스펙상 설계 판단이 큰 작업일 때, 사용자가 요청할 때. 상위 티어 모델은 지금처럼 사용자가 요청할 때만 씁니다.
+- **effort를 높이는 것**은 이럴 때만입니다: 같은 작업이 기본 설정에서 한 번 실패했고 원인이 난이도로 보일 때, 스펙상 설계 판단이 큰 작업일 때, 사용자가 요청할 때.
+- **모델**은 route 추천 모델과 폴백 안에서만 바꿉니다(쿨다운·모델 오류 때). 그보다 높은 등급의 모델(상위 티어)은 실패했더라도 사용자가 요청할 때만 씁니다. 실패했다고 상위 티어로 올리지 않습니다.
 - 고른 이유를 스펙 메모(`notes/<slug>-spec.md`)에 한 줄 남깁니다.
-- 지정 방법은 CLI마다 다릅니다(아래 "CLI별 차이").
+
+**지금 effort를 바꾸는 방법(제약):** `worker start`는 조립 명령이 고정이라 effort를 넘기지 않습니다.
+
+- claude·agy: `worker run --cli <cli> --dir <worktree> -- <cli> ... --effort <값>`으로 직접 조립해야 합니다. 이 경로는 `worker start`가 해 주는 지시문 파일 읽기, 기본 허용 도구(claude), 세션 id 기록, 결과 줄 안내를 하지 않으므로 그 부분을 직접 챙겨야 합니다. 이 비용이 크면 effort를 올리지 말고 사용자에게 알립니다.
+- codex: 추론 effort는 codex 설정에서만 정할 수 있고 `worker run`은 `-c/--config`를 거부합니다. 사람이 codex 설정을 바꿔야 합니다.
+- cursor: effort가 들어간 모델 id(예: `-high` 접미사)를 `worker update <slug> --model`로 고릅니다.
+- `worker start`에서 effort를 지정하는 기능은 아직 없습니다. 필요하면 별도 이슈로 다룹니다.
 
 ### 4. 저장소 지침은 짧게, 상세는 따로
 
@@ -63,7 +72,7 @@ MCP 서버·플러그인 같은 도구 정의는 요청마다 컨텍스트에 �
 
 | | claude | codex | cursor | agy |
 | --- | --- | --- | --- | --- |
-| effort 지정 | `--effort`(`worker run` 허용 옵션) | 추론 effort는 codex 설정에서 정합니다. `-c/--config`는 `worker run`이 거부하므로 사람이 codex 설정에 둡니다 | 모델 id(예: `-high` 접미사)로 고릅니다 | `--effort`(`worker run` 허용 옵션) |
+| effort 지정 | `worker run`의 `--effort`만(`worker start`는 넘기지 않음) | codex 설정에서만. `worker run`이 `-c/--config`를 거부하므로 사람이 설정에 둠 | 모델 id(예: `-high` 접미사) | `worker run`의 `--effort`만(`worker start`는 띄우지 못함) |
 | 헤드리스 세션 | `claude -p`는 `--resume`·`--continue` 없이 실행마다 새 세션 | `codex exec`는 `resume` 없이 실행마다 새 세션 | CLI 문서 확인 | CLI 문서 확인 |
 | 대화형 세션 정리 | `/clear`, `/compact` | CLI 문서 확인 | CLI 문서 확인 | CLI 문서 확인 |
 | 프롬프트 캐시 | 캐시 수명·쓰기/읽기 단가는 Claude 문서 기준. 다른 CLI에 적용하지 않습니다 | 캐시된 입력 토큰은 기록으로만 봅니다. 수명·단가는 OpenAI 문서 기준 | 모름 | 모름 |
@@ -80,14 +89,26 @@ Claude Code의 캐시 수명·비용 배율·명령(`/clear`·`/compact`)을 근
 
 | 항목 | 얻는 곳 |
 | --- | --- |
-| 실행 횟수, 실패, 재작업, 리뷰 수, 관리 세션 개입, 실행 결과(`done`·`partial`·`missing` 등) | `steward report --json`의 `tasks[]` |
+| 실행 횟수, 실패, 재작업, 리뷰 수, 관리 세션 개입, 실행 결과(`done`·`partial`·`missing` 등) | `steward report --json --from <시작> --to <끝>`의 `tasks[]`(아래 "기간") |
 | 품질 | 검증 결과, 리뷰의 꼭 고칠 것 수(`notes/<slug>-review.md`), 수용 기준 충족 |
 | CLI·모델·effort | 워커 기록(`steward worker list`), 스펙 메모 |
 | 토큰 | 아래 CLI별 방법. 못 얻으면 "관측 불가"로 적습니다 |
 
+### 기간
+
+`steward report`는 기간을 주지 않으면 최근 7일만 봅니다. 비교할 때는 규칙 적용 전·후 구간을 `--from`·`--to`(또는 `--since`)로 각각 지정합니다. 이벤트 로그는 회전하므로, 결과의 `oldestEventAt`이 구간 시작보다 늦거나 기간 경고가 나오면 그 구간은 기록이 잘린 것이니 "비교 불가"로 적고 표본에 넣지 않습니다.
+
+### 세션 기록 모으기
+
+claude·codex 워커는 실행마다 새 세션을 만들므로, 재작업이 있으면 한 작업에 세션 기록이 실행 수만큼 생깁니다. `steward status`의 Sessions는 워커마다 지금 세션 하나만 보여 주므로, 완료 시점에 마지막 기록만 재면 이전 실행분이 빠지고 재작업이 많은 작업이 오히려 싸게 보입니다.
+
+- 실행이 끝날 때마다(다음 실행 전에) `steward status --json`의 `sessions[].transcriptPath`(홈은 `~`로 줄여 보입니다)를 `notes/<slug>-usage.md`에 한 줄씩 덧붙입니다.
+- 비교할 때는 그 파일의 모든 기록을 각각 재어 더합니다. 기록이 빠진 실행이 있으면 그 작업은 "일부 관측"으로 적습니다.
+- `steward status`의 context 값은 마지막 요청의 입력 크기라 작업 전체 사용량이 아닙니다.
+
 ### 토큰을 얻는 방법
 
-워커 세션 기록 경로는 완료로 바꾸기 전에 `steward status --json`의 `sessions[].transcriptPath`로 확인합니다(홈은 `~`로 줄여 보입니다). `steward status`가 보여 주는 context 값은 마지막 요청의 입력 크기라 작업 전체 사용량이 아닙니다.
+아래 명령은 세션 기록 하나를 잽니다. 작업 하나의 사용량은 `notes/<slug>-usage.md`에 모은 기록마다 잰 값을 더한 것입니다.
 
 **claude 워커**: 세션 기록에서 assistant 메시지의 `usage`를 더합니다. 같은 메시지가 여러 줄에 나뉘어 기록될 수 있으므로 메시지 id로 한 번만 셉니다.
 

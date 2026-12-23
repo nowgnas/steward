@@ -35,7 +35,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    - codex 워커에는 `worker start`가 worktree의 git 쓰기 경로(gitdir·공통 디렉터리의 `objects`·`refs`·`logs`, hooks·config 제외)도 자동으로 허용해 워커가 커밋할 수 있다(`--dry-run`의 `git:` 줄로 확인, `worker run`은 `--git-dirs`를 붙일 때만).
 4. **CLI 선택** — `steward route --task <fix|impl|review|read> --live`로 쿨다운 중인 CLI를 건너뛴 추천 CLI·모델과 폴백을 받는다. 종료 코드 3이면 모든 후보가 쿨다운이니 알려 준 해제 시각까지 기다리거나 사용자에게 묻는다. 배정 기준은 `routing.md`.
    - **Cursor 워커**: 추천 CLI가 모두 쿨다운이거나, 사람이 특정 모델(예: Gemini·Grok·GPT 최신)을 원하면 `--cli cursor --model <cursor-agent --list-models의 id>`로 기록한다. 모델을 비우면 `claude-opus-5-5-high`다. 리뷰 계열은 CLI가 아니라 모델로 정해지므로 `review record`·`review check`에 Cursor 모델 id를 그대로 넘긴다(`-high`·`-fast` 같은 접미사는 자동으로 무시된다). `auto`는 계열을 알 수 없어 리뷰 게이트가 판단 불가(4)가 되니 구현 모델로 쓰지 않는다.
-   - **모델·effort**: route 추천 모델과 CLI 기본 effort로 시작한다. 높이는 것은 같은 작업이 기본 설정에서 한 번 실패해 원인이 난이도로 보일 때, 설계 판단이 큰 작업일 때, 사용자가 요청할 때뿐이고, 이유를 스펙 메모에 한 줄 남긴다. 자동으로 낮추지 않는다.
+   - **모델·effort**: route 추천 모델과 CLI 기본 effort로 시작한다. effort를 높이는 것은 같은 작업이 기본 설정에서 한 번 실패해 원인이 난이도로 보일 때, 설계 판단이 큰 작업일 때, 사용자가 요청할 때뿐이고, 이유를 스펙 메모에 한 줄 남긴다. 모델은 route 추천과 폴백 안에서만 바꾸고, 실패했더라도 상위 티어 모델로 올리지 않는다(사용자가 요청할 때만). 자동으로 낮추지 않는다. `worker start`는 effort를 넘기지 못하므로 바꾸는 방법과 제약은 이 스킬 폴더의 `token-usage.md`를 본다.
    - 헤드리스 워커는 `steward worker start`(내부적으로 `worker run` 경로)로 띄우면 한도 오류를 자동으로 기록한다(5단계).
    - 대화형 워커가 한도 오류(사용량 한도·429 등)로 멈추면 `steward route report --cli <cli> --status limited [--reset <RFC3339>]`로 기록하고, 한도가 풀린 것을 확인하면 `--status ok`로 해제한다.
    - "모델 오류: 지정한 모델을 이 계정에서 쓸 수 없습니다"는 한도가 아니다(쿨다운 기록 없음). `steward worker update <slug> --model <다른 모델>`로 바꾼 뒤 다시 띄운다.
@@ -106,7 +106,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
   - 사용자가 "인계", "새 세션" 등을 요청할 때
   - 권유 방법: 메모를 갱신한 뒤 "인계 메모를 갱신했습니다. 새 관리 세션을 여세요" 한 줄로 알린다. 세션을 스스로 끝내지 않는다.
 - **들어오는 양 줄이기**: 워커 로그 원문·긴 diff·리뷰 원문은 읽지 않고 `review format` 결과, `--json` 요약, `notes/` 메모를 읽는다. 원문이 꼭 필요하면 필요한 부분만(`tail`, 특정 파일) 본다.
-- **워커 세션**: 새 작업은 새 워커 세션으로 시작한다. 끝난 작업의 세션을 다른 작업에 이어 쓰지 않는다. 워커에 필요 없는 MCP·플러그인을 붙이지 않고, 사용자 전역 도구 설정은 바꾸지 않는다. 토큰 절감 규칙, CLI별 차이, 사용량 비교 방법은 steward 저장소 `docs/token-usage.md`에 있다. 사용량을 관측하지 못한 CLI는 절감했다고 보고하지 않는다.
+- **워커 세션**: 새 작업은 새 워커 세션으로 시작한다. 끝난 작업의 세션을 다른 작업에 이어 쓰지 않는다. 워커에 필요 없는 MCP·플러그인을 붙이지 않고, 사용자 전역 도구 설정은 바꾸지 않는다. 토큰 절감 규칙, CLI별 차이, 사용량 비교 방법은 이 스킬 폴더의 `token-usage.md`(기본 `~/.claude/skills/cos/token-usage.md`)에 있다. 사용량을 비교할 작업이면 실행이 끝날 때마다 `steward status --json`의 워커 `transcriptPath`를 `notes/<slug>-usage.md`에 덧붙인다. 사용량을 관측하지 못한 CLI는 절감했다고 보고하지 않는다.
 
 ## 동시 워커
 
