@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -17,7 +18,7 @@ import (
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
-const reviewUsage = "사용법: steward review <record|check|format|dismiss> (steward help 참고)"
+const reviewUsage = "사용법: steward review <record|check|format|dismiss|risk> (steward help 참고)"
 
 // maxReviewInput은 review format이 읽는 입력의 최대 크기다.
 const maxReviewInput = 1 << 20
@@ -35,6 +36,8 @@ func (a app) runReview(args []string) int {
 		return a.reviewFormat(args[1:])
 	case "dismiss":
 		return a.reviewDismiss(args[1:])
+	case "risk":
+		return a.reviewRisk(args[1:])
 	}
 	return a.usage("알 수 없는 review 하위 명령입니다: %s\n%s", args[0], reviewUsage)
 }
@@ -336,4 +339,109 @@ func (a app) reviewDismiss(args []string) int {
 	fmt.Fprintf(a.stdout, "%s의 리뷰 게이트 %s 판정을 재리뷰하지 않기로 기록했습니다(통과로 바꾸지 않음): %s\n", *slug,
 		map[string]string{"failed": "불통과", "unknown": "판단 불가"}[result], why)
 	return exitOK
+}
+
+const reviewRiskUsage = "사용법: steward review risk <slug> [--json] (또는 --slug <slug>)"
+
+type reviewRiskOutput struct {
+	Version int    `json:"version"`
+	Slug    string `json:"slug"`
+	review.Risk
+}
+
+// reviewRisk는 slug의 steward worktree 변경(기록된 기준 커밋 대비)을 결정적 규칙으로 점수화해 보여 준다.
+// 읽기 전용이다: 상태 폴더·저장소에 쓰지 않고 이벤트도 남기지 않는다. 등급과 상관없이 종료 코드는 0이다(표시만).
+func (a app) reviewRisk(args []string) int {
+	fs := newFlagSet("review risk")
+	slugFlag := fs.String("slug", "", "")
+	asJSON := fs.Bool("json", false, "")
+	rest, err := parseInterspersed(fs, args)
+	if err != nil {
+		return a.usage("%s", flagError(err))
+	}
+	slug := *slugFlag
+	switch {
+	case len(rest) > 1:
+		return a.usage("%s", reviewRiskUsage)
+	case len(rest) == 1 && slug != "" && rest[0] != slug:
+		return a.usage("slug를 위치 인자와 --slug에 다르게 적었습니다: %s, %s", rest[0], slug)
+	case len(rest) == 1:
+		slug = rest[0]
+	}
+	if !worktree.ValidSlug(slug) {
+		return a.usage("slug가 필요합니다(%v)\n%s", worktree.ErrInvalidSlug, reviewRiskUsage)
+	}
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return a.fail(err)
+	}
+	risk, err := assessSlugRisk(cfg, slug)
+	if err != nil {
+		return a.fail(err)
+	}
+	if *asJSON {
+		return a.writeJSON(reviewRiskOutput{Version: route.OutputVersion, Slug: slug, Risk: risk})
+	}
+	fmt.Fprintf(a.stdout, "변경 위험도: %s (점수 %d) · %s\n", review.RiskLevelLabel(risk.Level), risk.Score, slug)
+	tests := "테스트 변경 없음"
+	if risk.TestsChanged {
+		tests = fmt.Sprintf("테스트 %d개", risk.TestFiles)
+	}
+	line := fmt.Sprintf("변경: 파일 %d개(%s) +%d -%d", risk.Files, tests, risk.Additions, risk.Deletions)
+	if risk.BinaryFiles > 0 {
+		line += fmt.Sprintf(" · 줄 수를 세지 않은 파일 %d개", risk.BinaryFiles)
+	}
+	fmt.Fprintln(a.stdout, line)
+	if len(risk.Reasons) == 0 {
+		fmt.Fprintln(a.stdout, "근거: 없음(작은 변경)")
+	} else {
+		fmt.Fprintln(a.stdout, "근거:")
+	}
+	for _, r := range risk.Reasons {
+		fmt.Fprintf(a.stdout, "  - %s +%d%s\n", review.RiskRuleLabel(r.Rule, false), r.Points, riskReasonDetail(r))
+	}
+	fmt.Fprintln(a.stdout, "표시만 합니다. 자동으로 머지하거나 막지 않습니다.")
+	return exitOK
+}
+
+// riskReasonDetail은 근거 한 줄의 뒷부분(건수·경로)이다.
+func riskReasonDetail(r review.RiskReason) string {
+	switch r.Rule {
+	case review.RuleSizeLines:
+		return fmt.Sprintf(": %d줄", r.Count)
+	case review.RuleSizeFiles:
+		return fmt.Sprintf(": %d개 파일", r.Count)
+	case review.RuleNoTestChanges:
+		return fmt.Sprintf(": 코드 파일 %d개", r.Count)
+	}
+	paths := make([]string, len(r.Paths))
+	for i, p := range r.Paths {
+		paths[i] = status.StripControl(p)
+	}
+	s := ": " + strings.Join(paths, ", ")
+	if more := r.Count - len(r.Paths); more > 0 {
+		s += fmt.Sprintf(" 외 %d개", more)
+	}
+	if len(r.Patterns) > 0 {
+		s += " (설정 패턴: " + strings.Join(r.Patterns, ", ") + ")"
+	}
+	return s
+}
+
+// riskTimeout은 review risk·review format이 변경을 읽는 데 쓰는 최대 시간이다.
+const riskTimeout = 60 * time.Second
+
+// assessSlugRisk는 slug의 worktree 기록을 찾아 저장소별 민감 경로 설정과 함께 위험도를 계산한다.
+func assessSlugRisk(cfg config.Config, slug string) (review.Risk, error) {
+	wt, err := findWorktree(state.Open(cfg.StateDir), slug, "")
+	if err != nil {
+		return review.Risk{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), riskTimeout)
+	defer cancel()
+	risk, err := review.AssessWorktree(ctx, wt, cfg.ReviewSensitivePaths(wt.RepoRoot))
+	if err != nil {
+		return review.Risk{}, fmt.Errorf("%s의 변경을 읽지 못해 위험도를 계산할 수 없습니다: %w", slug, err)
+	}
+	return risk, nil
 }

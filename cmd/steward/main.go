@@ -81,6 +81,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward review dismiss --slug <slug> --reason <사유> [--json]
                                             통과하지 못한 리뷰 게이트를 사람이 재리뷰하지 않기로 정함(통과로 바꾸지 않음,
                                             사유와 함께 기록하고 status Attention에서 뺌)
+  steward review risk <slug> [--json]      worktree 변경(기록된 기준 커밋 대비)의 위험도(낮음·보통·높음)와 근거를
+                                            규모·테스트 변경·민감 경로 규칙으로 표시(표시만, 자동 머지 없음, 읽기 전용).
+                                            저장소별 민감 경로는 설정 reviewSensitivePathsByRepo(기본값에 더함)
   steward handoff check [--json]           관리 세션 인계 메모(notes/_session/handoff.md)에서 대체된 결정을 따르는 항목·
                                             겹친 slug·여러 작성자(충돌, 종료 코드 5)와 오래된 메모·승인 대기(주의)를 찾음
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--base-from remote|local] [--json]
