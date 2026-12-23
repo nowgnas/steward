@@ -44,16 +44,52 @@ func ValidModel(model string) bool { return modelPattern.MatchString(model) }
 
 // ReadPrompt는 notesDir(상태 폴더의 notes/) 아래의 지시문 파일을 읽는다. 심볼릭 링크를 푼 실제
 // 경로가 notes/ 아래여야 하고, 일반 파일·100KiB 이하·비어 있지 않은 UTF-8 텍스트여야 한다.
+// 상대 경로는 notesDir 기준으로 풀고 앞의 notes/ 하나는 뗀다. ~/는 홈 폴더로 푼다.
 // 앞뒤 공백은 지운다. 지시문이 '-'로 시작하면 CLI가 옵션으로 읽으므로 거부한다.
-func ReadPrompt(notesDir, path string) (string, string, error) {
+func ReadPrompt(notesDir, path string) (prompt, resolved string, err error) {
 	if notesDir == "" {
 		return "", "", fmt.Errorf("%w: 상태 폴더를 알 수 없습니다", ErrPromptOutsideNotes)
 	}
-	abs, err := filepath.Abs(path)
+	candidate := path
+	relative := !filepath.IsAbs(path) && !strings.HasPrefix(path, "~/")
+	if strings.HasPrefix(candidate, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", "", fmt.Errorf("지시문 파일의 홈 폴더를 찾을 수 없습니다(%s): %w", path, err)
+		}
+		candidate = filepath.Join(home, candidate[2:])
+	} else if !filepath.IsAbs(candidate) {
+		candidate = filepath.Clean(candidate)
+		if candidate == config.NotesDirName {
+			candidate = "."
+		} else {
+			candidate = strings.TrimPrefix(candidate, config.NotesDirName+string(filepath.Separator))
+		}
+		candidate = filepath.Join(notesDir, candidate)
+	}
+	abs, err := filepath.Abs(candidate)
 	if err != nil {
 		return "", "", err
 	}
-	notesReal, err := filepath.EvalSymlinks(notesDir)
+	defer func() {
+		if relative && (errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrPromptOutsideNotes)) {
+			err = fmt.Errorf("%w (찾은 경로: %s; 상대 경로는 notes 폴더 기준)", err, abs)
+		}
+	}()
+	notesAbs, err := filepath.Abs(notesDir)
+	if err != nil {
+		return "", "", err
+	}
+	outsideError := func() error {
+		if relative {
+			return fmt.Errorf("%w (notes: %s)", ErrPromptOutsideNotes, notesDir)
+		}
+		return fmt.Errorf("%w: %s (notes: %s)", ErrPromptOutsideNotes, path, notesDir)
+	}
+	if relative && (abs == notesAbs || !under(notesAbs, abs)) {
+		return "", "", outsideError()
+	}
+	notesReal, err := filepath.EvalSymlinks(notesAbs)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: notes 폴더가 없습니다(%s)", ErrPromptOutsideNotes, notesDir)
 	}
@@ -62,7 +98,7 @@ func ReadPrompt(notesDir, path string) (string, string, error) {
 		return "", "", fmt.Errorf("지시문 파일을 찾을 수 없습니다(%s): %w", path, err)
 	}
 	if real == notesReal || !under(notesReal, real) {
-		return "", "", fmt.Errorf("%w: %s (notes: %s)", ErrPromptOutsideNotes, path, notesDir)
+		return "", "", outsideError()
 	}
 	f, err := os.Open(real)
 	if err != nil {

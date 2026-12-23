@@ -36,6 +36,9 @@ func TestStewardOpenWorker(t *testing.T) {
 	}{
 		{[]string{"worker", "job", "--prompt-file", "/s/notes/a b.md"}, "[worker][start][job][--prompt-file][/s/notes/a b.md][--mode][terminal]\n"},
 		{[]string{"worker", "job", "--dry-run", "--prompt-file=/s/notes/x.md"}, "[worker][start][job][--prompt-file][/s/notes/x.md][--mode][terminal][--dry-run]\n"},
+		{[]string{"worker", "job", "--prompt-file", "job/task.md"}, "[worker][start][job][--prompt-file][job/task.md][--mode][terminal]\n"},
+		{[]string{"worker", "job", "--prompt-file=notes/job/task.md"}, "[worker][start][job][--prompt-file][notes/job/task.md][--mode][terminal]\n"},
+		{[]string{"worker", "job", "--prompt-file", "~/notes/job/task.md"}, "[worker][start][job][--prompt-file][~/notes/job/task.md][--mode][terminal]\n"},
 	} {
 		if out, err := run(tc.args...); err != nil || out != tc.want {
 			t.Errorf("%v: err=%v out=%q want %q", tc.args, err, out, tc.want)

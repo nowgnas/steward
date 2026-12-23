@@ -45,7 +45,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward worker run --cli <claude|codex|agy|cursor> [--dir <worktree>] [--writable-dirs] [--git-dirs] [--stdin] -- <명령...>
                                             기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
                                             (종료 코드는 워커 명령의 값을 그대로 돌려줌. 모델 미지원 오류는 한도와 구분해 알림)
-  steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--base-from remote|local] [--dry-run]
+  steward worker start <slug> --prompt-file <slug>/task.md [--mode headless|terminal] [--base-from remote|local] [--dry-run]
+                                            상대 경로는 상태 폴더 notes/ 기준(앞의 notes/ 하나는 생략 가능).
+                                            절대 경로도 받으며, ~/로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다).
                                             워커 기록의 CLI·모델·worktree로 지시문 파일을 넘겨 워커를 띄움
                                             (모델이 비면 route 추천 모델. headless: worker run 경로로 실행, 출력은
                                             상태 폴더 logs/<slug>.log. terminal: 설정 terminal의 새 탭, 기본 macOS Terminal.app)

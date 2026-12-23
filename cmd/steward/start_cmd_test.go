@@ -337,6 +337,20 @@ func startEnv(t *testing.T) (wt, bin, prompt string) {
 	return wt, bin, prompt
 }
 
+func TestWorkerStartPromptPaths(t *testing.T) {
+	_, _, prompt := startEnv(t)
+	baselineCode, baseline, stderr := runStart(nil, "job", "--prompt-file", prompt, "--dry-run")
+	if baselineCode != exitOK {
+		t.Fatalf("절대 경로: code=%d stderr=%q", baselineCode, stderr)
+	}
+	for _, path := range []string{"job.md", "notes/job.md"} {
+		code, out, stderr := runStart(nil, "job", "--prompt-file", path, "--dry-run")
+		if code != exitOK || out != baseline {
+			t.Errorf("%s: code=%d stderr=%q\ngot:\n%s\nwant:\n%s", path, code, stderr, out, baseline)
+		}
+	}
+}
+
 // TestWorkerStartDryRun은 codex·claude × headless·terminal 조립 결과와 모델 폴백, 실행하지 않음을 확인한다.
 func TestWorkerStartDryRun(t *testing.T) {
 	_, _, prompt := startEnv(t)

@@ -19,7 +19,7 @@ import (
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
-const workerStartUsage = "사용법: steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--base-from remote|local] [--dry-run]"
+const workerStartUsage = "사용법: steward worker start <slug> --prompt-file <slug>/task.md [--mode headless|terminal] [--base-from remote|local] [--dry-run] (상대 경로는 notes 폴더 기준)"
 
 // promptsDirName은 terminal 탭이 읽을 지시문 사본 폴더다(상태 폴더 아래, 관리 세션은 쓸 수 없는 곳).
 // headless 워커 출력 로그 경로는 status도 읽으므로 config.WorkerLogPath에 둔다.
