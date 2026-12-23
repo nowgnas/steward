@@ -132,7 +132,8 @@ func Summarize(results []Result) Summary {
 			}
 			cs.Interventions += r.Interventions
 			cs.Blocked += r.Blocked
-			cs.HookDenied += r.HookDenied
+			// 결과 파일을 믿지 않으므로 음수 차단 수는 0으로 본다(사유 합계와 차단 수가 늘 같도록).
+			cs.HookDenied += max(r.HookDenied, 0)
 			addHookDenials(&cs, r)
 			cs.MustFix += r.MustFix
 			cs.Rework += r.Rework

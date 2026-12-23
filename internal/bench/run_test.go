@@ -277,6 +277,8 @@ func TestSummarizeHookDenialsUntrusted(t *testing.T) {
 			"Bash|x:y\nz": 1, "/home/u/.ssh/id:write_tool": 1, "Write:write_tool": 1, "Edit:write_tool": 0, "Read:x": -2}},
 		// 차단 0회인데 사유가 있으면 무시한다.
 		{Version: 1, Task: "t4", Config: "B", HookDeniedBy: map[string]int{"Write:write_tool": 4}},
+		// 음수 차단 수는 0으로 본다(구성 합계를 줄이지 않음).
+		{Version: 1, Task: "t5", Config: "B", HookDenied: -2, HookDeniedBy: map[string]int{"Write:write_tool": 1}},
 	}
 	s := Summarize(rs)
 	c := s.Configs[0]
