@@ -462,3 +462,132 @@ func TestCodexSessionTouchPendingTranscript(t *testing.T) {
 		}
 	}
 }
+
+// codexRaw는 cwd를 정할 수 있는 Codex hook 입력이다.
+func codexRaw(t *testing.T, id, transcript, cwd string) []byte {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"session_id": id, "transcript_path": transcript, "cwd": cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// codexEnv는 codex 세션 기록 루트와 그 아래 rollout 하나를 만든다.
+func codexEnv(t *testing.T) (fixtureEnv, string) {
+	t.Helper()
+	env, transcript := sessionEnv(t)
+	env.cfg.SessionLogRoots = map[string]string{config.CLICodex: filepath.Dir(filepath.Dir(transcript))}
+	return env, transcript
+}
+
+func runCodexTouch(raw []byte, cfg config.Config, loadErr error) string {
+	var out bytes.Buffer
+	CodexSessionTouch(bytes.NewReader(raw), &out, func() (config.Config, error) { return cfg, loadErr })
+	return out.String()
+}
+
+// Codex 경로도 진행 중인 워커의 세션(기록된 session id 또는 worktree 안의 cwd)은 manager로 등록하지 않는다.
+func TestCodexSessionTouchSkipsWorkers(t *testing.T) {
+	env, transcript := codexEnv(t)
+	wt := filepath.Join(t.TempDir(), "repo-wt", "fix-login")
+	done := filepath.Join(t.TempDir(), "repo-wt", "shipped")
+	err := state.Open(env.stateDir).UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+		now := time.Now()
+		return []state.Worker{
+			{Slug: "fix-login", CLI: "codex", Status: "running", Worktree: wt, CreatedAt: now, UpdatedAt: now},
+			{Slug: "by-id", CLI: "codex", Status: "reviewing", Worktree: "/elsewhere/by-id", Session: "worker-thread", CreatedAt: now, UpdatedAt: now},
+			{Slug: "shipped", CLI: "codex", Status: "done", Worktree: done, Session: "done-thread", CreatedAt: now, UpdatedAt: now},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string][]byte{
+		"worktree 루트":    codexRaw(t, "w-1", transcript, wt),
+		"worktree 하위":    codexRaw(t, "w-2", transcript, filepath.Join(wt, "internal", "x")),
+		"기록된 session id": codexRaw(t, "worker-thread", transcript, "/work/app"),
+		"빈 transcript":   codexRaw(t, "w-3", "", wt),
+	} {
+		if out := runCodexTouch(raw, env.cfg, nil); out != "" {
+			t.Fatalf("%s: stdout은 비어야 함: %q", name, out)
+		}
+		if list := listSessions(t, env.stateDir); len(list) != 0 {
+			t.Fatalf("%s: 워커 세션은 등록하면 안 됨 = %+v", name, list)
+		}
+	}
+	runCodexTouch(codexRaw(t, "m-1", transcript, wt+"-other"), env.cfg, nil)  // 이름만 비슷한 옆 폴더
+	runCodexTouch(codexRaw(t, "done-thread", transcript, done), env.cfg, nil) // 완료된 워커
+	if list := listSessions(t, env.stateDir); len(list) != 2 {
+		t.Fatalf("워커가 아닌 세션은 등록해야 함 = %+v", list)
+	}
+}
+
+// Codex 경로는 어떤 잘못된 입력·설정에도 출력 없이 끝나고 기록하지 않는다.
+func TestCodexSessionTouchQuietOnBadInput(t *testing.T) {
+	env, transcript := codexEnv(t)
+	outside := filepath.Join(t.TempDir(), "evil.jsonl")
+	if err := os.WriteFile(outside, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string][]byte{
+		"깨진 JSON":          []byte(`{"session_id":`),
+		"빈 입력":             nil,
+		"너무 큰 입력":          bytes.Repeat([]byte("x"), maxInput+10),
+		"루트 밖 transcript":  codexRaw(t, "thread-1", outside, "/work"),
+		"상대 경로 transcript": codexRaw(t, "thread-1", "2026/rollout.jsonl", "/work"),
+		"안전하지 않은 id":       codexRaw(t, "../x", transcript, "/work"),
+		"빈 id":             codexRaw(t, "", transcript, "/work"),
+	} {
+		if out := runCodexTouch(raw, env.cfg, nil); out != "" {
+			t.Fatalf("%s: stdout은 비어야 함: %q", name, out)
+		}
+		if _, err := os.Stat(filepath.Join(env.stateDir, "sessions.json")); !os.IsNotExist(err) {
+			t.Fatalf("%s: 기록하면 안 됨 (%v)", name, err)
+		}
+	}
+	raw := codexRaw(t, "thread-1", transcript, "/work/app")
+	if out := runCodexTouch(raw, env.cfg, errors.New("broken config")); out != "" {
+		t.Fatalf("설정 오류: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(env.stateDir, "sessions.json")); !os.IsNotExist(err) {
+		t.Fatalf("설정 오류에서 기록하면 안 됨 (%v)", err)
+	}
+	file := filepath.Join(t.TempDir(), "state-file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broken := env.cfg
+	broken.StateDir = file
+	if out := runCodexTouch(raw, broken, nil); out != "" {
+		t.Fatalf("상태 폴더 쓰기 불가: %q", out)
+	}
+	// 상대 경로 cwd는 비워서 남긴다.
+	if out := runCodexTouch(codexRaw(t, "thread-2", transcript, "rel"), env.cfg, nil); out != "" {
+		t.Fatalf("상대 cwd: %q", out)
+	}
+	if list := listSessions(t, env.stateDir); len(list) != 1 || list[0].Cwd != "" || list[0].CLI != config.CLICodex {
+		t.Fatalf("상대 cwd는 비워야 함 = %+v", list)
+	}
+}
+
+// Codex 경로에도 60초 스로틀이 적용된다(PostToolUse마다 다시 쓰지 않음).
+func TestCodexSessionTouchSkipsRewriteWithin60s(t *testing.T) {
+	env, transcript := codexEnv(t)
+	raw := codexRaw(t, "thread-1", transcript, "/work/app")
+	t0 := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	touchCodexSession(env.cfg, raw, t0)
+	path := filepath.Join(env.stateDir, "sessions.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	touchCodexSession(env.cfg, raw, t0.Add(30*time.Second))
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatal("60초 안에는 다시 쓰지 않아야 함")
+	}
+	touchCodexSession(env.cfg, raw, t0.Add(90*time.Second))
+	if list := listSessions(t, env.stateDir); len(list) != 1 || !list[0].LastSeen.Equal(t0.Add(90*time.Second)) {
+		t.Fatalf("60초 뒤에는 lastSeen 갱신 = %+v", list)
+	}
+}

@@ -171,6 +171,9 @@ func TestSessionTouchShowsInStatus(t *testing.T) {
 	}
 	if _, out, _ := runApp("", "status", "--repo", outside, "--events", "0"); !strings.Contains(out, "Sessions (0)") {
 		t.Fatalf("등록되면 안 됨:\n%s", out)
+	} else if !strings.Contains(out, "steward hook session-touch") || !strings.Contains(out, "steward hook codex-session") {
+		// 빈 Sessions 안내는 Claude Code와 Codex의 등록 경로를 모두 알려 준다(줄바꿈과 관계없이 명령 이름으로 확인).
+		t.Fatalf("빈 Sessions 안내에 등록 경로가 없음:\n%s", out)
 	}
 
 	if code, out, stderr := runApp(payload("Bash", "steward status"), "hook", "session-touch"); code != exitOK || out != "" || stderr != "" {

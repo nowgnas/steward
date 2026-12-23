@@ -281,7 +281,7 @@ func maxManagerPercent(list []Session) (best int, noHook bool, ok bool) {
 func renderSessions(b *strings.Builder, p painter, s Snapshot) {
 	section(b, p, fmt.Sprintf("Sessions (%d)", len(s.Sessions)), colorCyan)
 	if len(s.Sessions) == 0 {
-		note(b, p, "No active sessions. The manager session appears after its next tool call (steward hook pre-tool-use) or its next steward command (steward hook session-touch).")
+		note(b, p, "No active sessions. A Claude Code manager session appears after its next tool call (steward hook pre-tool-use) or its next steward command (steward hook session-touch). A Codex manager session appears when it starts or after its next tool call (steward hook codex-session).")
 		return
 	}
 	header := []string{"role", "slug", "CLI", "context", "last active"}
