@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/nowgnas/steward/internal/route"
@@ -50,6 +51,9 @@ func (a app) runTask(args []string) int {
 	}
 	_, resolved, rel, warnings, checkedTools, err := worker.TaskCheckForSlug(cfg, slug, workers, worker.ModeHeadless)
 	if err != nil {
+		if errors.Is(err, worker.ErrPromptOutsideNotes) || errors.Is(err, worker.ErrBadPrompt) {
+			return a.usage("%v", err)
+		}
 		return a.fail(err)
 	}
 	if warnings == nil {

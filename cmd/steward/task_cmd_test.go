@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nowgnas/steward/internal/state"
 )
 
 func writeTaskFile(t *testing.T, slug, body string) string {
@@ -75,11 +77,59 @@ func TestTaskCheckToolWarning(t *testing.T) {
 
 func TestTaskCheckInvalidSlugAndMissingFile(t *testing.T) {
 	workerEnv(t)
+	if err := os.MkdirAll(filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "notes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if code, _, _ := runTaskCheck("bad slug"); code != exitUsage {
 		t.Fatalf("slug code=%d", code)
 	}
 	if code, _, stderr := runTaskCheck("nope"); code != exitError || !strings.Contains(stderr, "지시문") {
 		t.Fatalf("missing code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestTaskCheckBadPromptUsage(t *testing.T) {
+	workerEnv(t)
+	writeTaskFile(t, "job", "")
+	if code, _, stderr := runTaskCheck("job"); code != exitUsage || !strings.Contains(stderr, "비어 있습니다") {
+		t.Fatalf("empty prompt code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestTaskCheckVerificationEndedByRefsLabel(t *testing.T) {
+	workerEnv(t)
+	body := strings.TrimSpace("## 목표\na\n\n## 범위\nb\n\n## 완료 기준\nc\n\n## 검증 명령\n\nRefs: internal/foo.go\n\n## 멈출 조건\nask")
+	writeTaskFile(t, "job", body)
+	code, out, stderr := runTaskCheck("job")
+	if code != exitOK || stderr != "" || !strings.Contains(out, "검증 명령") {
+		t.Fatalf("code=%d stderr=%q\n%s", code, stderr, out)
+	}
+}
+
+func TestTaskCheckLookupWorkerFailsStillWarns(t *testing.T) {
+	_, _, _ = startEnv(t)
+	store := state.Open(os.Getenv("STEWARD_STATE_DIR"))
+	if err := store.UpdateWorkers(func(ws []state.Worker) ([]state.Worker, error) {
+		for i := range ws {
+			if ws[i].Slug == "job2" {
+				ws[i].Worktree = filepath.Join(t.TempDir(), "gone-worktree")
+			}
+		}
+		return ws, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.TrimSpace("## 목표\na\n\n## 범위\nb\n\n## 멈출 조건\nc")
+	writeTaskFile(t, "job2", body)
+	code, out, stderr := runTaskCheck("job2")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(out, "검증 명령을 확인하지 않았습니다") {
+		t.Fatalf("should skip tool check:\n%s", out)
+	}
+	if !strings.Contains(out, "완료 기준") || !strings.Contains(out, "검증 명령") {
+		t.Fatalf("want section warnings:\n%s", out)
 	}
 }
 
@@ -96,9 +146,6 @@ func TestWorkerStartDryRunTaskCheckNoDuplicateToolWarning(t *testing.T) {
 	toolWarns := strings.Count(out, "지시문의 검증 명령")
 	if toolWarns != 1 {
 		t.Fatalf("tool warning count=%d\n%s", toolWarns, out)
-	}
-	if !strings.Contains(out, "완료 기준") {
-		// missing section warnings would say 완료 기준 - all present, should not have section missing
 	}
 	if strings.Count(out, "목표 섹션") != 0 {
 		t.Fatalf("unexpected section warning:\n%s", out)
