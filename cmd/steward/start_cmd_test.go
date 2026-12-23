@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -443,7 +444,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
 	for _, w := range []string{
-		"tools:     Bash(make test), Bash(git commit:*) (--allowedTools, 출처: 설정 workerAllowedTools)\n",
+		"tools:     Bash(make test), Bash(git commit:*) (--allowedTools, 출처: 설정(replace))\n",
 		"--permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools 'Bash(make test),Bash(git commit:*)'\n",
 	} {
 		if !strings.Contains(out, w) {
@@ -462,7 +463,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 		t.Fatalf("넓은 설정은 경고만: code=%d stderr=%q", code, stderr)
 	}
 	for _, w := range []string{
-		"(--allowedTools, 출처: 설정 workerAllowedTools)\n           경고: workerAllowedTools.claude의 \"Bash(git push:*)\"는 git push",
+		"(--allowedTools, 출처: 설정(replace))\n           경고: workerAllowedTools.claude의 \"Bash(git push:*)\"는 git push",
 		"\n           경고: workerAllowedTools.claude의 \"Bash(*)\"는 셸 명령 전체를 허용합니다\n",
 		"\n           경고: workerAllowedTools.claude의 \"Bash(git * main)\"는 ",
 		"\n           경고: workerAllowedTools.claude의 \"Bash(* --version)\"는 패턴 앞이나 중간의 와일드카드",
@@ -859,5 +860,110 @@ func TestWorkerStartBaseFrom(t *testing.T) {
 		if code != exitUsage {
 			t.Fatalf("잘못된 mode: code=%d stderr=%s", code, stderr)
 		}
+	}
+}
+
+// 목록 선택이 CLI 인자·출처·실제 실행의 명령 검사까지 일관되게 적용되어야 한다.
+func TestWorkerStartToolPolicies(t *testing.T) {
+	wt, bin, prompt := startEnv(t)
+	writeScript(t, bin, "claude", `for a in "$@"; do printf '[%s]\n' "$a"; done`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	repo := filepath.Join(filepath.Dir(filepath.Dir(wt)), "repo")
+	var err error
+	repo, err = filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 워커 경로가 symlink여도 메인 저장소의 실제 경로로 규칙을 골라야 한다.
+	store := state.Open(os.Getenv("STEWARD_STATE_DIR"))
+	if err := store.UpdateWorkers(func(workers []state.Worker) ([]state.Worker, error) {
+		for i := range workers {
+			if workers[i].Slug != "job2" {
+				continue
+			}
+			alias := filepath.Join(t.TempDir(), "worker-alias")
+			if err := os.Symlink(workers[i].Worktree, alias); err != nil {
+				return nil, err
+			}
+			workers[i].Worktree = alias
+		}
+		return workers, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prompt, []byte("검증: `make e2e`\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("STEWARD_CONFIG", cfgPath)
+	for _, tc := range []struct {
+		name, mode, repoMode, pattern, source string
+		defaults, warning                     bool
+	}{
+		{"default", "", "", "", "기본값", true, true},
+		{"replace", "replace", "", "", "설정(replace)", false, true},
+		{"extend", "extend", "", "", "설정(extend)", true, true},
+		{"repo replace", "extend", "replace", repo, "저장소별(" + repo + ", replace)", false, false},
+		{"repo extend", "replace", "extend", repo, "저장소별(" + repo + ", extend)", true, false},
+		{"repo default replace", "extend", "", repo, "저장소별(" + repo + ", replace)", false, false},
+		{"fallback", "extend", "replace", repo + "-other", "설정(extend)", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"workerAllowedToolsMode": tc.mode, "workerAllowedTools": map[string][]string{"claude": {"Bash(make custom)", "Bash(git status)"}}}
+			if tc.name == "default" {
+				body = map[string]any{}
+			}
+			if tc.pattern != "" {
+				body["workerAllowedToolsByRepo"] = []map[string]any{
+					{"repo": filepath.Dir(repo) + "/*", "claude": []string{"Bash(make broad)"}},
+					{"repo": tc.pattern, "mode": tc.repoMode, "claude": []string{"Bash(make e2e)", "Bash(curl:*)"}},
+				}
+				if tc.name == "fallback" {
+					body["workerAllowedToolsByRepo"] = []map[string]any{{"repo": tc.pattern, "claude": []string{"Read"}}}
+				}
+			}
+			data, _ := json.Marshal(body)
+			if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			code, out, stderr := runStart(nil, "job2", "--prompt-file", prompt, "--dry-run")
+			if code != exitOK {
+				t.Fatalf("code=%d stderr=%s", code, stderr)
+			}
+			if !strings.Contains(out, "출처: "+tc.source) || strings.Contains(out, "Bash(go test ./...)") != tc.defaults || strings.Contains(out, "Bash(make broad)") {
+				t.Fatalf("wrong policy: %s", out)
+			}
+			if strings.Contains(out, "경고: 지시문의 검증 명령") != tc.warning {
+				t.Fatalf("warning=%v: %s", tc.warning, out)
+			}
+			if tc.name != "default" {
+				extra := "Bash(make custom)"
+				if tc.pattern != "" && tc.name != "fallback" {
+					extra = "Bash(make e2e)"
+				}
+				if !strings.Contains(out, extra) {
+					t.Fatalf("missing configured tool %s: %s", extra, out)
+				}
+				if tc.pattern != "" && tc.name != "fallback" {
+					if strings.Contains(out, "Bash(make custom)") {
+						t.Fatalf("global policy leaked: %s", out)
+					}
+					if !strings.Contains(out, "경고: workerAllowedToolsByRepo[1].claude의") {
+						t.Fatalf("wrong warning location: %s", out)
+					}
+				}
+			}
+			toolsLine := strings.Split(strings.Split(out, "tools:     ")[1], "\n")[0]
+			if strings.Count(toolsLine, "Bash(git status)") > 1 {
+				t.Fatalf("duplicate: %s", toolsLine)
+			}
+			code, _, stderr = runStart(nil, "job2", "--prompt-file", prompt)
+			if code != exitOK || strings.Contains(stderr, "경고: 지시문의 검증 명령") != tc.warning {
+				t.Fatalf("execution: code=%d stderr=%s", code, stderr)
+			}
+			if tc.pattern != "" && tc.name != "fallback" && !strings.Contains(stderr, "경고: workerAllowedToolsByRepo[1].claude의") {
+				t.Fatalf("wrong execution warning location: %s", stderr)
+			}
+		})
 	}
 }

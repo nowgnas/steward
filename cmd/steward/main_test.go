@@ -20,6 +20,7 @@ import (
 	"github.com/nowgnas/steward/internal/hook"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/status"
+	"github.com/nowgnas/steward/internal/worktree"
 )
 
 // isolate는 사용자 설정·상태 폴더를 읽지 않도록 환경을 임시 경로로 돌린다.
@@ -1338,5 +1339,57 @@ func TestWTBaseFromOverridesConfig(t *testing.T) {
 	}
 	if code, _, _ := runApp("", "wt", "create", "invalid", "--repo", repo, "--base-from", "bad"); code != exitUsage {
 		t.Fatalf("invalid flag exit=%d", code)
+	}
+}
+
+func TestWorkerRunRepoApproval(t *testing.T) {
+	wt, bin := workerEnv(t)
+	writeScript(t, bin, "claude", "exit 0")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	rec, err := worktree.LookupWorker(context.Background(), wt, os.Getenv("STEWARD_STATE_DIR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("STEWARD_CONFIG", cfg)
+	for _, mode := range []string{"replace", "extend"} {
+		for _, pattern := range []string{rec.RepoRoot, rec.RepoRoot + "-other"} {
+			body, _ := json.Marshal(map[string]any{
+				"workerAllowedTools":       map[string][]string{"claude": {"Bash(curl:*)"}},
+				"workerAllowedToolsByRepo": []map[string]any{{"repo": pattern, "mode": mode, "claude": []string{"Bash(bash:*)"}}},
+			})
+			if err := os.WriteFile(cfg, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, tool := range []string{"Bash(curl:*)", "Bash(bash:*)"} {
+				code, _, stderr := runApp("", "worker", "run", "--cli", "claude", "--dir", wt, "--", "claude", "-p", "do the task", "--allowedTools", tool)
+				allowed := (pattern == rec.RepoRoot) == (tool == "Bash(bash:*)")
+				want := exitUsage
+				if allowed {
+					want = exitOK
+				}
+				if code != want || (!allowed && !strings.Contains(stderr, "workerAllowedToolsByRepo")) {
+					t.Fatalf("mode=%s pattern=%s tool=%s code=%d want=%d stderr=%s", mode, pattern, tool, code, want, stderr)
+				}
+			}
+		}
+	}
+}
+
+func TestWorkerRunChecksCommandBeforeWorktree(t *testing.T) {
+	isolate(t)
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("STEWARD_CONFIG", cfg)
+	for _, body := range []string{`{}`, `{"workerAllowedToolsByRepo":[{"repo":"/src/*","claude":["Read"]}]}`} {
+		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, argv := range [][]string{{"sh", "-c", "true"}, {"claude", "--dangerously-skip-permissions", "do the task"}} {
+			args := append([]string{"worker", "run", "--cli", "claude", "--dir", t.TempDir(), "--"}, argv...)
+			code, _, stderr := runApp("", args...)
+			if code != exitUsage {
+				t.Fatalf("body=%s argv=%v code=%d stderr=%s", body, argv, code, stderr)
+			}
+		}
 	}
 }

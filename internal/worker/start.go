@@ -180,7 +180,7 @@ func StartArgv(cli, mode, model, prompt string, tools []string) ([]string, int, 
 // 로컬 커밋(git add·commit)이 승인 대기로 거부되지 않게 한다. git push는 넣지 않는다.
 // 관리 세션 hook용 설정 allowedTools와는 관계없다.
 //
-// 기본값은 Go 저장소를 예로 든 것이다. 다른 저장소는 설정 workerAllowedTools.claude로 통째로 바꾼다.
+// 기본값은 Go 저장소를 예로 든 것이다. 전역·저장소별 설정으로 바꾸거나 더할 수 있다.
 // 검증 명령은 고정 인자로 둬(`go test ./...`, `gofmt -l .`) 옵션을 덧붙여 다른 실행 파일(`go test -exec`,
 // `go vet -vettool`)이나 바깥 경로를 쓰는 여지를 줄인다. 임의 옵션을 받는 `make fmt`·`gofmt:*`·`go test:*`는 넣지 않는다.
 // git 조회·add도 고정 인자다. `git diff:*`·`git log:*`·`git show:*`는 `--output=<경로>`로 worktree 밖에 쓸 수 있다.
@@ -210,20 +210,52 @@ var DefaultClaudeAllowedTools = []string{
 // 허용 도구 목록의 출처(dry-run 출력용).
 const (
 	ToolsSourceDefault = "기본값"
-	ToolsSourceConfig  = "설정 workerAllowedTools"
+	ToolsSourceConfig  = "설정(replace)"
 )
 
 // WorkerAllowedTools는 cli·mode 워커에 `--allowedTools`로 덧붙일 목록과 출처를 돌려준다.
 // claude headless만 덧붙이고(설정 workerAllowedTools.claude가 있으면 기본값 대신 그 목록),
 // 그 밖에는 nil과 빈 출처를 돌려준다. configured는 Load로 검증을 마친 설정 값이다.
 func WorkerAllowedTools(cli, mode string, configured map[string][]string) ([]string, string) {
+	return ResolveWorkerAllowedTools(cli, mode, config.Config{WorkerAllowedTools: configured}, "")
+}
+
+// ResolveWorkerAllowedTools는 저장소 규칙 > 전역 규칙 > 기본값 순으로 고른다.
+// extend는 기본 목록에 선택한 규칙만 더하며, 첫 등장 순서로 중복을 제거한다.
+func ResolveWorkerAllowedTools(cli, mode string, cfg config.Config, repo string) ([]string, string) {
 	if cli != config.CLIClaude || mode != ModeHeadless {
 		return nil, ""
 	}
-	if tools, ok := configured[cli]; ok {
-		return append([]string{}, tools...), ToolsSourceConfig
+	configured, policyMode, pattern := cfg.WorkerToolsPolicy(repo)
+	tools, ok := configured[cli]
+	if !ok {
+		return append([]string{}, DefaultClaudeAllowedTools...), ToolsSourceDefault
 	}
-	return append([]string{}, DefaultClaudeAllowedTools...), ToolsSourceDefault
+	source := ToolsSourceConfig
+	if policyMode == "extend" {
+		source = "설정(extend)"
+	}
+	if pattern != "" {
+		if policyMode == "" {
+			policyMode = "replace"
+		}
+		source = "저장소별(" + pattern + ", " + policyMode + ")"
+	}
+	if policyMode != "extend" {
+		return append([]string{}, tools...), source
+	}
+	out := append([]string{}, DefaultClaudeAllowedTools...)
+	seen := make(map[string]bool)
+	for _, t := range out {
+		seen[t] = true
+	}
+	for _, t := range tools {
+		if !seen[t] {
+			out = append(out, t)
+			seen[t] = true
+		}
+	}
+	return out, source
 }
 
 // dirCommandTimeout은 workerWritableDirs의 command를 기다리는 최대 시간이다.

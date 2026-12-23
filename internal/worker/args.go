@@ -397,11 +397,11 @@ func checkAllowedTools(name, value string, approved []string) error {
 			return fmt.Errorf("%w: %s 항목: %v", ErrCommandNotAllowed, name, err)
 		}
 		if reason := nonBashToolRisk(t); reason != "" {
-			return fmt.Errorf("%w: %s %q는 %s. 필요하면 사람이 설정 workerAllowedTools.claude에 적어야 합니다",
+			return fmt.Errorf("%w: %s %q는 %s. 필요하면 사람이 설정 workerAllowedTools.claude 또는 해당 workerAllowedToolsByRepo 항목에 적어야 합니다",
 				ErrCommandNotAllowed, name, t, reason)
 		}
 		if w := config.WorkerAllowedToolsWarnings(config.CLIClaude, []string{t}); len(w) > 0 {
-			return fmt.Errorf("%w: %s %q는 넓은 권한을 엽니다(%s). 필요하면 사람이 설정 workerAllowedTools.claude에 적어야 합니다",
+			return fmt.Errorf("%w: %s %q는 넓은 권한을 엽니다(%s). 필요하면 사람이 설정 workerAllowedTools.claude 또는 해당 workerAllowedToolsByRepo 항목에 적어야 합니다",
 				ErrCommandNotAllowed, name, t, strings.Join(w, "; "))
 		}
 	}
