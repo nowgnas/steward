@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nowgnas/steward/internal/config"
+	"github.com/nowgnas/steward/internal/handoff"
 	"github.com/nowgnas/steward/internal/review"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/session"
@@ -40,6 +41,7 @@ const (
 	AttentionReview      = "review"       // 사람 리뷰 대기(에이전트 리뷰 reviewing은 올리지 않음)
 	AttentionContextHigh = "context_high" // 관리 세션 컨텍스트 사용률이 contextAttentionPercent 이상
 	AttentionRunResult   = "run_result"   // 마지막 실행이 완료 보고 없이 끝남(결과 줄 없음·형식 오류·부분 완료·막힘·비0 종료)
+	AttentionHandoff     = "handoff"      // 인계 메모가 대체된 결정을 따르거나 같은 slug가 겹치거나 작성자가 여럿임
 )
 
 // displayCLIs는 화면에 보여 주는 CLI 순서다.
@@ -94,7 +96,9 @@ type Snapshot struct {
 	Events      []state.Event `json:"events"`
 	// ReviewGates는 slug별 마지막 리뷰 게이트 판정 중 통과하지 못한 것과 그 판정이 아직 열려 있는지(닫혔다면 이유)다.
 	ReviewGates []ReviewGate `json:"reviewGates,omitempty"`
-	Errors      []string     `json:"errors"`
+	// Handoff는 인계 메모(notes/_session/handoff.md) 검사 결과다. 메모가 없으면 생략한다.
+	Handoff *handoff.Report `json:"handoff,omitempty"`
+	Errors  []string        `json:"errors"`
 
 	contextLimits contextLimits
 }
@@ -243,6 +247,14 @@ func Collect(ctx context.Context, in Input) Snapshot {
 
 	s.NotesDir = config.NotesDir(in.StateDir)
 	s.attachNotes(s.NotesDir)
+	if in.StateDir != "" {
+		managers, _ := store.ListSessions() // 읽기 오류는 collectSessions가 이미 남겼다
+		if rep, err := handoff.Load(in.StateDir, now, workers, managers); err != nil {
+			s.addError("handoff note", err)
+		} else if rep.Exists {
+			s.Handoff = &rep
+		}
+	}
 
 	reviews, err := store.ListReviews()
 	if err != nil {
@@ -513,6 +525,14 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 				next = fmt.Sprintf("Check logs/%s.log; if hung, stop PID %d (already blocked)", w.Slug, w.PID)
 			}
 			add(AttentionNoOutput, w.Slug, fmt.Sprintf("PID %d alive but no output for %s (headless log)", w.PID, worker.FormatIdle(time.Duration(w.SilentSeconds)*time.Second)), next)
+		}
+	}
+	if s.Handoff != nil {
+		for _, f := range s.Handoff.Findings {
+			if f.Severity == handoff.SeverityConflict {
+				add(AttentionHandoff, "", "handoff: "+f.Message,
+					"Fix "+handoff.FileName+" in notes/ (do not resume the old item), then rerun: steward handoff check")
+			}
 		}
 	}
 	for _, w := range s.Workers {

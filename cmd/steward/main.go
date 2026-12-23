@@ -76,6 +76,8 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward review dismiss --slug <slug> --reason <사유> [--json]
                                             통과하지 못한 리뷰 게이트를 사람이 재리뷰하지 않기로 정함(통과로 바꾸지 않음,
                                             사유와 함께 기록하고 status Attention에서 뺌)
+  steward handoff check [--json]           관리 세션 인계 메모(notes/_session/handoff.md)에서 대체된 결정을 따르는 항목·
+                                            겹친 slug·여러 작성자(충돌, 종료 코드 5)와 오래된 메모·승인 대기(주의)를 찾음
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--base-from remote|local] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>] [--base <브랜치>] [--json]
@@ -98,7 +100,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward help
 
 종료 코드: 0 성공, 1 실행 오류, 2 사용법 오류, 3 사용 가능한 CLI 없음(route --live),
-          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check)
+          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check, handoff check 충돌)
 `
 
 type app struct {
@@ -164,6 +166,8 @@ func (a app) run(args []string) int {
 		return a.runWorker(args[1:])
 	case "review":
 		return a.runReview(args[1:])
+	case "handoff":
+		return a.runHandoff(args[1:])
 	case "report":
 		return a.runReport(args[1:])
 	case "status":

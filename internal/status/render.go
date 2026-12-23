@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nowgnas/steward/internal/handoff"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worker"
@@ -139,6 +140,7 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 	}
 	section(b, p, fmt.Sprintf("Attention (%d)", len(s.Attention)), color)
 	defer renderClosedGates(b, p, s)
+	defer renderHandoffWarnings(b, p, s)
 	if len(s.Attention) == 0 {
 		note(b, p, "Nothing needs attention.")
 		return
@@ -185,6 +187,25 @@ func renderClosedGates(b *strings.Builder, p painter, s Snapshot) {
 	}
 }
 
+// renderHandoffWarnings는 인계 메모의 conflict가 아닌 지적(오래됨·오래된 질문·없는 워커 등)을 한 줄로 센다.
+func renderHandoffWarnings(b *strings.Builder, p painter, s Snapshot) {
+	if s.Handoff == nil {
+		return
+	}
+	var kinds []string
+	seen := map[string]bool{}
+	for _, f := range s.Handoff.Findings {
+		if f.Severity == handoff.SeverityConflict || seen[f.Kind] {
+			continue
+		}
+		seen[f.Kind] = true
+		kinds = append(kinds, f.Kind)
+	}
+	if len(kinds) > 0 {
+		note(b, p, fmt.Sprintf("Handoff note: %s — details: steward handoff check", strings.Join(kinds, ", ")))
+	}
+}
+
 func attentionLabel(kind string) (string, string) {
 	switch kind {
 	case AttentionStateError:
@@ -205,6 +226,8 @@ func attentionLabel(kind string) (string, string) {
 		return "▲ context high", colorRed
 	case AttentionRunResult:
 		return "▲ check run result", colorYellow
+	case AttentionHandoff:
+		return "✖ handoff conflict", colorRed
 	}
 	return "● " + kind, colorYellow
 }
