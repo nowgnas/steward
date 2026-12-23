@@ -237,6 +237,11 @@ func (m eventFileMark) same(f *os.File, fi os.FileInfo) bool {
 //   - 그 밖의 파일은 표시 뒤에 새로 생긴 것이라 전부 읽는다.
 //
 // 표시하지 않은 위치(MarkEvents 실패)면 아무것도 돌려주지 않는다(표시 전 이벤트를 섞지 않음).
+//
+// 로그는 한 세대(events.jsonl.1)만 남기므로, 표시 뒤에 두 번 이상 돌아가면 표시 때의 events.jsonl은 이미
+// 지워져 그 안의 표시 뒤 이벤트는 읽지 못한다(세 번 이상이면 그 사이에 생겼다 지워진 세대도). 이때도 남은
+// 파일은 표시 뒤에 생긴 것이라 표시 전 이벤트를 섞지 않는다(누락만 있고 잘못 섞이지 않음). 회전은 1MB마다라
+// 실행 한 번 동안 두 번 돌아가는 일은 드물다.
 func (s *Store) ListEventsSince(m EventMark) ([]Event, error) {
 	if !m.ok {
 		return nil, nil
