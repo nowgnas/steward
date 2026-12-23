@@ -18,6 +18,7 @@ import (
 	"github.com/nowgnas/steward/internal/notify"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/status"
 	"github.com/nowgnas/steward/internal/worker"
 	"github.com/nowgnas/steward/internal/worktree"
 )
@@ -126,6 +127,8 @@ type app struct {
 	watchInput io.Reader
 	// termHeight는 status --watch가 쓰는 터미널 행 수다(nil이면 stdout 터미널에서 읽음).
 	termHeight func() int
+	// openIDE는 status --watch의 o 메뉴가 worktree를 IDE로 여는 함수다(nil이면 status.IDELauncher{}.Open).
+	openIDE func(ide status.IDE, path string) error
 }
 
 func (a app) clock() time.Time {

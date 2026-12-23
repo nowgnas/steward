@@ -19,14 +19,15 @@ func TestParseKeys(t *testing.T) {
 		rest string
 	}{
 		{"jkgGdq", []key{keyDown, keyUp, keyTop, keyEnd, keyToggleDone, keyQuit}, ""},
-		{" b\x03Q", []key{keyPageDown, keyPageUp, keyQuit, keyQuit}, ""},
+		{" b\x03Q", []key{keyPageDown, keyPageUp, keyInterrupt, keyQuit}, ""},
+		{"o\r\n", []key{keyOpen, keyEnter, keyEnter}, ""},
 		{"\x1b[A\x1b[B\x1bOA\x1bOB", []key{keyUp, keyDown, keyUp, keyDown}, ""},
 		{"\x1b[5~\x1b[6~\x1b[H\x1b[F\x1b[1~\x1b[4~", []key{keyPageUp, keyPageDown, keyTop, keyEnd, keyTop, keyEnd}, ""},
 		// 잘린 순서는 다음 읽기로 넘긴다.
 		{"j\x1b", []key{keyDown}, "\x1b"},
 		{"j\x1b[6", []key{keyDown}, "\x1b[6"},
-		// ESC 하나만 누르면 무시하고, 모르는 글자·순서도 무시한다.
-		{"\x1bjx\x1b[Zk", []key{keyDown, keyUp}, ""},
+		// ESC 하나 뒤에 다른 글자가 오면 ESC 키로 보고, 모르는 글자·순서는 무시한다.
+		{"\x1bjx\x1b[Zk", []key{keyEscape, keyDown, keyOther, keyUp}, ""},
 		// 끝나지 않는 긴 순서는 버린다.
 		{"\x1b[" + strings.Repeat("1", maxEscape), nil, ""},
 	}

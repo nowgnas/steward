@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/status"
 )
 
 // seedWorkers는 활성 3개와 Done 7개, 모두 10개의 워커를 기록한다.
@@ -69,7 +73,7 @@ func TestStatusWatchKeysScrollAndDone(t *testing.T) {
 	if strings.Count(screen, "\n") != 19 {
 		t.Fatalf("화면은 20행이어야 함: %d\n%s", strings.Count(screen, "\n")+1, screen)
 	}
-	for _, want := range []string{"j/k scroll · d done · q quit", "act-run", "act-review", "act-blocked", "more lines"} {
+	for _, want := range []string{"j/k scroll · d done · o open in IDE · q quit", "act-run", "act-review", "act-blocked", "more lines"} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("첫 화면에 %q가 있어야 함:\n%s", want, screen)
 		}
@@ -143,5 +147,70 @@ func TestStatusOneShotAndJSONShowDone(t *testing.T) {
 		if !strings.Contains(out.String(), "done-7") || strings.Contains(out.String(), "collapsed") {
 			t.Fatalf("%v는 Done을 모두 보여야 함:\n%s", args, out.String())
 		}
+	}
+}
+
+// TestStatusWatchOpenIDE는 이슈 #47 수용 기준을 명령 단위로 확인한다: status --watch에서 o로 worktree 메뉴를 열고
+// Enter 두 번으로 첫 worktree를 IntelliJ IDEA로 연 뒤, 결과 안내를 보고 q로 끝낸다.
+func TestStatusWatchOpenIDE(t *testing.T) {
+	isolate(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo := filepath.Join(t.TempDir(), "repo")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	code, out, stderr := runApp("", "wt", "create", "job", "--repo", repo, "--json")
+	if code != exitOK {
+		t.Fatalf("wt create: %d %s", code, stderr)
+	}
+	var wt struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &wt); err != nil {
+		t.Fatal(err)
+	}
+
+	keysR, keysW := io.Pipe()
+	defer keysW.Close()
+	var stdout lockedBuffer
+	var errb bytes.Buffer
+	a := statusApp(fixedNow, &stdout, &errb)
+	a.tty = func(io.Writer) bool { return true }
+	a.watchInput = keysR
+	a.termHeight = func() int { return 60 }
+	opened := make(chan string, 1)
+	a.openIDE = func(ide status.IDE, path string) error {
+		opened <- ide.Name + " " + path
+		return nil
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- a.run([]string{"status", "-w", "--interval", "20ms", "--no-color", "--width", "120", "--repo", repo})
+	}()
+	waitFor(t, func() bool { return strings.Contains(screenAfter(stdout.String()), "o open in IDE") }, "o 안내")
+	waitFor(t, func() bool { return strings.Contains(screenAfter(stdout.String()), "job") }, "worktree 표")
+	keysW.Write([]byte("o"))
+	waitFor(t, func() bool { return strings.Contains(screenAfter(stdout.String()), "choose a worktree") }, "worktree 메뉴")
+	keysW.Write([]byte("\r"))
+	waitFor(t, func() bool { return strings.Contains(screenAfter(stdout.String()), "choose an app") }, "앱 메뉴")
+	keysW.Write([]byte("\r"))
+	select {
+	case got := <-opened:
+		if got != "IntelliJ IDEA "+wt.Path {
+			t.Fatalf("연 요청 = %q, 기대 worktree %s", got, wt.Path)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("IDE를 열지 않음")
+	}
+	waitFor(t, func() bool { return strings.Contains(screenAfter(stdout.String()), "Opened job in IntelliJ IDEA") }, "결과 안내")
+	keysW.Write([]byte("q"))
+	if code := waitExit(t, done); code != exitOK {
+		t.Fatalf("q로 0이어야 함: %d %s", code, errb.String())
 	}
 }
