@@ -106,6 +106,9 @@ func (m *Manager) MainRoot() string { return m.mainRoot }
 // Base는 판별된 기본 브랜치 이름이다.
 func (m *Manager) Base() string { return m.base }
 
+// BaseFrom은 worktree 생성 기준 모드다.
+func (m *Manager) BaseFrom() string { return m.baseFrom }
+
 // mainWorktreeRoot는 `git rev-parse --git-common-dir`로 메인 저장소를 찾는다.
 // 다른 worktree 안에서 실행해도 같은 메인 저장소를 가리킨다.
 func mainWorktreeRoot(ctx context.Context, repo string) (string, error) {
@@ -239,7 +242,7 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 
 // creationBase는 메인 저장소에서만 fetch하고 실패하면 마지막 원격 ref 또는 로컬을 쓴다.
 func (m *Manager) creationBase(ctx context.Context) (string, bool, []string) {
-	local := "refs/heads/" + m.base
+	local := m.baseRefs[0]
 	remote := "refs/remotes/origin/" + m.base
 	if m.baseFrom == "local" {
 		return m.baseRefs[0], false, nil
@@ -249,7 +252,7 @@ func (m *Manager) creationBase(ctx context.Context) (string, bool, []string) {
 		return m.baseRefs[0], false, []string{"origin 확인 실패: " + err.Error()}
 	}
 	hasOrigin := false
-	for _, name := range strings.Split(remotes, "\n") {
+	for _, name := range strings.Fields(remotes) {
 		if name == "origin" {
 			hasOrigin = true
 		}
@@ -260,7 +263,7 @@ func (m *Manager) creationBase(ctx context.Context) (string, bool, []string) {
 
 	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, err = git(fetchCtx, m.mainRoot, "fetch", "--no-tags", "origin", "+refs/heads/"+m.base+":"+remote)
+	_, err = git(fetchCtx, m.mainRoot, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+m.base+":"+remote)
 	if err == nil {
 		return remote, true, nil
 	}
@@ -766,7 +769,7 @@ func isolatedEnv() []string {
 		}
 		env = append(env, kv)
 	}
-	return append(env, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	return append(env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_ALL=C")
 }
 
 // git은 dir에서 git을 실행하고 앞뒤 공백을 뺀 stdout을 돌려준다.
@@ -788,6 +791,8 @@ func gitStatus(ctx context.Context, dir string, args ...string) (string, error) 
 
 func runGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	// 자식이 출력 파이프를 잡고 있어도 종료 후 무한히 기다리지 않는다.
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

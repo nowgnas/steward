@@ -1300,6 +1300,7 @@ func TestWTBaseFromOverridesConfig(t *testing.T) {
 		var result struct {
 			BaseRef, BaseCommit string
 			Fetched             bool
+			Warnings            []string
 		}
 		if err := json.Unmarshal([]byte(out), &result); err != nil {
 			t.Fatal(err)
@@ -1308,8 +1309,29 @@ func TestWTBaseFromOverridesConfig(t *testing.T) {
 		if tc.want == "origin/main" {
 			wantCommit = latest
 		}
+		if len(result.Warnings) != 1 {
+			t.Fatalf("warnings: %s", out)
+		}
 		if result.BaseRef != tc.want || result.BaseCommit != wantCommit || result.Fetched {
 			t.Fatalf("result: %s", out)
+		}
+		args[2] = fmt.Sprintf("base-text-%d", i)
+		textArgs := make([]string, 0, len(args))
+		for _, arg := range args {
+			if arg != "--json" {
+				textArgs = append(textArgs, arg)
+			}
+		}
+		code, out, stderr = runApp("", textArgs...)
+		if code != exitOK {
+			t.Fatalf("text code=%d: %s", code, stderr)
+		}
+		if tc.want == "main" {
+			if !strings.Contains(out, "(local 모드)") || strings.Contains(out, "fetch:") {
+				t.Fatalf("local 텍스트 출력: %s", out)
+			}
+		} else if !strings.Contains(out, "fetch:  false") {
+			t.Fatalf("remote fallback 텍스트 출력: %s", out)
 		}
 	}
 	if code, _, _ := runApp("", "wt", "create", "invalid", "--repo", repo, "--base-from", "bad"); code != exitUsage {

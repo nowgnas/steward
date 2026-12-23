@@ -68,7 +68,7 @@ func TestWorkerStartWritableDirs(t *testing.T) {
 
 	// 설정이 없으면 명령을 실행하지 않고 덧붙이지도 않는다.
 	code, out, stderr := runStartDirs(run, all, "job", "--prompt-file", prompt, "--dry-run")
-	if code != exitOK || stderr != "" || len(ranIn) != 0 || !strings.Contains(out, "쓰기:     없음") {
+	if code != exitOK || stderr != "" || len(ranIn) != 0 || !strings.Contains(out, "쓰기:      없음") {
 		t.Fatalf("설정 없음: code=%d stderr=%q ran=%q\n%s", code, stderr, ranIn, out)
 	}
 	if strings.Contains(out, "forge") {
@@ -83,19 +83,19 @@ func TestWorkerStartWritableDirs(t *testing.T) {
 		want []string
 	}{
 		{"codex headless", []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
-			"쓰기:     " + both + " (--add-dir로 쓰기 허용)",
+			"쓰기:      " + both + " (--add-dir로 쓰기 허용)",
 			// 설정 경로(설정 순서대로) 다음에 git 쓰기 경로가 온다.
-			"명령:     codex exec --add-dir " + cmdDir + " --add-dir " + fixedDir + " --add-dir ",
+			"명령:      codex exec --add-dir " + cmdDir + " --add-dir " + fixedDir + " --add-dir ",
 			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업",
 		}},
 		{"claude headless", []string{"job2", "--prompt-file", prompt, "--dry-run"}, []string{
-			"명령:     claude -p '# 작업",
+			"명령:      claude -p '# 작업",
 			// --allowedTools 값 다음에 --add-dir가 온다.
 			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools 'Bash(git status),",
 			",Bash(gofmt -l .)' --add-dir " + cmdDir + " --add-dir " + fixedDir + "\n",
 		}},
 		{"codex terminal", []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-			"쓰기:     " + both + " (--add-dir로 쓰기 허용)",
+			"쓰기:      " + both + " (--add-dir로 쓰기 허용)",
 			"--writable-dirs --git-dirs -- codex -m gpt-6.1-sol \"$(cat ",
 		}},
 	} {
@@ -125,7 +125,7 @@ func TestWorkerStartWritableDirs(t *testing.T) {
 	if code != exitOK || strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "쓰기 허용하지 않습니다: workerWritableDirs[0] (mytool state path)") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
-	if strings.Contains(out, cmdDir) || !strings.Contains(out, "쓰기:     "+fixedDir+" (") {
+	if strings.Contains(out, cmdDir) || !strings.Contains(out, "쓰기:      "+fixedDir+" (") {
 		t.Fatalf("실패한 명령의 경로가 들어감:\n%s", out)
 	}
 
@@ -176,7 +176,7 @@ func TestWorkerStartWritableDirsRejectsOverlap(t *testing.T) {
 			if code != exitOK || !strings.Contains(stderr, "쓰기 허용하지 않습니다") {
 				t.Fatalf("code=%d stderr=%q", code, stderr)
 			}
-			if !strings.Contains(got, "쓰기:     없음") || strings.Contains(got, "--add-dir "+out+" ") {
+			if !strings.Contains(got, "쓰기:      없음") || strings.Contains(got, "--add-dir "+out+" ") {
 				t.Fatalf("겹치는 경로가 들어감:\n%s", got)
 			}
 		})
@@ -236,7 +236,7 @@ func TestWorkerStartGitDirs(t *testing.T) {
 	if code != exitOK || strings.Contains(stderr, "git") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
-	if line := "git:      " + strings.Join(want, ", ") + " (--add-dir로 쓰기 허용)\n"; !strings.Contains(out, line) {
+	if line := "git:       " + strings.Join(want, ", ") + " (--add-dir로 쓰기 허용)\n"; !strings.Contains(out, line) {
 		t.Fatalf("출력에 %q 없음:\n%s", line, out)
 	}
 	flags := ""
@@ -244,7 +244,7 @@ func TestWorkerStartGitDirs(t *testing.T) {
 		flags += " --add-dir " + d
 	}
 	// 지시문 위치는 그대로(-m·--sandbox 뒤 마지막 인자)이고 경로는 exec 바로 뒤에 한 번씩 들어간다.
-	if w := "명령:     codex exec" + flags + " -m gpt-6.1-sol --sandbox workspace-write '# 작업"; !strings.Contains(out, w) {
+	if w := "명령:      codex exec" + flags + " -m gpt-6.1-sol --sandbox workspace-write '# 작업"; !strings.Contains(out, w) {
 		t.Fatalf("출력에 %q 없음:\n%s", w, out)
 	}
 	for _, bad := range []string{"--add-dir " + common + " ", "hooks", "/config", "/info"} {
@@ -256,7 +256,7 @@ func TestWorkerStartGitDirs(t *testing.T) {
 	// claude는 git 경로를 덧붙이지 않는다.
 	code, out, stderr = runStart(nil, "job2", "--prompt-file", prompt, "--dry-run")
 	if code != exitOK || strings.Contains(stderr, "git") || strings.Contains(out, "--add-dir") || strings.Contains(out, common) ||
-		!strings.Contains(out, "git:      claude는 git 쓰기 경로를 덧붙이지 않습니다") {
+		!strings.Contains(out, "git:       claude는 git 쓰기 경로를 덧붙이지 않습니다") {
 		t.Fatalf("claude: code=%d stderr=%q\n%s", code, stderr, out)
 	}
 
@@ -276,7 +276,7 @@ func TestWorkerStartGitDirs(t *testing.T) {
 			gitWarn++
 		}
 	}
-	if gitWarn != 1 || strings.Contains(stdout.String(), "--add-dir") || !strings.Contains(stdout.String(), "git:      없음") {
+	if gitWarn != 1 || strings.Contains(stdout.String(), "--add-dir") || !strings.Contains(stdout.String(), "git:       없음") {
 		t.Fatalf("git 실패: stderr=%q\n%s", errb.String(), stdout.String())
 	}
 }
@@ -355,41 +355,41 @@ func TestWorkerStartDryRun(t *testing.T) {
 		want   []string
 	}{
 		{"codex headless 모델 폴백", "", "", nil, []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
-			"모델:     gpt-6.1-sol (출처: route 추천(default))",
-			"명령:     codex exec --add-dir ",
+			"모델:      gpt-6.1-sol (출처: route 추천(default))",
+			"명령:      codex exec --add-dir ",
 			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업\n'\\''인용'\\'' \"따옴표\" $(rm -rf /) 줄바꿈'",
-			"로그:     " + filepath.Join(stateDir, "logs", "job.log"),
-			"tools:    codex headless에는 허용 도구를 덧붙이지 않습니다\n",
+			"로그:      " + filepath.Join(stateDir, "logs", "job.log"),
+			"tools:     codex headless에는 허용 도구를 덧붙이지 않습니다\n",
 		}},
 		{"claude headless 기록 모델", "", "", nil, []string{"job2", "--prompt-file", prompt, "--mode", "headless", "--dry-run"}, []string{
-			"모델:     claude-sonnet-5-5 (출처: 워커 기록)",
-			"tools:    " + strings.Join(worker.DefaultClaudeAllowedTools, ", ") + " (--allowedTools, 출처: 기본값)\n",
-			"명령:     claude -p '# 작업",
+			"모델:      claude-sonnet-5-5 (출처: 워커 기록)",
+			"tools:     " + strings.Join(worker.DefaultClaudeAllowedTools, ", ") + " (--allowedTools, 출처: 기본값)\n",
+			"명령:      claude -p '# 작업",
 			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools '" +
 				strings.Join(worker.DefaultClaudeAllowedTools, ",") + "'\n",
 		}},
 		{"codex terminal 기본 Terminal.app", "", "", none, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-			"모드:     terminal (terminal)",
+			"모드:      terminal (terminal)",
 			"worker run --cli codex --dir ",
 			`-- codex -m gpt-6.1-sol "$(cat '` + filepath.Join(stateDir, "prompts", "job-<실행 시각>.md") + `')"`,
-			"실행기:   osascript -e ",
+			"실행기:    osascript -e ",
 			`tell application "Terminal"`,
 		}},
 		{"codex terminal 설정 rex", "", `{"terminal": "rex"}`, all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-			"모드:     terminal (rex)",
-			"실행기:   osascript -e ",
+			"모드:      terminal (rex)",
+			"실행기:    osascript -e ",
 			"Rex Beta",
 		}},
 		{"claude terminal STEWARD_TERMINAL=ghostty", "ghostty", `{"terminal": "rex"}`, onlyGhostty, []string{"job2", "--dry-run", "--prompt-file", prompt, "--mode", "terminal"}, []string{
-			"모드:     terminal (ghostty)",
-			"tools:    claude terminal에는 허용 도구를 덧붙이지 않습니다\n",
+			"모드:      terminal (ghostty)",
+			"tools:     claude terminal에는 허용 도구를 덧붙이지 않습니다\n",
 			`-- claude --model claude-sonnet-5-5 "$(cat '`,
-			"실행기:   open -na /Applications/Ghostty.app --args --title=worker:job2",
+			"실행기:    open -na /Applications/Ghostty.app --args --title=worker:job2",
 		}},
 		{"codex terminal 설정 명령 템플릿", "", `{"terminal": {"command": ["kitty", "--directory", "{dir}", "--title", "{title}", "/bin/zsh", "-lic", "{command}"]}}`, none,
 			[]string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-				"모드:     terminal (command)",
-				"실행기:   kitty --directory ",
+				"모드:      terminal (command)",
+				"실행기:    kitty --directory ",
 				"--title worker:job /bin/zsh -lic ",
 			}},
 	}
@@ -429,7 +429,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
 	for _, w := range []string{
-		"tools:    Bash(make test), Bash(git commit:*) (--allowedTools, 출처: 설정 workerAllowedTools)\n",
+		"tools:     Bash(make test), Bash(git commit:*) (--allowedTools, 출처: 설정 workerAllowedTools)\n",
 		"--permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools 'Bash(make test),Bash(git commit:*)'\n",
 	} {
 		if !strings.Contains(out, w) {
@@ -448,11 +448,11 @@ func TestWorkerStartDryRun(t *testing.T) {
 		t.Fatalf("넓은 설정은 경고만: code=%d stderr=%q", code, stderr)
 	}
 	for _, w := range []string{
-		"(--allowedTools, 출처: 설정 workerAllowedTools)\n          경고: workerAllowedTools.claude의 \"Bash(git push:*)\"는 git push",
-		"\n          경고: workerAllowedTools.claude의 \"Bash(*)\"는 셸 명령 전체를 허용합니다\n",
-		"\n          경고: workerAllowedTools.claude의 \"Bash(git * main)\"는 ",
-		"\n          경고: workerAllowedTools.claude의 \"Bash(* --version)\"는 패턴 앞이나 중간의 와일드카드",
-		"\n          경고: workerAllowedTools.claude의 \"Bash(curl:*)\"는 네트워크 명령을 허용합니다\n",
+		"(--allowedTools, 출처: 설정 workerAllowedTools)\n           경고: workerAllowedTools.claude의 \"Bash(git push:*)\"는 git push",
+		"\n           경고: workerAllowedTools.claude의 \"Bash(*)\"는 셸 명령 전체를 허용합니다\n",
+		"\n           경고: workerAllowedTools.claude의 \"Bash(git * main)\"는 ",
+		"\n           경고: workerAllowedTools.claude의 \"Bash(* --version)\"는 패턴 앞이나 중간의 와일드카드",
+		"\n           경고: workerAllowedTools.claude의 \"Bash(curl:*)\"는 네트워크 명령을 허용합니다\n",
 		"--allowedTools 'Bash(git push:*),Bash(*),Bash(git * main),Bash(* --version),Bash(curl:*),Bash(make test)'",
 	} {
 		if !strings.Contains(out, w) {
@@ -836,7 +836,7 @@ func TestWorkerStartBaseFrom(t *testing.T) {
 			args = append(args, "--base-from", tc.flag)
 		}
 		code, out, stderr := runStart(nil, args...)
-		if code != exitOK || !strings.Contains(out, "base-from: "+tc.want) {
+		if code != exitOK || (tc.flag != "" && !strings.Contains(out, "base-from: "+tc.want)) || (tc.flag == "" && strings.Contains(out, "base-from:")) {
 			t.Fatalf("code=%d stderr=%s\n%s", code, stderr, out)
 		}
 	}

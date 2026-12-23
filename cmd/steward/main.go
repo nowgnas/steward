@@ -482,8 +482,13 @@ func (a app) wtCreate(ctx context.Context, m *worktree.Manager, slug string, asJ
 	if asJSON {
 		return a.writeJSON(res)
 	}
-	fmt.Fprintf(a.stdout, "worktree를 만들었습니다\n  경로:   %s\n  브랜치: %s\n  기준:   %s (%s)\n  fetch:  %t\n",
-		res.Path, res.Branch, res.BaseRef, shortSHA(res.BaseCommit), res.Fetched)
+	fmt.Fprintf(a.stdout, "worktree를 만들었습니다\n  경로:   %s\n  브랜치: %s\n  기준:   %s (%s)\n",
+		res.Path, res.Branch, res.BaseRef, shortSHA(res.BaseCommit))
+	if m.BaseFrom() == "local" {
+		fmt.Fprintln(a.stdout, "  (local 모드)")
+	} else {
+		fmt.Fprintf(a.stdout, "  fetch:  %t\n", res.Fetched)
+	}
 	for _, w := range res.Warnings {
 		fmt.Fprintf(a.stderr, "steward: 경고: %s\n", w)
 	}

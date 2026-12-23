@@ -98,6 +98,9 @@ func (a app) workerStart(args []string) int {
 		return a.fail(err)
 	}
 	if *dryRun {
+		if baseFromSet {
+			p.baseFrom = *baseFrom
+		}
 		a.printPlan(p)
 		return exitOK
 	}
@@ -117,7 +120,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if err != nil {
 		return startPlan{}, err
 	}
-	p := startPlan{baseFrom: cfg.WorktreeBase}
+	p := startPlan{}
 	found := false
 	for _, w := range list {
 		if w.Slug == slug {
@@ -337,53 +340,55 @@ func writeSnapshot(stateDir, slug, prompt string) (string, error) {
 }
 
 func (a app) printPlan(p startPlan) {
-	fmt.Fprintf(a.stdout, "워커:     %s (%s)\n", p.w.Slug, p.w.CLI)
-	fmt.Fprintf(a.stdout, "모델:     %s (출처: %s)\n", p.model, p.modelSource)
-	fmt.Fprintf(a.stdout, "worktree: %s\n", p.w.Worktree)
-	fmt.Fprintf(a.stdout, "base-from: %s (기존 worktree의 생성 기준은 변경하지 않음)\n", p.baseFrom)
-	fmt.Fprintf(a.stdout, "지시문:   %s (%d바이트)\n", p.promptPath, len(p.prompt))
+	fmt.Fprintf(a.stdout, "워커:      %s (%s)\n", p.w.Slug, p.w.CLI)
+	fmt.Fprintf(a.stdout, "모델:      %s (출처: %s)\n", p.model, p.modelSource)
+	fmt.Fprintf(a.stdout, "worktree:  %s\n", p.w.Worktree)
+	if p.baseFrom != "" {
+		fmt.Fprintf(a.stdout, "base-from: %s (기존 worktree의 생성 기준은 변경하지 않음)\n", p.baseFrom)
+	}
+	fmt.Fprintf(a.stdout, "지시문:    %s (%d바이트)\n", p.promptPath, len(p.prompt))
 	switch {
 	case p.sessionID != "":
-		fmt.Fprintf(a.stdout, "세션:     %s (--session-id로 지정, 실행하면 workers.json에 기록)\n", p.sessionID)
+		fmt.Fprintf(a.stdout, "세션:      %s (--session-id로 지정, 실행하면 workers.json에 기록)\n", p.sessionID)
 	case p.w.CLI == config.CLICodex:
-		fmt.Fprintln(a.stdout, "세션:     실행 후 새 rollout의 session_meta.id를 찾아 workers.json에 자동 기록")
+		fmt.Fprintln(a.stdout, "세션:      실행 후 새 rollout의 session_meta.id를 찾아 workers.json에 자동 기록")
 	default:
-		fmt.Fprintf(a.stdout, "세션:     %s는 세션 id를 기록하지 않습니다\n", p.w.CLI)
+		fmt.Fprintf(a.stdout, "세션:      %s는 세션 id를 기록하지 않습니다\n", p.w.CLI)
 	}
 	switch {
 	case !worker.SupportsWritableDirs(p.w.CLI):
-		fmt.Fprintf(a.stdout, "쓰기:     %s는 쓰기 허용 경로를 덧붙이지 않습니다\n", p.w.CLI)
+		fmt.Fprintf(a.stdout, "쓰기:      %s는 쓰기 허용 경로를 덧붙이지 않습니다\n", p.w.CLI)
 	case len(p.writableDirs) > 0:
-		fmt.Fprintf(a.stdout, "쓰기:     %s (--add-dir로 쓰기 허용)\n", strings.Join(p.writableDirs, ", "))
+		fmt.Fprintf(a.stdout, "쓰기:      %s (--add-dir로 쓰기 허용)\n", strings.Join(p.writableDirs, ", "))
 	default:
-		fmt.Fprintln(a.stdout, "쓰기:     없음(설정 workerWritableDirs에서 덧붙일 경로 없음)")
+		fmt.Fprintln(a.stdout, "쓰기:      없음(설정 workerWritableDirs에서 덧붙일 경로 없음)")
 	}
 	switch {
 	case !worker.SupportsGitDirs(p.w.CLI):
-		fmt.Fprintf(a.stdout, "git:      %s는 git 쓰기 경로를 덧붙이지 않습니다\n", p.w.CLI)
+		fmt.Fprintf(a.stdout, "git:       %s는 git 쓰기 경로를 덧붙이지 않습니다\n", p.w.CLI)
 	case len(p.gitDirs) > 0:
-		fmt.Fprintf(a.stdout, "git:      %s (--add-dir로 쓰기 허용)\n", strings.Join(p.gitDirs, ", "))
+		fmt.Fprintf(a.stdout, "git:       %s (--add-dir로 쓰기 허용)\n", strings.Join(p.gitDirs, ", "))
 	default:
-		fmt.Fprintln(a.stdout, "git:      없음(덧붙이지 않음)")
+		fmt.Fprintln(a.stdout, "git:       없음(덧붙이지 않음)")
 	}
 	if len(p.tools) > 0 {
-		fmt.Fprintf(a.stdout, "tools:    %s (--allowedTools, 출처: %s)\n", strings.Join(p.tools, ", "), p.toolsSource)
+		fmt.Fprintf(a.stdout, "tools:     %s (--allowedTools, 출처: %s)\n", strings.Join(p.tools, ", "), p.toolsSource)
 		for _, w := range p.toolWarnings {
-			fmt.Fprintf(a.stdout, "          경고: %s\n", w)
+			fmt.Fprintf(a.stdout, "           경고: %s\n", w)
 		}
 	} else {
-		fmt.Fprintf(a.stdout, "tools:    %s %s에는 허용 도구를 덧붙이지 않습니다\n", p.w.CLI, p.mode)
+		fmt.Fprintf(a.stdout, "tools:     %s %s에는 허용 도구를 덧붙이지 않습니다\n", p.w.CLI, p.mode)
 	}
 	if p.mode == worker.ModeHeadless {
-		fmt.Fprintf(a.stdout, "모드:     %s\n", p.mode)
-		fmt.Fprintf(a.stdout, "로그:     %s\n", p.logPath)
-		fmt.Fprintf(a.stdout, "명령:     %s\n", worker.ShellJoin(p.shownArgv))
+		fmt.Fprintf(a.stdout, "모드:      %s\n", p.mode)
+		fmt.Fprintf(a.stdout, "로그:      %s\n", p.logPath)
+		fmt.Fprintf(a.stdout, "명령:      %s\n", worker.ShellJoin(p.shownArgv))
 		fmt.Fprintln(a.stdout, "(dry-run: 실행하지 않았습니다. 실제로는 steward worker run과 같은 경로로 실행합니다)")
 		return
 	}
-	fmt.Fprintf(a.stdout, "모드:     %s (%s)\n", p.mode, p.term.Name)
-	fmt.Fprintf(a.stdout, "탭 명령:  %s\n", p.tabCmd)
-	fmt.Fprintf(a.stdout, "실행기:   %s\n", worker.ShellJoin(p.launcher))
+	fmt.Fprintf(a.stdout, "모드:      %s (%s)\n", p.mode, p.term.Name)
+	fmt.Fprintf(a.stdout, "탭 명령:   %s\n", p.tabCmd)
+	fmt.Fprintf(a.stdout, "실행기:    %s\n", worker.ShellJoin(p.launcher))
 	fmt.Fprintln(a.stdout, "(dry-run: 탭을 열지 않았고 지시문 사본도 쓰지 않았습니다)")
 }
 

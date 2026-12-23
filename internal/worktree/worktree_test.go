@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -911,6 +912,26 @@ func remoteClone(t *testing.T) (repo, source, old, latest string) {
 
 func TestCreateUsesLatestRemoteWithoutMovingMain(t *testing.T) {
 	repo, _, old, latest := remoteClone(t)
+	gitExe, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// 실제 fetch를 실행하되 인증 환경과 재귀 방지 옵션도 검증한다.
+	script := `#!/bin/sh
+if [ "$3" = fetch ]; then
+  [ "$GIT_TERMINAL_PROMPT" = 0 ] && [ "$GCM_INTERACTIVE" = never ] || exit 1
+  [ "$4" = --no-tags ] && [ "$5" = --no-recurse-submodules ] || exit 1
+fi
+exec "$STEWARD_TEST_REAL_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STEWARD_TEST_REAL_GIT", gitExe)
+	t.Setenv("GIT_TERMINAL_PROMPT", "1")
+	t.Setenv("GCM_INTERACTIVE", "always")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
 	res, err := m.Create(context.Background(), "remote")
 	if err != nil {
@@ -929,21 +950,31 @@ func TestCreateUsesLatestRemoteWithoutMovingMain(t *testing.T) {
 }
 
 func TestCreateRemoteFallback(t *testing.T) {
-	for _, scenario := range []string{"no-origin", "cached-origin", "local-only"} {
+	for _, scenario := range []string{"no-origin", "no-origin-remote-only", "cached-origin", "local-only"} {
 		t.Run(scenario, func(t *testing.T) {
 			repo, _, old, latest := remoteClone(t)
 			wantRef := "origin/main"
+			wantCommit := old
 			switch scenario {
-			case "no-origin":
+			case "no-origin", "no-origin-remote-only":
 				run(t, repo, "fetch", "origin")
 				run(t, repo, "remote", "remove", "origin")
 				run(t, repo, "update-ref", "refs/remotes/origin/main", latest)
 				wantRef = "main"
+				if scenario == "no-origin-remote-only" {
+					run(t, repo, "checkout", "--detach")
+					run(t, repo, "branch", "-D", "main")
+					wantRef = "origin/main"
+					wantCommit = latest
+				}
+			case "cached-origin":
+				run(t, repo, "fetch", "origin")
+				wantCommit = latest
 			case "local-only":
 				run(t, repo, "update-ref", "-d", "refs/remotes/origin/main")
 				wantRef = "main"
 			}
-			if scenario != "no-origin" {
+			if !strings.HasPrefix(scenario, "no-origin") {
 				run(t, repo, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
 			}
 			m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
@@ -951,11 +982,11 @@ func TestCreateRemoteFallback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.BaseCommit != old {
+			if res.BaseCommit != wantCommit {
 				t.Fatalf("fallback commit: %+v", res)
 			}
 			wantWarnings := 1
-			if scenario == "no-origin" {
+			if strings.HasPrefix(scenario, "no-origin") {
 				wantWarnings = 0
 			}
 			if len(res.Warnings) != wantWarnings {
@@ -991,5 +1022,38 @@ func TestCreateRemoteFromLinkedWorktreeUsesMainConfig(t *testing.T) {
 	}
 	if got := run(t, repo, "rev-parse", "main"); got != old {
 		t.Fatalf("로컬 main 변경: %s", got)
+	}
+}
+
+func TestRunGitWaitDelay(t *testing.T) {
+	dir := t.TempDir()
+	// git이 끝나도 자식이 stdout/stderr를 계속 열어 둔다.
+	script := "#!/bin/sh\nsleep 20 &\necho $! > \"$STEWARD_TEST_CHILD_PID\"\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(dir, "child.pid")
+	t.Setenv("STEWARD_TEST_CHILD_PID", pidFile)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(func() {
+		data, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if child, err := os.FindProcess(pid); err == nil {
+			_ = child.Kill()
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := runGit(ctx, dir, isolatedEnv(), "version")
+	if !errors.Is(err, exec.ErrWaitDelay) || ctx.Err() != nil {
+		t.Fatalf("파이프 대기는 WaitDelay로 끝나야 함: %v (context: %v)", err, ctx.Err())
 	}
 }
