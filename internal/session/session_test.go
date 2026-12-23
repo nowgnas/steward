@@ -510,10 +510,12 @@ func TestResolvePending(t *testing.T) {
 	}
 	for _, p := range []string{
 		outside, // 있는 바깥 경로
-		filepath.Join(base, "other", "new.jsonl"),       // 아직 없는 바깥 경로
-		filepath.Join(root, "escape", "new.jsonl"),      // 밖을 가리키는 링크 아래 새 파일
-		filepath.Join(root, "..", "other", "new.jsonl"), // .. 로 빠져나감
-		root, // root 자체
+		filepath.Join(base, "other", "new.jsonl"),  // 아직 없는 바깥 경로
+		filepath.Join(root, "escape", "new.jsonl"), // 밖을 가리키는 링크 아래 새 파일
+		root + "/../other/new.jsonl",               // .. 로 빠져나감
+		root + "/escape/../new.jsonl",              // 밖을 가리키는 링크 뒤의 ..(어휘적으로는 root 안)
+		root + "/2026/../2026/new.jsonl",           // 아직 없는 경로의 ..는 모두 거부
+		root,                                       // root 자체
 		"relative/a.jsonl",
 	} {
 		if _, _, err := ResolvePending(root, p); !errors.Is(err, ErrOutsideRoot) {

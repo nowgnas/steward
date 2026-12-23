@@ -112,11 +112,23 @@ func touchCodexSession(cfg config.Config, raw []byte, now time.Time) {
 		}
 		transcript = real
 	}
+	st := state.Open(cfg.StateDir)
+	if transcript == "" {
+		// 이미 기록된 경로는 빈 값으로 지우지 않는다(이벤트마다 값이 다르거나 파일이 잠시 안 보일 수 있음).
+		if list, err := st.ListSessions(); err == nil {
+			for _, cur := range list {
+				if cur.ID == in.SessionID && cur.CLI == config.CLICodex && cur.TranscriptPath != "" {
+					transcript = cur.TranscriptPath
+					break
+				}
+			}
+		}
+	}
 	cwd := ""
 	if filepath.IsAbs(in.Cwd) {
 		cwd = filepath.Clean(in.Cwd)
 	}
-	_, _ = state.Open(cfg.StateDir).TouchSession(state.Session{
+	_, _ = st.TouchSession(state.Session{
 		ID: in.SessionID, Role: state.SessionRoleManager, CLI: config.CLICodex, TranscriptPath: transcript, Cwd: cwd,
 	}, now)
 }

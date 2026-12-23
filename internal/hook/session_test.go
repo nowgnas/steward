@@ -437,6 +437,16 @@ func TestCodexSessionTouchPendingTranscript(t *testing.T) {
 	if s := find("thread-pending"); s == nil || s.TranscriptPath != pending {
 		t.Fatalf("파일이 생긴 뒤: 세션 = %+v", s)
 	}
+	// 경로가 채워진 뒤 빈 값·null이 오거나 파일이 잠시 안 보여도 기록된 경로를 지우지 않는다.
+	touch(codexPayload(t, "thread-pending", ""))
+	touch(codexPayload(t, "thread-pending", nil))
+	if err := os.Rename(pending, pending+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	touch(codexPayload(t, "thread-pending", pending))
+	if s := find("thread-pending"); s == nil || s.TranscriptPath != pending {
+		t.Fatalf("빈 값 hook 뒤: 세션 = %+v", s)
+	}
 
 	outsideDir := t.TempDir()
 	existing := filepath.Join(outsideDir, "a.jsonl")

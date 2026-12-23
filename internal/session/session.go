@@ -58,6 +58,7 @@ func Resolve(root, path string) (string, error) {
 // ResolvePending은 Resolve와 같지만, path가 아직 없을 때도 판정한다. 있으면 (실제 경로, true, nil)이다.
 // 없으면 가장 가까운 실재 상위 폴더를 실제 경로로 풀고 나머지를 붙여 root 아래인지 보고, 아래면 ("", false, nil)이다
 // (기록 파일이 아직 만들어지지 않은 세션). root가 아직 없으면(처음 실행) root도 같은 방식으로 푼다.
+// 아직 없는 경로에 ".." 구간이 있으면 거부한다.
 // 그 밖의 경우(root 밖, 상대 경로, 빈 root, 읽기 오류)는 ErrOutsideRoot를 감싼 오류다.
 // 아직 없는 경로는 돌려주지 않으므로 호출하는 쪽이 그 경로를 저장하거나 열 일이 없다.
 func ResolvePending(root, path string) (string, bool, error) {
@@ -69,6 +70,12 @@ func ResolvePending(root, path string) (string, bool, error) {
 		return real, err == nil, err
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", false, fmt.Errorf("%w: %v", ErrOutsideRoot, err)
+	}
+	// 아직 없는 경로의 ".."는 어휘적으로 접으면 링크 뒤의 실제 위치와 달라질 수 있으므로(<root>/링크/..) 받지 않는다.
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if part == ".." {
+			return "", false, ErrOutsideRoot
+		}
 	}
 	realRoot, err := resolveMissing(root)
 	if err != nil {
