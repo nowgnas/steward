@@ -10,6 +10,7 @@ import (
 	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/session"
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/worker"
 )
 
 // sessionInput은 PreToolUse 입력 중 관리 세션 등록에 쓰는 필드다. 판정에는 쓰지 않는다.
@@ -59,6 +60,7 @@ type touchInput struct {
 
 // SessionTouch는 Claude Code PostToolUse hook(steward hook session-touch)이다. 판정을 하지 않고, 아무것도 출력하지 않는다.
 // Bash 명령의 첫 단어가 steward일 때만 그 세션을 관리 세션(enforced=false)으로 sessions.json에 남긴다.
+// 진행 중인 워커의 세션(기록된 session id, worktree 안의 cwd)은 남기지 않는다.
 // 입력·설정·잠금·쓰기 오류는 모두 조용히 무시한다. 호출하는 쪽은 항상 종료 코드 0으로 끝나야 한다.
 // stdout은 hook 출력 자리라서 받지만 쓰지 않는다.
 func SessionTouch(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, error)) {
@@ -76,7 +78,53 @@ func SessionTouch(stdin io.Reader, stdout io.Writer, loadConfig func() (config.C
 }
 
 func touchSessionAt(cfg config.Config, raw []byte, now time.Time) {
+	defer func() { _ = recover() }()
+	if cfg.StateDir == "" {
+		return
+	}
+	var in sessionInput
+	if json.Unmarshal(raw, &in) != nil || workerSession(cfg, in) {
+		return
+	}
 	recordSession(cfg, raw, now, false)
+}
+
+// workerSession은 session-touch 입력이 진행 중인(완료가 아닌) 워커의 세션인지 본다.
+// 워커 기록의 session id와 같거나, cwd가 워커 worktree 안이면 워커다. 워커 기록을 읽지 못하면 false(등록한다).
+// 잠금은 잡지 않는다.
+func workerSession(cfg config.Config, in sessionInput) bool {
+	workers, err := state.Open(cfg.StateDir).PeekWorkers()
+	if err != nil {
+		return false
+	}
+	cwd := ""
+	if filepath.IsAbs(in.Cwd) {
+		cwd = filepath.Clean(in.Cwd)
+	}
+	for _, w := range workers {
+		if w.Status == worker.StatusDone {
+			continue
+		}
+		if w.Session != "" && w.Session == in.SessionID {
+			return true
+		}
+		if cwd != "" && filepath.IsAbs(w.Worktree) && (within(cwd, w.Worktree) || withinReal(cwd, w.Worktree)) {
+			return true
+		}
+	}
+	return false
+}
+
+// within은 p가 dir 자신이거나 그 아래인지 본다(경로 문자열 기준).
+func within(p, dir string) bool {
+	rel, err := filepath.Rel(filepath.Clean(dir), p)
+	return err == nil && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// withinReal은 dir의 심볼릭 링크를 푼 경로로 within을 다시 본다(macOS의 /var → /private/var 등).
+func withinReal(p, dir string) bool {
+	real, err := filepath.EvalSymlinks(dir)
+	return err == nil && real != filepath.Clean(dir) && within(p, real)
 }
 
 // stewardCommand는 Bash 호출이고 command의 첫 단어가 정확히 steward인지 본다.

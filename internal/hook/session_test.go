@@ -288,19 +288,73 @@ func TestSessionTouchQuietOnBadInput(t *testing.T) {
 	}
 }
 
-// TestSessionTouchKeepsEnforced는 PreToolUse hook으로 이미 등록된 세션을 session-touch가 false로 덮지 않는지 본다.
+// TestSessionTouchKeepsEnforced는 PreToolUse hook으로 방금 등록된 세션을 session-touch가 false로 덮지 않고,
+// 그 기록이 오래된 뒤(hook 없이 claude --resume으로 이어 연 세션) 오면 hook 없는 세션으로 바꾸는지 본다.
 func TestSessionTouchKeepsEnforced(t *testing.T) {
 	env, transcript := sessionEnv(t)
-	if out := runHook(bashPayload("steward status", "sess-1", transcript, "/work/app"), env.cfg, nil); out != "" {
-		t.Fatalf("판정이 바뀜: %q", out)
-	}
+	raw := bashPayload("steward status", "sess-1", transcript, "/work/app")
+	t0 := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	registerSession(env.cfg, raw, t0)
 	if list := listSessions(t, env.stateDir); len(list) != 1 || !list[0].Enforced {
 		t.Fatalf("pre-tool-use 등록은 enforced여야 함 = %+v", list)
 	}
-	t0 := time.Now().Add(2 * time.Minute) // 60초 건너뛰기를 지나 실제로 다시 쓰게 한다.
-	touchSessionAt(env.cfg, bashPayload("steward status", "sess-1", transcript, "/work/app"), t0)
-	list := listSessions(t, env.stateDir)
-	if len(list) != 1 || !list[0].Enforced || !list[0].LastSeen.Equal(t0.UTC().Truncate(time.Second)) {
-		t.Fatalf("session-touch가 enforced를 덮으면 안 됨 = %+v", list)
+	touchSessionAt(env.cfg, raw, t0.Add(90*time.Second))
+	if list := listSessions(t, env.stateDir); len(list) != 1 || !list[0].Enforced || !list[0].LastSeen.Equal(t0) {
+		t.Fatalf("session-touch가 최근 enforced를 덮으면 안 됨 = %+v", list)
+	}
+	resumed := t0.Add(10 * time.Minute)
+	touchSessionAt(env.cfg, raw, resumed)
+	if list := listSessions(t, env.stateDir); len(list) != 1 || list[0].Enforced || !list[0].LastSeen.Equal(resumed) {
+		t.Fatalf("resume한 hook 없는 세션은 enforced=false여야 함 = %+v", list)
+	}
+}
+
+// TestSessionTouchSkipsWorkers는 진행 중인 워커의 세션(기록된 session id 또는 worktree 안의 cwd)을
+// 관리 세션으로 등록하지 않는지 본다. 완료된 워커와 워커 기록을 읽지 못하는 경우는 지금처럼 등록한다.
+func TestSessionTouchSkipsWorkers(t *testing.T) {
+	env, transcript := sessionEnv(t)
+	wt := filepath.Join(t.TempDir(), "repo-wt", "fix-login")
+	done := filepath.Join(t.TempDir(), "repo-wt", "shipped")
+	store := state.Open(env.stateDir)
+	err := store.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+		now := time.Now()
+		return []state.Worker{
+			{Slug: "fix-login", CLI: "claude", Status: "running", Worktree: wt, CreatedAt: now, UpdatedAt: now},
+			{Slug: "by-id", CLI: "claude", Status: "reviewing", Worktree: "/elsewhere/by-id", Session: "worker-sess", CreatedAt: now, UpdatedAt: now},
+			{Slug: "shipped", CLI: "claude", Status: "done", Worktree: done, Session: "done-sess", CreatedAt: now, UpdatedAt: now},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string][]byte{
+		"worktree 루트":    bashPayload("steward status", "w-1", transcript, wt),
+		"worktree 하위":    bashPayload("steward status", "w-2", transcript, filepath.Join(wt, "internal", "x")),
+		"기록된 session id": bashPayload("steward status", "worker-sess", transcript, "/work/app"),
+	} {
+		if out := runTouch(raw, env.cfg, nil); out != "" {
+			t.Fatalf("%s: stdout은 비어야 함: %q", name, out)
+		}
+		if list := listSessions(t, env.stateDir); len(list) != 0 {
+			t.Fatalf("%s: 워커 세션은 등록하면 안 됨 = %+v", name, list)
+		}
+	}
+	for _, raw := range [][]byte{
+		bashPayload("steward status", "m-1", transcript, wt+"-other"), // 이름만 비슷한 옆 폴더
+		bashPayload("steward status", "done-sess", transcript, done),  // 완료된 워커
+	} {
+		runTouch(raw, env.cfg, nil)
+	}
+	if list := listSessions(t, env.stateDir); len(list) != 2 {
+		t.Fatalf("워커가 아닌 세션은 등록해야 함 = %+v", list)
+	}
+
+	// 워커 기록이 깨져 읽을 수 없으면 거르지 않고 등록한다.
+	if err := os.WriteFile(filepath.Join(env.stateDir, "workers.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTouch(bashPayload("steward status", "m-2", transcript, wt), env.cfg, nil)
+	if list := listSessions(t, env.stateDir); len(list) != 3 {
+		t.Fatalf("워커 기록을 못 읽으면 등록 = %+v", list)
 	}
 }

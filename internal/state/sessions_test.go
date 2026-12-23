@@ -99,9 +99,10 @@ func TestTouchSessionUnwritableStateDir(t *testing.T) {
 	}
 }
 
-// TestTouchSessionEnforcedSticky는 hook이 쓰기를 막는 세션(enforced)으로 한 번 기록되면
-// 등록만 하는 경로(enforced=false)가 덮어쓰지 않는지 본다.
-func TestTouchSessionEnforcedSticky(t *testing.T) {
+// TestTouchSessionEnforcedCarry는 pre-tool-use가 최근(EnforcedCarry 안)에 enforced로 기록한 세션을
+// 등록만 하는 경로(enforced=false)가 덮지 않고, 그보다 오래된 enforced 기록(예: hook 없이 claude --resume으로
+// 이어 연 세션)은 false로 바꾸는지 본다.
+func TestTouchSessionEnforcedCarry(t *testing.T) {
 	s := Open(t.TempDir())
 	t0 := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
 	enforced := Session{ID: "s1", Role: SessionRoleManager, CLI: "claude", TranscriptPath: "/logs/s1.jsonl", Cwd: "/work", Enforced: true}
@@ -111,36 +112,37 @@ func TestTouchSessionEnforcedSticky(t *testing.T) {
 	if _, err := s.TouchSession(enforced, t0); err != nil {
 		t.Fatal(err)
 	}
-	// 60초 안: 쓰지 않는다.
-	if wrote, err := s.TouchSession(touchOnly, t0.Add(10*time.Second)); err != nil || wrote {
-		t.Fatalf("60초 안 등록 전용 기록: %v %v", wrote, err)
-	}
-	// 60초 뒤: lastSeen은 갱신하되 enforced는 그대로.
-	if wrote, err := s.TouchSession(touchOnly, t0.Add(90*time.Second)); err != nil || !wrote {
-		t.Fatalf("60초 뒤 등록 전용 기록: %v %v", wrote, err)
+	// 최근 enforced 기록이 있으면(60초 안이든 넘었든 EnforcedCarry 안이면) 등록 전용 기록은 쓰지 않는다.
+	// 같은 세션에서 두 hook이 함께 돌 때 표시가 깜빡이지 않고, session-touch가 lastSeen을 늘려 enforced를 이어 가지도 않는다.
+	for _, d := range []time.Duration{10 * time.Second, 90 * time.Second, EnforcedCarry} {
+		if wrote, err := s.TouchSession(touchOnly, t0.Add(d)); err != nil || wrote {
+			t.Fatalf("%v: 최근 enforced 세션에 등록 전용 기록을 쓰면 안 됨: %v %v", d, wrote, err)
+		}
 	}
 	list, err := s.ListSessions()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || !list[0].Enforced || !list[0].LastSeen.Equal(t0.Add(90*time.Second)) {
-		t.Fatalf("enforced가 false로 덮이면 안 됨 = %+v", list)
+	if len(list) != 1 || !list[0].Enforced || !list[0].LastSeen.Equal(t0) {
+		t.Fatalf("enforced·lastSeen이 그대로여야 함 = %+v", list)
 	}
 
-	// 반대로 등록 전용으로 먼저 남은 세션은 enforced 기록이 오면 60초 안이어도 바로 올린다.
-	other := Session{ID: "s2", Role: SessionRoleManager, CLI: "claude", TranscriptPath: "/logs/s2.jsonl", Cwd: "/work2"}
-	if _, err := s.TouchSession(other, t0); err != nil {
-		t.Fatal(err)
+	// resume: 마지막 enforced 기록이 EnforcedCarry보다 오래됐으면 hook 없는 세션으로 바꾼다.
+	resumed := t0.Add(EnforcedCarry + time.Second)
+	if wrote, err := s.TouchSession(touchOnly, resumed); err != nil || !wrote {
+		t.Fatalf("오래된 enforced 기록은 false로 바꿔야 함: %v %v", wrote, err)
 	}
-	other.Enforced = true
-	if wrote, err := s.TouchSession(other, t0.Add(5*time.Second)); err != nil || !wrote {
+	list, _ = s.ListSessions()
+	if len(list) != 1 || list[0].Enforced || !list[0].LastSeen.Equal(resumed) || !list[0].FirstSeen.Equal(t0) {
+		t.Fatalf("resume 뒤 기록 = %+v", list)
+	}
+	// 다시 hook으로 열면 바로 enforced로 올린다(60초 안이어도).
+	if wrote, err := s.TouchSession(enforced, resumed.Add(5*time.Second)); err != nil || !wrote {
 		t.Fatalf("enforced로 올리는 기록은 60초 안이어도 써야 함: %v %v", wrote, err)
 	}
 	list, _ = s.ListSessions()
-	for _, v := range list {
-		if !v.Enforced {
-			t.Fatalf("모두 enforced여야 함 = %+v", list)
-		}
+	if len(list) != 1 || !list[0].Enforced {
+		t.Fatalf("다시 enforced = %+v", list)
 	}
 }
 

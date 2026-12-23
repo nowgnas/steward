@@ -17,6 +17,11 @@ const SessionRoleManager = "manager"
 // 같은 세션을 마지막 기록 뒤 SessionTouchInterval 안에 다시 보면 sessions.json을 다시 쓰지 않는다(hook이 도구 호출마다 불리므로).
 const SessionTouchInterval = 60 * time.Second
 
+// EnforcedCarry 안에 pre-tool-use가 enforced로 기록한 세션은 등록 전용 기록(enforced=false)이 덮지 않는다.
+// 같은 세션에 두 hook이 함께 걸려 있으면 pre-tool-use가 도구 호출마다(쓰기는 SessionTouchInterval마다) lastSeen을 갱신하므로
+// 이 시간 안에 늘 기록이 있다. 그보다 오래된 enforced 기록은 hook 없이 이어 연 세션(claude --resume 등)일 수 있으므로 false로 바꾼다.
+const EnforcedCarry = 2 * SessionTouchInterval
+
 // sessionKeep보다 오래 보이지 않은 세션 기록은 다음 쓰기 때 지운다.
 const sessionKeep = 7 * 24 * time.Hour
 
@@ -36,7 +41,7 @@ type Session struct {
 	FirstSeen      time.Time `json:"firstSeen"`
 	LastSeen       time.Time `json:"lastSeen"`
 	// Enforced는 PreToolUse hook(steward hook pre-tool-use)이 쓰기를 막는 세션이라는 뜻이다.
-	// 등록만 하는 session-touch hook으로 남은 세션은 false다. 한 번 true로 기록된 세션은 false로 덮지 않는다.
+	// 등록만 하는 session-touch hook으로 남은 세션은 false다. EnforcedCarry 안의 true 기록은 false로 덮지 않는다.
 	// JSON에서는 false일 때만 "enforced": false를 쓰고, 필드가 없으면(이 필드가 생기기 전 기록 포함) true로 읽는다.
 	Enforced bool `json:"-"`
 }
@@ -94,7 +99,8 @@ func (s *Store) ListSessions() ([]Session, error) {
 
 // TouchSession은 세션을 기록하거나 lastSeen을 now로 바꾼다. 같은 id·경로를 SessionTouchInterval 안에
 // 이미 기록했으면 쓰지 않고 false를 돌려준다. 잠금은 기다리지 않는다(다른 곳이 잡고 있으면 ErrSessionBusy).
-// 같은 id가 이미 Enforced로 기록돼 있으면 in.Enforced가 false여도 true로 남긴다.
+// in.Enforced가 false인데 같은 id가 EnforcedCarry 안에 Enforced로 기록돼 있으면 쓰지 않는다(그 세션은 pre-tool-use가 갱신한다).
+// 그보다 오래된 Enforced 기록은 false로 바꾼다.
 // hook에서 부르므로 호출하는 쪽은 오류를 무시해야 한다.
 func (s *Store) TouchSession(in Session, now time.Time) (bool, error) {
 	if in.ID == "" || in.Role == "" || in.CLI == "" {
@@ -129,7 +135,6 @@ func (s *Store) TouchSession(in Session, now time.Time) (bool, error) {
 			if !cur.FirstSeen.IsZero() {
 				in.FirstSeen = cur.FirstSeen
 			}
-			in.Enforced = in.Enforced || cur.Enforced
 			continue
 		}
 		if now.Sub(cur.LastSeen) <= sessionKeep {
@@ -147,15 +152,25 @@ func (s *Store) TouchSession(in Session, now time.Time) (bool, error) {
 	return true, nil
 }
 
-// fresh는 같은 세션(id·경로·cwd)을 SessionTouchInterval 안에 기록했는지 본다.
-// 기록이 enforced가 아닌데 in이 enforced면 바로 올려야 하므로 fresh가 아니다.
+// fresh는 다시 쓸 필요가 없는지 본다.
+//   - 같은 세션(id·경로·cwd)을 SessionTouchInterval 안에 같은 enforced 값 이상으로 기록했다.
+//     기록이 enforced가 아닌데 in이 enforced면 바로 올려야 하므로 fresh가 아니다.
+//   - in이 등록 전용(enforced=false)이고 같은 id가 EnforcedCarry 안에 enforced로 기록돼 있다.
+//     이때 lastSeen도 늘리지 않아야 hook 없이 이어 연 세션이 enforced를 계속 이어받지 않는다.
 func fresh(list []Session, in Session, now time.Time) bool {
 	for _, cur := range list {
-		if cur.ID == in.ID && cur.TranscriptPath == in.TranscriptPath && cur.Cwd == in.Cwd && cur.Role == in.Role && cur.CLI == in.CLI &&
+		if cur.ID != in.ID {
+			continue
+		}
+		d := now.Sub(cur.LastSeen)
+		if cur.Enforced && !in.Enforced && d >= 0 && d <= EnforcedCarry {
+			return true
+		}
+		if cur.TranscriptPath == in.TranscriptPath && cur.Cwd == in.Cwd && cur.Role == in.Role && cur.CLI == in.CLI &&
 			(cur.Enforced || !in.Enforced) {
-			d := now.Sub(cur.LastSeen)
 			return d >= 0 && d <= SessionTouchInterval
 		}
+		return false
 	}
 	return false
 }

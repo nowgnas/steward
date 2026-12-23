@@ -44,6 +44,16 @@ func (s *Store) ListWorkers() ([]Worker, error) {
 	return doc.Workers, nil
 }
 
+// PeekWorkers는 잠금 없이 workers.json을 읽는다. hook처럼 기다리면 안 되는 곳에서 쓴다.
+// 쓰기는 rename이라 읽기가 깨지지 않지만, 쓰는 중이면 직전 기록을 볼 수 있다. 상태 폴더를 만들지 않는다.
+func (s *Store) PeekWorkers() ([]Worker, error) {
+	var doc workersDoc
+	if err := s.read(workersFile, &doc, false); err != nil {
+		return nil, err
+	}
+	return doc.Workers, nil
+}
+
 // UpdateWorkers는 배타 잠금 안에서 기록을 읽어 fn으로 바꾼 뒤 원자적으로 쓴다.
 // 개수 확인(동시 워커 상한)과 기록이 같은 잠금 안에서 일어나므로 동시 add가 상한을 넘지 않는다.
 func (s *Store) UpdateWorkers(fn func([]Worker) ([]Worker, error)) error {
