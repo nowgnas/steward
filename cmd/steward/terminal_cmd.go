@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,6 +35,15 @@ func (a app) runTerminal(args []string) int {
 	if err := fs.Parse(args[1:]); err != nil {
 		return a.usage("%s", flagError(err))
 	}
+	terminalSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "terminal" {
+			terminalSet = true
+		}
+	})
+	if terminalSet && *terminal == "" {
+		return a.usage("--terminal에 이름이 필요합니다")
+	}
 	rest := fs.Args()
 	if len(rest) != 1 || *dir == "" || rest[0] == "" {
 		return a.usage("%s", terminalUsage)
@@ -46,7 +56,7 @@ func (a app) runTerminal(args []string) int {
 			return a.usage("제목·폴더·명령에 줄바꿈·NUL을 쓸 수 없습니다")
 		}
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -84,7 +94,7 @@ func (a app) runTerminal(args []string) int {
 }
 
 func (a app) listTerminals() int {
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -94,6 +104,11 @@ func (a app) listTerminals() int {
 	}
 	if def == "" {
 		def = config.DefaultTerminalPreset
+	}
+	if len(cfg.Terminal.Command) == 0 && !config.IsTerminalPreset(def) {
+		if _, ok := cfg.Terminals[def]; !ok {
+			def += " (정의되지 않음)"
+		}
 	}
 	fmt.Fprintf(a.stdout, "설정 기본값: %s\n", def)
 	if env := os.Getenv("STEWARD_TERMINAL"); env != "" {

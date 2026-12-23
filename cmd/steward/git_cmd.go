@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 
-	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/safegit"
 	"github.com/nowgnas/steward/internal/worker"
 )
@@ -21,7 +20,7 @@ func (a app) runGit(args []string) int {
 		}
 		return a.fail(err)
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}

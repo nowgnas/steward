@@ -145,11 +145,6 @@ func (a app) run(args []string) int {
 		fmt.Fprint(a.stderr, usageText)
 		return exitUsage
 	}
-	if cfg, err := config.Load(); err == nil {
-		if warning := cfg.TerminalWarning(os.Getenv("STEWARD_TERMINAL")); warning != "" {
-			fmt.Fprintln(a.stderr, "steward: 경고: "+warning)
-		}
-	}
 	switch args[0] {
 	case "hook":
 		return a.runHook(args[1:])
@@ -179,6 +174,17 @@ func (a app) run(args []string) int {
 		return exitOK
 	}
 	return a.usage("알 수 없는 명령입니다: %s", args[0])
+}
+
+// loadConfig는 명령이 읽은 설정으로 이전 터미널 설정을 안내한다. hook은 config.Load를 직접 쓴다.
+func (a app) loadConfig() (config.Config, error) {
+	cfg, err := config.Load()
+	if err == nil {
+		if warning := cfg.TerminalWarning(os.Getenv("STEWARD_TERMINAL")); warning != "" {
+			fmt.Fprintln(a.stderr, "steward: 경고: "+warning)
+		}
+	}
+	return cfg, err
 }
 
 func (a app) usage(format string, args ...any) int {
@@ -312,7 +318,7 @@ func (a app) runRoute(args []string) int {
 // routeLive는 쿨다운 기록을 읽어 쿨다운 중인 CLI를 건너뛴 추천을 출력한다.
 // 모든 후보가 쿨다운이면 결과를 출력하고 종료 코드 3을 돌려준다.
 func (a app) routeLive(task, impl string, asJSON bool) int {
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -388,7 +394,7 @@ func (a app) runRouteReport(args []string) int {
 		}
 	}
 
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -470,7 +476,7 @@ func (a app) runWorktree(args []string) int {
 		return a.usage("%v: %q", worktree.ErrInvalidSlug, rest[0])
 	}
 
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -670,7 +676,7 @@ func (a app) runWorkerRun(args []string) int {
 		return a.usage("실행할 명령이 없습니다: steward worker run --cli %s -- <명령...>", *cli)
 	}
 
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}

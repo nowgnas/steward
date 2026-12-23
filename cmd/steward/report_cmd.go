@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/report"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/status"
@@ -55,7 +54,7 @@ func (a app) runReport(args []string) int {
 			return a.usage("invalid --to")
 		}
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}

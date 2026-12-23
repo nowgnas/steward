@@ -1,0 +1,1 @@
+{"session_id":"s1","hook_event_name":"PreToolUse","cwd":"{{REPO}}","tool_name":"Bash","tool_input":{"command":"steward worker start x --prompt-file x/task.md --mode terminal --terminal \"$(x)\""}}

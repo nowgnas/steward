@@ -78,16 +78,22 @@ func (a app) workerStart(args []string) int {
 	if *terminal != "" && *mode != worker.ModeTerminal {
 		return a.usage("--terminal은 --mode terminal에서만 쓸 수 있습니다")
 	}
-	baseFromSet := false
+	baseFromSet, terminalSet := false, false
 	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "terminal" {
+			terminalSet = true
+		}
 		if f.Name == "base-from" {
 			baseFromSet = true
 		}
 	})
+	if terminalSet && *terminal == "" {
+		return a.usage("--terminal에 이름이 필요합니다")
+	}
 	if baseFromSet && *baseFrom != "remote" && *baseFrom != "local" {
 		return a.usage("--base-from은 remote 또는 local이어야 합니다: %q", *baseFrom)
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -119,7 +125,7 @@ func (a app) workerStart(args []string) int {
 }
 
 // planStart는 워커 기록·지시문·worktree를 확인하고 실행할 명령을 조립한다. 아무것도 실행하지 않는다.
-func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun bool, terminal ...string) (startPlan, error) {
+func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun bool, terminal string) (startPlan, error) {
 	list, err := state.Open(cfg.StateDir).ListWorkers()
 	if err != nil {
 		return startPlan{}, err
@@ -203,11 +209,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if exists == nil {
 		exists = func(path string) bool { _, err := os.Stat(path); return err == nil }
 	}
-	selected := ""
-	if len(terminal) > 0 {
-		selected = terminal[0]
-	}
-	if p.term, err = worker.ChooseTerminal(selected, os.Getenv("STEWARD_TERMINAL"), cfg.Terminal, cfg.Terminals, exists); err != nil {
+	if p.term, err = worker.ChooseTerminal(terminal, os.Getenv("STEWARD_TERMINAL"), cfg.Terminal, cfg.Terminals, exists); err != nil {
 		return startPlan{}, err
 	}
 	exe, err := os.Executable()

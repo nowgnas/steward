@@ -124,7 +124,11 @@ cd steward
 }
 ```
 
+제거된 프리셋 이름을 쓰던 설정은 `terminals`에 같은 이름의 템플릿을 정의하면 그대로 쓸 수 있습니다.
+
 기존처럼 `terminal`에 프리셋 이름이나 명령 템플릿을 직접 적어도 됩니다. 템플릿은 셸 없이 인자별로 실행하며 `{dir}`, `{title}`, `{command}`(또는 `{cmd}`)를 치환합니다. 실행 파일은 이름이나 절대 경로여야 하며, 관리 세션·워커가 쓸 수 있는 폴더 안의 실행 파일은 거부합니다.
+
+자리표시자는 셸·AppleScript 문자열 안에 넣지 말고 독립 인자로 쓰세요. 인용 처리된 자리표시자(예: `{cmd:sh}`) 지원은 후속 과제입니다.
 
 ```sh
 steward worker start fix-login --prompt-file fix-login/task.md --mode terminal --terminal mine

@@ -64,7 +64,7 @@ func (a app) runStatus(args []string) int {
 		}
 	}
 
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}

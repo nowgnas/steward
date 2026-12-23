@@ -80,7 +80,7 @@ func (a app) reviewRecord(args []string) int {
 	if code >= 0 {
 		return code
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -114,7 +114,7 @@ func (a app) reviewCheck(args []string) int {
 	if code >= 0 {
 		return code
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -232,7 +232,7 @@ func (a app) reviewFormat(args []string) int {
 		return a.fail(err)
 	}
 	if *slug != "" {
-		cfg, err := config.Load()
+		cfg, err := a.loadConfig()
 		if err != nil {
 			return a.fail(err)
 		}

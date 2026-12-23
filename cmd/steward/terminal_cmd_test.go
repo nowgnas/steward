@@ -75,6 +75,62 @@ func TestRemovedTerminalDoesNotBlockStatus(t *testing.T) {
 	}
 }
 
+func TestRemovedTerminalWarningSkipsHookAndVersion(t *testing.T) {
+	isolate(t)
+	for _, tc := range []struct{ body, env string }{
+		{`{"terminal":"rex"}`, ""},
+		{`{}`, "rex"},
+	} {
+		writeTestConfig(t, tc.body)
+		t.Setenv("STEWARD_TERMINAL", tc.env)
+		for _, args := range [][]string{
+			{"hook", "pre-tool-use"},
+			{"hook", "session-touch"},
+			{"version"},
+			{"--version"},
+		} {
+			code, out, stderr := runApp(`{"tool_name":"Read","tool_input":{"file_path":"/x"}}`, args...)
+			if code != exitOK || stderr != "" {
+				t.Fatalf("%q: code=%d out=%q stderr=%q", args, code, out, stderr)
+			}
+		}
+	}
+}
+
+func TestTerminalListUndefinedDefault(t *testing.T) {
+	isolate(t)
+	t.Setenv("STEWARD_TERMINAL", "")
+	for _, tc := range []struct{ body, want string }{
+		{`{"terminal":"rex"}`, "rex (정의되지 않음)"},
+		{`{"terminal":"rex","terminals":{"rex":{"command":["my-terminal","{cmd}"]}}}`, "rex"},
+		{`{"terminal":{"command":["my-terminal","{cmd}"]}}`, "command"},
+		{`{}`, "terminal"},
+	} {
+		writeTestConfig(t, tc.body)
+		code, out, stderr := runApp("", "terminal", "list")
+		if code != exitOK || !strings.HasPrefix(out, "설정 기본값: "+tc.want+"\n") {
+			t.Fatalf("%s: code=%d out=%q stderr=%q", tc.body, code, out, stderr)
+		}
+	}
+}
+
+func TestEmptyTerminalFlagRejectsFallback(t *testing.T) {
+	isolate(t)
+	writeTestConfig(t, `{"terminal":"mine","terminals":{"mine":{"command":["my-terminal","{cmd}"]}}}`)
+	t.Setenv("STEWARD_TERMINAL", "mine")
+	for _, flag := range [][]string{{"--terminal="}, {"--terminal", ""}} {
+		for _, args := range [][]string{
+			append([]string{"worker", "start", "x", "--prompt-file", "x/task.md", "--mode", "terminal"}, flag...),
+			append(append([]string{"terminal", "launcher"}, flag...), "--dir", "/repo", "--", "x"),
+		} {
+			code, out, stderr := runApp("", args...)
+			if code != exitUsage || out != "" || !strings.Contains(stderr, "--terminal에 이름이 필요합니다") {
+				t.Fatalf("%q: code=%d out=%q stderr=%q", args, code, out, stderr)
+			}
+		}
+	}
+}
+
 // TestTerminalLauncherCommand는 terminal launcher가 설정 terminal(프리셋·템플릿·STEWARD_TERMINAL)로 조립한
 // 명령을 인자마다 NUL로 끝내 출력하고, 실행 파일을 PATH에서 찾아 절대 경로로 바꾸는지 확인한다.
 func TestTerminalLauncherCommand(t *testing.T) {

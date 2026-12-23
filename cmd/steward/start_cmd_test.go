@@ -51,7 +51,7 @@ func writeTestConfig(t *testing.T, body string) string {
 
 // TestWorkerStartWritableDirs는 설정 workerWritableDirs의 경로(path·command)를 --add-dir로 덧붙여
 // dry-run에 보이고 headless 실행 명령에도 들어가며, 명령이 실패하면 경고 한 줄만 남기고 그대로 띄우는지 확인한다.
-// 설정이 없으면 아무 명령도 실행하지 않는다(forge 같은 특정 도구를 steward가 스스로 부르지 않음).
+// 설정이 없으면 아무 명령도 실행하지 않는다(tasktool 같은 특정 도구를 steward가 스스로 부르지 않음).
 func TestWorkerStartWritableDirs(t *testing.T) {
 	wt, bin, prompt := startEnv(t)
 	t.Setenv("STEWARD_TERMINAL", "")
@@ -71,8 +71,8 @@ func TestWorkerStartWritableDirs(t *testing.T) {
 	if code != exitOK || stderr != "" || len(ranIn) != 0 || !strings.Contains(out, "쓰기:      없음") {
 		t.Fatalf("설정 없음: code=%d stderr=%q ran=%q\n%s", code, stderr, ranIn, out)
 	}
-	if strings.Contains(out, "forge") {
-		t.Fatalf("forge가 출력에 남음:\n%s", out)
+	if strings.Contains(out, "tasktool") {
+		t.Fatalf("tasktool이 출력에 남음:\n%s", out)
 	}
 
 	writeTestConfig(t, `{"workerWritableDirs": [{"command": ["mytool", "state", "path"]}, {"path": "`+fixedDir+`"}]}`)

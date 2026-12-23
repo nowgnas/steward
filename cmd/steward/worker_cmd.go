@@ -90,7 +90,7 @@ func (a app) workerAdd(args []string) int {
 	}
 	slug := rest[0]
 
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -191,7 +191,7 @@ func (a app) workerUpdate(args []string) int {
 		ch.Model = &m
 	}
 
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -231,7 +231,7 @@ func (a app) workerList(args []string) int {
 	if len(rest) > 0 {
 		return a.usage("worker list는 위치 인자를 받지 않습니다: %s", strings.Join(rest, " "))
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -320,7 +320,7 @@ func (a app) workerStale(args []string) int {
 			return a.usage("--idle은 양의 기간이어야 합니다(예: 90m, 2h): %q", *idleArg)
 		}
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -362,7 +362,7 @@ func (a app) workerRemove(args []string) int {
 	if len(rest) != 1 {
 		return a.usage("사용법: steward worker remove <slug> [--force]")
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -455,7 +455,7 @@ func (a app) workerIntervene(args []string) int {
 	default:
 		return a.usage("unknown intervention kind: %s", *kind)
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}

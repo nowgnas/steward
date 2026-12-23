@@ -316,9 +316,9 @@ func TestBashCommands(t *testing.T) {
 		"git -c core.pager=rm log", "git -c core.fsmonitor=x status", "git --git-dir=x status", "git -C",
 		"git diff --output=x", "git log --output x",
 		"gh pr create", "gh pr merge 3", "gh issue create", "gh issue comment 2", "gh repo delete", "gh api x", "gh",
-		"gh pr", "forge", "forge publish", "forge vault publish",
-		// forge는 더 이상 내장 허용이 아니다(설정 managerCommands로 허용).
-		"forge status", "forge list", "forge card x", "forge verify", "forge task add x", "forge confirm-plan",
+		"gh pr", "tasktool", "tasktool publish", "tasktool vault publish",
+		// 추가 도구는 설정 managerCommands로만 허용한다.
+		"tasktool status", "tasktool list", "tasktool card x", "tasktool verify", "tasktool task add x", "tasktool confirm-plan",
 		"find . -delete", "find . -exec rm {} ;", "find . -execdir rm {} +", "find . -ok rm {} ;",
 		"find . -okdir rm {} ;", "find . -fprint x", "find . -fprint0 x", "find . -fprintf x %p", "find . -fls x",
 		"rg --pre sh x", "rg --pre=./x foo", "fd -x rm", "fd --exec rm", "fd -X rm", "fd -Hx rm", "fd --exec-batch rm",
@@ -359,7 +359,7 @@ func TestBashCommands(t *testing.T) {
 		"git log --pretty=format:%GG -1", "git log --format=%+G? -1",
 		// glob·~user 확장은 검사 경로와 실제 경로가 달라질 수 있음
 		"git -C ~/.local/state/steward/note?/evil status", "git -C ~someone/repo log",
-		"forge verify --repo ~/.local/state/steward/note?/evil", "forge verify --repo=~someone/repo",
+		"tasktool verify --repo ~/.local/state/steward/note?/evil", "tasktool verify --repo=~someone/repo",
 		// GNU 긴 옵션 약어
 		"file --compi x", "file --c x", "file --compile=x", "date --se=2020-01-01", "date --s 2020", "date --set x",
 		"fd --exec-b rm", "fd --ex rm", "fd --e rm", "rg --pr=sh x", "rg --p sh x", "rg --pre-glob '*' x",
@@ -485,8 +485,8 @@ func BenchmarkHookProcess(b *testing.B) {
 // git이나 managerCommands 명령이 읽어 명령을 실행하게 하는 우회(core.fsmonitor 등)를 막는지 본다.
 func TestBashWriteRootLocations(t *testing.T) {
 	env := newEnv(t)
-	// 기존 forge 내장 허용과 같은 결과가 나오는지, README의 마이그레이션 예시 설정으로 확인한다.
-	env.cfg.ManagerCommands = forgeManagerCommands
+	// 가상의 관리 도구도 쓰기 가능한 경로의 인자를 거부하는지 확인한다.
+	env.cfg.ManagerCommands = tasktoolManagerCommands
 	evil := filepath.Join(env.notes, "evil")
 	bash := func(cmd, cwd string) Input {
 		ti, _ := json.Marshal(map[string]string{"command": cmd})
@@ -514,33 +514,33 @@ func TestBashWriteRootLocations(t *testing.T) {
 		{"cwd가 메모 폴더", bash("git branch", evil), false},
 		{"cwd가 상대 경로인데 -C 상대", bash("git -C x branch", "rel"), false},
 		{"cwd가 상대 경로인데 steward git -C 상대", bash("steward git -C x status", "rel"), false},
-		{"forge 메모 폴더 경로 인자", bash("forge verify --repo "+evil, env.repo), false},
-		{"forge 메모 폴더 = 인자", bash("forge verify --repo="+evil, env.repo), false},
+		{"tasktool 메모 폴더 경로 인자", bash("tasktool verify --repo "+evil, env.repo), false},
+		{"tasktool 메모 폴더 = 인자", bash("tasktool verify --repo="+evil, env.repo), false},
 		// 2차 재리뷰: 불리언 옵션이 뒤의 경로 옵션을 값으로 먹지 않음, 붙여 쓴 짧은 옵션, 인자 전체 glob
-		{"forge 불리언 옵션 뒤 --repo=", bash("forge status --dirty --repo="+evil, env.repo), false},
-		{"forge 불리언 옵션 뒤 --vault=", bash("forge status --outline --vault="+evil, env.repo), false},
-		{"forge -C 뒤 --repo=", bash("forge status -C --repo="+evil, env.repo), false},
-		{"forge 붙여 쓴 짧은 옵션", bash("forge status -r"+evil, env.repo), false},
-		{"forge 인자 전체 glob", bash("forge task add t '*'", env.repo), false},
-		{"forge ? 단독 인자", bash("forge task add t ?", env.repo), false},
-		{"forge cwd 메모 폴더", bash("forge status", evil), false},
-		{"forge 일반", bash("forge status", env.repo), true},
+		{"tasktool 불리언 옵션 뒤 --repo=", bash("tasktool status --dirty --repo="+evil, env.repo), false},
+		{"tasktool 불리언 옵션 뒤 --vault=", bash("tasktool status --outline --vault="+evil, env.repo), false},
+		{"tasktool -C 뒤 --repo=", bash("tasktool status -C --repo="+evil, env.repo), false},
+		{"tasktool 붙여 쓴 짧은 옵션", bash("tasktool status -r"+evil, env.repo), false},
+		{"tasktool 인자 전체 glob", bash("tasktool task add t '*'", env.repo), false},
+		{"tasktool ? 단독 인자", bash("tasktool task add t ?", env.repo), false},
+		{"tasktool cwd 메모 폴더", bash("tasktool status", evil), false},
+		{"tasktool 일반", bash("tasktool status", env.repo), true},
 		// 경로가 아닌 제목 인자는 glob 글자가 있어도 허용, 경로 옵션 값·경로처럼 보이는 인자는 그대로 검사
-		{"forge 제목에 ?", bash("forge task add 'why?'", env.repo), true},
-		{"forge 제목에 [", bash("forge task add '[wip] login fix'", env.repo), true},
-		{"forge 제목에 *", bash("forge task add 'retry *all* jobs'", env.repo), true},
-		{"forge --repo glob", bash("forge verify --repo '~/x/*'", env.repo), false},
-		{"forge --repo ~user", bash("forge verify --repo ~someone/repo", env.repo), false},
-		{"forge --repo= glob", bash("forge verify --repo='~/x/*'", env.repo), false},
-		{"forge 위치 인자 ~user", bash("forge card ~someone/x", env.repo), false},
-		{"forge 위치 인자 glob 경로", bash("forge card ../*/notes/evil", env.repo), false},
-		{"forge 위치 인자 .. glob", bash("forge card '..*'", env.repo), false},
-		{"forge k=~user", bash("forge task add x=~someone/y", env.repo), false},
-		{"forge 상대 경로로 메모 폴더", bash("forge card ../state/steward/notes/evil", env.repo), false},
-		{"forge /a/../ 로 메모 폴더", bash("forge verify --repo "+env.repo+"/../state/steward/notes/evil", env.repo), false},
-		{"forge cwd 상태 폴더", bash("forge verify --dir other", env.stateDir), true},
-		{"forge --dir 상대 이름", bash("forge verify --dir notes", env.stateDir), false},
-		{"forge 다른 옵션 = 절대 경로", bash("forge verify --x="+evil, env.repo), false},
+		{"tasktool 제목에 ?", bash("tasktool task add 'why?'", env.repo), true},
+		{"tasktool 제목에 [", bash("tasktool task add '[wip] login fix'", env.repo), true},
+		{"tasktool 제목에 *", bash("tasktool task add 'retry *all* jobs'", env.repo), true},
+		{"tasktool --repo glob", bash("tasktool verify --repo '~/x/*'", env.repo), false},
+		{"tasktool --repo ~user", bash("tasktool verify --repo ~someone/repo", env.repo), false},
+		{"tasktool --repo= glob", bash("tasktool verify --repo='~/x/*'", env.repo), false},
+		{"tasktool 위치 인자 ~user", bash("tasktool card ~someone/x", env.repo), false},
+		{"tasktool 위치 인자 glob 경로", bash("tasktool card ../*/notes/evil", env.repo), false},
+		{"tasktool 위치 인자 .. glob", bash("tasktool card '..*'", env.repo), false},
+		{"tasktool k=~user", bash("tasktool task add x=~someone/y", env.repo), false},
+		{"tasktool 상대 경로로 메모 폴더", bash("tasktool card ../state/steward/notes/evil", env.repo), false},
+		{"tasktool /a/../ 로 메모 폴더", bash("tasktool verify --repo "+env.repo+"/../state/steward/notes/evil", env.repo), false},
+		{"tasktool cwd 상태 폴더", bash("tasktool verify --dir other", env.stateDir), true},
+		{"tasktool --dir 상대 이름", bash("tasktool verify --dir notes", env.stateDir), false},
+		{"tasktool 다른 옵션 = 절대 경로", bash("tasktool verify --x="+evil, env.repo), false},
 		{"파이프 뒤 git -C", bash("ls | git -C "+evil+" branch", env.repo), false},
 		{"파이프 뒤 steward git -C", bash("ls | steward git -C "+evil+" status", env.repo), false},
 	}
@@ -616,9 +616,9 @@ func TestConfigErrorDoesNotRecord(t *testing.T) {
 	}
 }
 
-// forgeManagerCommands는 README의 forge 마이그레이션 예시와 같은 설정이다.
-var forgeManagerCommands = []config.ManagerCommand{
-	{Command: "forge", Subcommands: []string{"status", "list", "card", "verify", "task", "confirm-plan"}},
+// tasktoolManagerCommands는 가상의 관리 도구 설정이다.
+var tasktoolManagerCommands = []config.ManagerCommand{
+	{Command: "tasktool", Subcommands: []string{"status", "list", "card", "verify", "task", "confirm-plan"}},
 }
 
 // TestManagerCommands는 설정 managerCommands로만 추가 명령을 허용하고, 허용한 명령도 하위 명령 목록·
@@ -651,7 +651,7 @@ func TestManagerCommands(t *testing.T) {
 		cwd   string
 		allow bool
 	}{
-		{"설정 없으면 forge 차단", none, "forge status", env.repo, false},
+		{"설정 없으면 tasktool 차단", none, "tasktool status", env.repo, false},
 		{"설정 없으면 mytool 차단", none, "mytool status", env.repo, false},
 		{"허용 하위 명령", withTool, "mytool status", env.repo, true},
 		{"허용 하위 명령 인자", withTool, "mytool card x --dirty", env.repo, true},

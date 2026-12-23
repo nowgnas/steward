@@ -25,6 +25,8 @@ func TestNamedTerminalPrecedence(t *testing.T) {
 		{"mine", "gh", config.Terminal{Preset: "terminal"}, "mine"},
 		{"mine", "missing", config.Terminal{}, "mine"},
 		{"rex", "", config.Terminal{}, "rex"},
+		{"", "rex", config.Terminal{}, "rex"},
+		{"", "", config.Terminal{Preset: "rex"}, "rex"},
 	} {
 		got, err := ChooseTerminal(tc.flag, tc.env, tc.cfg, terminals, func(string) bool { return true })
 		if err != nil || got.Name != tc.want {
@@ -44,11 +46,21 @@ func TestNamedTerminalPrecedence(t *testing.T) {
 		{"missing", "mine", "terminal"},
 		{"", "missing", "mine"},
 		{"", "", "missing"},
-		{"", "rex", ""},
+	} {
+		if _, err := ChooseTerminal(tc.flag, tc.env, config.Terminal{Preset: tc.cfg}, terminals, func(string) bool { return true }); err == nil || !strings.Contains(err.Error(), "정의되지 않은 터미널") {
+			t.Fatalf("%+v: fallback 없이 오류여야 함: %v", tc, err)
+		}
+	}
+}
+
+func TestRemovedTerminalWithoutTemplate(t *testing.T) {
+	for _, tc := range []struct{ flag, env, cfg string }{
+		{"rex", "terminal", "terminal"},
+		{"", "rex", "terminal"},
 		{"", "", "rex"},
 	} {
 		if _, err := ChooseTerminal(tc.flag, tc.env, config.Terminal{Preset: tc.cfg}, nil, func(string) bool { return true }); err == nil || !strings.Contains(err.Error(), "정의되지 않은 터미널") {
-			t.Fatalf("%+v: fallback 없이 오류여야 함: %v", tc, err)
+			t.Fatalf("%+v: 제거된 프리셋은 템플릿 없이 쓸 수 없음: %v", tc, err)
 		}
 	}
 }
