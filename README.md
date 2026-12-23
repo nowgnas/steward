@@ -32,6 +32,7 @@ flowchart TD
 | `steward route report` | CLI 실행 결과(한도·리셋 시각)를 쿨다운 기록(`limits.json`)에 반영 |
 | `steward wt` | 워커용 worktree 생성·목록·안전한 정리 |
 | `steward worker start` | 워커 기록의 CLI·모델·worktree와 `notes/` 아래 지시문 파일로 워커를 띄움(헤드리스 또는 터미널 새 탭). 관리 세션이 사람 손 없이 쓰는 기본 경로 |
+| `steward task check` | `notes/<slug>/task.md` 지시문에 목표·범위·완료 기준·검증·멈출 조건이 있는지, 검증 명령이 허용 도구에 들어가는지 경고만 표시 |
 | `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류·모델 미지원 오류를 감지 |
 | `steward-open` | (zsh) 관리 세션·대시보드·워커를 새 터미널 탭으로 여는 도우미. 터미널은 설정 `terminal`(기본 macOS Terminal.app)을 따름. `install.sh`가 함께 설치 |
 | `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
@@ -372,7 +373,7 @@ steward worker start fix-login --prompt-file fix-login/task.md --mode terminal
 - **입력:** 워커 기록(`worker add`)의 `cli`·`model`·`worktree`를 씁니다. `model`이 비면 route 추천 모델(설정 `models`가 있으면 그 값)을 씁니다. claude·codex만 띄울 수 있고, 대기·완료 상태 워커는 띄우지 않습니다. 메인 체크아웃·기록 없는 worktree는 `worker run`과 같이 거부합니다.
 - 예전 cwd 기준 상대 경로는 이제 notes 폴더 기준으로 풉니다.
 - **지시문 파일:** 상대 경로는 cwd와 관계없이 상태 폴더 `notes/` 기준입니다. `fix-login/task.md`와 `notes/fix-login/task.md`는 같은 파일입니다. 절대 경로도 받으며, `~/`로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다). 심볼릭 링크를 푼 실제 경로가 상태 폴더 `notes/` 아래인 일반 파일만 받습니다(밖이면 사용법 오류 2). 100KiB 이하 UTF-8 텍스트이고 앞뒤 공백은 지웁니다. `-`로 시작하면 CLI가 옵션으로 읽으므로 거부합니다.
-- **지시문 내용:** 목표·범위(범위 밖)·완료 기준·검증 명령에 읽을 파일 경로만 더해 짧게 씁니다. 저장소에서 확인할 수 있는 정보는 옮기지 않습니다. 토큰 절감 규칙, CLI별 차이(effort·세션 정리·캐시), 사용량 비교 방법과 관측 한계는 [`skills/cos/token-usage.md`](skills/cos/token-usage.md)(COS 스킬과 함께 설치됨)에 있습니다.
+- **지시문 내용:** 목표·범위(범위 밖)·완료 기준·검증 명령에 읽을 파일 경로만 더해 짧게 씁니다. 저장소에서 확인할 수 있는 정보는 옮기지 않습니다. `steward task check <slug>`로 섹션 누락·허용 도구 밖 검증 명령을 경고만 확인합니다(막지 않음, `--json` 지원). 토큰 절감 규칙, CLI별 차이(effort·세션 정리·캐시), 사용량 비교 방법과 관측 한계는 [`skills/cos/token-usage.md`](skills/cos/token-usage.md)(COS 스킬과 함께 설치됨)에 있습니다.
 - **작업 결과 안내(headless):** 지시문 끝에 결과 줄(`STEWARD_RESULT: {...}`) 형식을 안내하는 문단을 덧붙입니다(지시문 파일은 바꾸지 않음, `--dry-run`의 `결과:` 줄로 확인). 한 단어 지시문 거부 같은 형식 검사는 덧붙이기 전 원래 지시문으로 합니다. 자세한 형식은 [worker run](#worker-run)의 작업 결과를 보세요.
 - **headless(기본):** `worker run`과 같은 경로(명령·실행 파일 확인, 한도·모델 오류 감지, 작업 결과 줄 읽기, PID·이벤트 기록)로 실행하고 워커의 stdout·stderr는 상태 폴더 `logs/<slug>.log`(권한 600, 이어 쓰기)에 남깁니다. stdin은 비워 둡니다. 끝날 때까지 기다리고 워커의 종료 코드를 돌려줍니다(관리 세션은 Bash를 백그라운드로 실행).
   - codex: `codex exec -m <모델> --sandbox workspace-write <지시문>`
@@ -403,7 +404,7 @@ steward worker start fix-login --prompt-file fix-login/task.md --mode terminal
   - claude: 실행할 때마다 새 UUID v4를 만들어 `--session-id <uuid>`로 넘기고, headless는 워커 프로세스가 시작된 직후, terminal은 탭을 연 직후 기록합니다. `worker run`은 claude의 `--session-id` 값이 UUID가 아니면(경로·옵션 등) 사용법 오류(2)로 거부합니다.
   - codex: id를 지정하는 옵션이 없어, 실행 직전에 codex 세션 기록 루트의 rollout 목록을 찍어 두고 그 뒤에 생긴(수정 시각도 실행 시작 이후인) rollout 중 첫 줄 `session_meta.cwd`가 worktree인 파일의 `session_meta.id`를 기록합니다. 실행 전부터 있던 같은 worktree의 이전 rollout은 고르지 않습니다. headless는 워커가 도는 동안 0.5초마다 찾고 워커가 끝난 직후 한 번 더 확인합니다. terminal은 탭을 연 뒤 최대 8초만 찾고, 못 찾아도 실패가 아닙니다(`status`가 worktree 기준으로 추정).
 - **`--base-from remote|local`:** 설정 `worktreeBase`보다 우선하며 플래그를 지정한 경우에만 dry-run에 선택값을 표시합니다. `worker start`는 이미 생성·등록된 worktree를 실행하므로 기존 생성 기준은 변경하지 않습니다. 새 기준이 필요하면 `wt create --base-from`에서 선택하세요.
-- **`--dry-run`:** 워커를 실행하거나 파일을 쓰지 않고(`workers.json`의 세션 id도 쓰지 않음) 모델 출처, 넘길 세션 id(`세션:` 줄. codex는 실행 후 자동 기록 안내), 덧붙일 추가 쓰기 경로(`쓰기:` 줄, `workerWritableDirs`의 명령은 실행함)·git 쓰기 경로(`git:` 줄), 덧붙일 허용 도구와 출처(`tools:` 줄, `기본값`·`설정(replace)`·`설정(extend)`·`저장소별(<패턴>, replace)`·`저장소별(<패턴>, extend)`. 넓은 설정 항목과 누락된 검증 명령은 그 아래 `경고:` 줄), 조립된 명령만 출력합니다.
+- **`--dry-run`:** 워커를 실행하거나 파일을 쓰지 않고(`workers.json`의 세션 id도 쓰지 않음) 모델 출처, 넘길 세션 id(`세션:` 줄. codex는 실행 후 자동 기록 안내), 덧붙일 추가 쓰기 경로(`쓰기:` 줄, `workerWritableDirs`의 명령은 실행함)·git 쓰기 경로(`git:` 줄), 덧붙일 허용 도구와 출처(`tools:` 줄, `기본값`·`설정(replace)`·`설정(extend)`·`저장소별(<패턴>, replace)`·`저장소별(<패턴>, extend)`. 넓은 설정 항목과 누락된 검증 명령은 그 아래 `경고:` 줄), `--prompt-file`로 읽은 지시문의 빠진 섹션(`지시문:` 아래 `경고:` 줄. 허용 도구 밖 검증 명령은 `tools:`와 중복 없이 `tools:`에만), 조립된 명령만 출력합니다.
 
 ```text
 $ steward worker start fix-login --prompt-file fix-login/task.md --dry-run
@@ -738,6 +739,8 @@ Codex의 전역 `~/.codex/hooks.json`에서 `SessionStart`와 `PostToolUse`가 `
 ```sh
 steward handoff check          # 충돌이 있으면 종료 코드 5
 steward handoff check --json   # version, path, exists, updatedAt, writer, findings[](kind, severity, item, line, message)
+steward task check <slug>      # 지시문 점검(경고만, 종료 코드 0)
+steward task check <slug> --json   # version, slug, path, checkedTools, warnings[](kind, section?, message)
 ```
 
 최신 결정이 범위·완료 기준·다음 할 일을 바꿨는데 예전 계획이 메모의 다른 곳에 남아 있으면 다음 세션이 잘못된 지시를 따를 수 있습니다. 그래서 메모 항목에 번호(`[R1]` 진행 중 요청, `[D1]` 결정, `[Q1]` 물을 것)를 붙이고, 새 결정이 이전 결정을 바꾸면 `대체: D1`을, 요청·질문·할 일에는 따르는 결정을 `근거: D2`로 적습니다(형식은 `skills/cos/SKILL.md`의 "인계 메모"). `handoff check`는 메모를 고치지 않고 본문도 출력하지 않은 채(번호·slug·줄 번호로만 가리킴) 아래를 찾습니다.
