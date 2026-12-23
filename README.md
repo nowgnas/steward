@@ -567,6 +567,7 @@ steward wt clean --include-fresh --apply # 커밋 없이 끝난 작업(리포트
 ```sh
 echo '{"tool_name":"Edit","tool_input":{"file_path":"/tmp/x.go"}}' | steward hook pre-tool-use
 echo '{"tool_name":"Bash","tool_input":{"command":"steward status"},"session_id":"…","transcript_path":"…","cwd":"…"}' | steward hook session-touch
+echo '{"session_id":"thread-…","transcript_path":"…","cwd":"…","model":"…"}' | steward hook codex-session
 ```
 
 ## Claude Code hook 연결
@@ -610,6 +611,29 @@ claude --settings ~/.config/steward/claude-settings.json
 - 진행 중인 워커의 세션은 `steward` 명령을 실행해도 등록하지 않습니다. 워커 기록에 `session`이 있으면 그 id로, 없으면 cwd가 워커 worktree 안인지로 거릅니다. 워커 기록을 읽지 못하면 거르지 않고 등록합니다.
 - 쓰기를 막는 hook으로 연 세션을 나중에 hook 없이 `claude --resume`으로 이어 열면, 마지막 hook 기록에서 2분이 지난 뒤의 `steward` 명령부터 `manager (no hook)`으로 바뀝니다.
 - 등록 후 30분 안에 다시 `steward` 명령을 쓰지 않으면 Sessions 칸에서 사라집니다(hook 세션과 같은 기준).
+
+### Codex 관리 세션 등록
+
+Codex의 전역 `~/.codex/hooks.json`에서 `SessionStart`와 `PostToolUse`가 `steward hook codex-session`을 실행하게 하면 Codex 관리 세션도 Sessions 칸에 표시됩니다. Codex는 hook stdin으로 session id, transcript 경로, cwd를 전달합니다. 세션 시작 때 등록하고 도구 사용 뒤 lastSeen을 갱신해 30분 표시 기준을 유지합니다.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "/path/to/steward hook codex-session", "timeout": 10 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "/path/to/steward hook codex-session", "timeout": 10 }] }
+    ]
+  }
+}
+```
+
+- `/path/to/steward`는 설치한 실행 파일 경로로 바꿉니다. hook은 현재 `~/.codex/hooks.json` 내용을 보존해 기존 이벤트 항목에 추가해야 합니다.
+- 등록 전용 hook이며 도구 실행을 막지 않습니다. 입력·설정·기록 오류에도 출력 없이 0으로 끝납니다.
+- 활성 steward 워커 세션은 manager로 중복 등록하지 않습니다. transcript는 설정의 `sessionLogRoots.codex` 아래인지 확인한 뒤에만 기록합니다.
+- Codex transcript 형식은 안정 인터페이스가 아니므로, Codex가 사용량 정보를 기록하지 않는 버전에서는 세션은 보여도 context 값이 비어 있을 수 있습니다.
+- hook을 추가한 뒤 Codex 세션을 다시 시작해야 설정이 적용됩니다. 시작한 직후에는 Sessions 칸에 manager 행이 나타나고, hook이 전달한 transcript 사용량을 읽을 수 있으면 context도 표시됩니다.
 
 스킬은 `scripts/install.sh`가 `skills/cos/SKILL.md`를 Claude Code 스킬 폴더 `~/.claude/skills/cos/`에 설치합니다(스킬 이름 `cos`).
 

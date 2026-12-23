@@ -77,6 +77,43 @@ func SessionTouch(stdin io.Reader, stdout io.Writer, loadConfig func() (config.C
 	touchSessionAt(cfg, raw, time.Now())
 }
 
+// CodexSessionTouch는 Codex lifecycle hook에서 관리 세션을 등록한다. 판정이나 출력을 하지 않는다.
+func CodexSessionTouch(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, error)) {
+	defer func() { _ = recover() }()
+	_ = stdout
+	raw, err := io.ReadAll(io.LimitReader(stdin, maxInput+1))
+	if err != nil || len(raw) > maxInput {
+		return
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		return
+	}
+	touchCodexSession(cfg, raw, time.Now())
+}
+
+func touchCodexSession(cfg config.Config, raw []byte, now time.Time) {
+	defer func() { _ = recover() }()
+	if cfg.StateDir == "" {
+		return
+	}
+	var in sessionInput
+	if json.Unmarshal(raw, &in) != nil || !session.SafeID(in.SessionID) || workerSession(cfg, in) {
+		return
+	}
+	transcript, err := session.Resolve(cfg.SessionLogRoot(config.CLICodex), in.TranscriptPath)
+	if err != nil {
+		return
+	}
+	cwd := ""
+	if filepath.IsAbs(in.Cwd) {
+		cwd = filepath.Clean(in.Cwd)
+	}
+	_, _ = state.Open(cfg.StateDir).TouchSession(state.Session{
+		ID: in.SessionID, Role: state.SessionRoleManager, CLI: config.CLICodex, TranscriptPath: transcript, Cwd: cwd,
+	}, now)
+}
+
 func touchSessionAt(cfg config.Config, raw []byte, now time.Time) {
 	defer func() { _ = recover() }()
 	if cfg.StateDir == "" {
