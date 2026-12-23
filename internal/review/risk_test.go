@@ -173,6 +173,36 @@ func TestAssessRiskDeletedTestsDoNotCount(t *testing.T) {
 	}
 }
 
+// testdata·fixture 같은 데이터 파일은 테스트 폴더 아래여도 테스트 변경이 아니다. 코드 확장자이거나 테스트 파일
+// 이름 규칙에 맞는 것만 센다.
+func TestAssessRiskTestDataDoesNotCount(t *testing.T) {
+	for _, data := range []string{
+		"internal/report/testdata/golden.json",
+		"tests/fixtures/users.yaml",
+		"spec/fixtures/payload.txt",
+		"internal/report/testdata/case.input",
+	} {
+		r := AssessRisk([]worktree.FileChange{{Path: "internal/report/report.go", Additions: 10}, {Path: data, Additions: 5}}, nil)
+		if r.TestsChanged || !slices.Contains(reasonRules(r), RuleNoTestChanges) {
+			t.Errorf("%s: 데이터 파일은 테스트 변경이 아님: %+v", data, r)
+		}
+	}
+	for _, test := range []string{
+		"internal/report/report_test.go",
+		"tests/test_report.py",
+		"tests/helpers.py",
+		"e2e/run.sh",
+		"spec/report_spec.rb",
+		"web/app.test.tsx",
+		"test/cli.bats",
+	} {
+		r := AssessRisk([]worktree.FileChange{{Path: "internal/report/report.go", Additions: 10}, {Path: test, Additions: 5}}, nil)
+		if !r.TestsChanged || r.Level != RiskLow {
+			t.Errorf("%s: 테스트 변경으로 세야 함: %+v", test, r)
+		}
+	}
+}
+
 // 서브모듈(gitlink) 변경은 의존성 파일 근거로 세고, 이미 근거에 있는 경로는 한 번만 센다.
 func TestAssessRiskSubmodules(t *testing.T) {
 	r := assessRisk(nil, []string{"vendor/lib"}, nil)

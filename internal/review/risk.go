@@ -311,9 +311,13 @@ func AssessWorktree(ctx context.Context, wt state.Worktree, extra []string) (Ris
 
 // countsAsTestChange는 테스트 경로의 변경이 no_test_changes를 피하는 테스트 변경인지다. 추가한 줄이 있을 때만
 // 센다: 삭제만 한 테스트 파일은 테스트를 줄인 것이고, 이진 파일·세지 못한 파일·줄 변경 없는 변경(이름·권한만)은
-// 판단할 수 없어 더 높은 위험 쪽으로 세지 않는다.
+// 판단할 수 없어 더 높은 위험 쪽으로 세지 않는다. testdata·fixture 같은 데이터 파일도 세지 않는다: 코드
+// 확장자이거나 파일 이름이 테스트 파일 규칙(폴더 제외)에 맞을 때만 센다.
 func countsAsTestChange(c worktree.FileChange) bool {
-	return !c.Binary && c.Additions > 0
+	if c.Binary || c.Additions <= 0 {
+		return false
+	}
+	return worker.HasCodeExt(c.Path) || worker.IsTestPath(path.Base(c.Path))
 }
 
 func addPath(r *RiskReason, p string) {
