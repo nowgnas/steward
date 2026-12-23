@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -454,5 +455,86 @@ func TestUntrackedCountLimits(t *testing.T) {
 	}
 	if len(got) != 3 || binary != 2 {
 		t.Fatalf("상한 초과 = %+v", got)
+	}
+}
+
+// TestSubmoduleChanges는 기준 커밋 대비 서브모듈 포인터만 바꾼 worktree에서 Changes는 비어 있고
+// SubmoduleChanges만 그 경로를 돌려주는지, 서브모듈 설정의 filter를 실행하지 않는지 본다.
+func TestSubmoduleChanges(t *testing.T) {
+	repo, subSrc, _ := subRepoWithGitlink(t)
+	wt := createdWorktree(t, repo)
+	ctx := context.Background()
+	if got, err := SubmoduleChanges(ctx, wt); err != nil || len(got) != 0 {
+		t.Fatalf("새 worktree: %v %v", got, err)
+	}
+	commitIn(t, subSrc, "tracked", "next\n")
+	next := run(t, subSrc, "rev-parse", "HEAD")
+	run(t, wt.Path, "update-index", "--cacheinfo", "160000,"+next+",sub")
+	run(t, wt.Path, "commit", "-qm", "bump sub")
+
+	if got := changesByPath(t, wt); len(got) != 0 {
+		t.Fatalf("Changes는 서브모듈을 보지 않음(공용 동작 유지): %+v", got)
+	}
+	if got, err := SubmoduleChanges(ctx, wt); err != nil || !slices.Equal(got, []string{"sub"}) {
+		t.Fatalf("커밋된 포인터 변경: %v %v", got, err)
+	}
+
+	// 서브모듈 폴더가 없고(작업 트리 비교에서 숨음) index를 기준으로 되돌려도 커밋된 포인터 변경은 나온다.
+	if err := os.Remove(filepath.Join(wt.Path, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, wt.Path, "reset", "-q", wt.BaseCommit, "--", "sub")
+	if got, err := SubmoduleChanges(ctx, wt); err != nil || !slices.Equal(got, []string{"sub"}) {
+		t.Fatalf("폴더 없음·index 되돌림: %v %v", got, err)
+	}
+	// 커밋하지 않고 index에만 넣은 포인터 변경(폴더 없음)도 나온다.
+	run(t, wt.Path, "reset", "-q", "--hard", wt.BaseCommit)
+	if err := os.RemoveAll(filepath.Join(wt.Path, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, wt.Path, "update-index", "--cacheinfo", "160000,"+next+",sub")
+	if got, err := SubmoduleChanges(ctx, wt); err != nil || !slices.Equal(got, []string{"sub"}) {
+		t.Fatalf("index에만 있는 포인터 변경: %v %v", got, err)
+	}
+
+	// 체크아웃된 서브모듈의 HEAD만 옮겨도(포인터 커밋 없음) 나오고, 서브모듈 설정의 filter는 실행하지 않는다.
+	run(t, wt.Path, "reset", "-q", "--hard", wt.BaseCommit)
+	if err := os.RemoveAll(filepath.Join(wt.Path, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, wt.Path, "clone", "-q", subSrc, "sub")
+	marker := plantSubmoduleFilter(t, filepath.Join(wt.Path, "sub"))
+	got, err := SubmoduleChanges(ctx, wt)
+	assertNotFired(t, marker, "SubmoduleChanges")
+	if err != nil || !slices.Equal(got, []string{"sub"}) {
+		t.Fatalf("체크아웃된 서브모듈 HEAD 이동: %v %v", got, err)
+	}
+
+	if _, err := SubmoduleChanges(ctx, state.Worktree{Path: wt.Path}); err == nil {
+		t.Fatal("기준 커밋이 없으면 오류여야 함")
+	}
+	if _, err := SubmoduleChanges(ctx, state.Worktree{Path: filepath.Join(t.TempDir(), "gone"), BaseCommit: wt.BaseCommit}); err == nil {
+		t.Fatal("worktree가 없으면 오류여야 함")
+	}
+}
+
+func TestParseRawGitlinks(t *testing.T) {
+	z := "\x00"
+	out := ":160000 160000 aaa bbb M" + z + "sub" + z +
+		":100644 100644 aaa bbb M" + z + "a.go" + z +
+		":000000 160000 000 bbb A" + z + "new sub" + z +
+		":160000 000000 aaa 000 D" + z + "gone" + z +
+		":100644 160000 aaa bbb T" + z + "typed" + z
+	got, err := parseRawGitlinks(out)
+	if err != nil || !slices.Equal(got, []string{"sub", "new sub", "gone", "typed"}) {
+		t.Fatalf("got %q err=%v", got, err)
+	}
+	if got, err := parseRawGitlinks(""); err != nil || len(got) != 0 {
+		t.Fatalf("빈 출력: %v %v", got, err)
+	}
+	for _, bad := range []string{"garbage" + z + "x" + z, ":160000 160000 a b M" + z, ":160000 a b M" + z + "x" + z} {
+		if _, err := parseRawGitlinks(bad); err == nil {
+			t.Errorf("%q: 오류여야 함", bad)
+		}
 	}
 }
