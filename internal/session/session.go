@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,62 @@ func Resolve(root, path string) (string, error) {
 		return "", ErrOutsideRoot
 	}
 	return real, nil
+}
+
+// ResolvePending은 Resolve와 같지만, path가 아직 없을 때도 판정한다. 있으면 (실제 경로, true, nil)이다.
+// 없으면 가장 가까운 실재 상위 폴더를 실제 경로로 풀고 나머지를 붙여 root 아래인지 보고, 아래면 ("", false, nil)이다
+// (기록 파일이 아직 만들어지지 않은 세션). root가 아직 없으면(처음 실행) root도 같은 방식으로 푼다.
+// 그 밖의 경우(root 밖, 상대 경로, 빈 root, 읽기 오류)는 ErrOutsideRoot를 감싼 오류다.
+// 아직 없는 경로는 돌려주지 않으므로 호출하는 쪽이 그 경로를 저장하거나 열 일이 없다.
+func ResolvePending(root, path string) (string, bool, error) {
+	if root == "" || !filepath.IsAbs(root) || !filepath.IsAbs(path) {
+		return "", false, ErrOutsideRoot
+	}
+	if _, err := os.Lstat(path); err == nil {
+		real, err := Resolve(root, path)
+		return real, err == nil, err
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", false, fmt.Errorf("%w: %v", ErrOutsideRoot, err)
+	}
+	realRoot, err := resolveMissing(root)
+	if err != nil {
+		return "", false, err
+	}
+	real, err := resolveMissing(path)
+	if err != nil {
+		return "", false, err
+	}
+	if !strictlyUnder(realRoot, real) {
+		return "", false, ErrOutsideRoot
+	}
+	return "", false, nil
+}
+
+// resolveMissing은 p의 가장 가까운 실재 상위 폴더(또는 p 자체)를 실제 경로로 풀고 나머지 구간을 붙인다.
+func resolveMissing(p string) (string, error) {
+	clean := filepath.Clean(p)
+	probe := clean
+	for {
+		if _, err := os.Lstat(probe); err == nil {
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("%w: %v", ErrOutsideRoot, err)
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", ErrOutsideRoot
+		}
+		probe = parent
+	}
+	realProbe, err := filepath.EvalSymlinks(probe)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrOutsideRoot, err)
+	}
+	rest, err := filepath.Rel(probe, clean)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrOutsideRoot, err)
+	}
+	return filepath.Join(realProbe, rest), nil
 }
 
 func strictlyUnder(root, target string) bool {

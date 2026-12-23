@@ -240,3 +240,39 @@ func TestSessionTouchExitsZeroSilently(t *testing.T) {
 		})
 	}
 }
+
+// Codex SessionStart처럼 transcript가 아직 없을 때도 관리 세션이 바로 보이고(context unknown),
+// 다음 hook에서 rollout이 생기면 사용량이 채워진다.
+func TestCodexSessionPendingTranscriptShowsInStatus(t *testing.T) {
+	isolate(t)
+	home := os.Getenv("HOME")
+	rollout := filepath.Join(home, ".codex", "sessions", "2026", "12", "23", "rollout-x.jsonl")
+	payload := func() string {
+		in, _ := json.Marshal(map[string]any{"session_id": "thread-9", "transcript_path": rollout, "cwd": "/work/steward"})
+		return string(in)
+	}
+	outside := t.TempDir()
+	if code, out, stderr := runApp(payload(), "hook", "codex-session"); code != exitOK || out != "" || stderr != "" {
+		t.Fatalf("codex-session: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	code, out, _ := runApp("", "status", "--repo", outside, "--events", "0")
+	if code != exitOK || !strings.Contains(out, "Sessions (1)") || !strings.Contains(out, "codex") || !strings.Contains(out, "unknown") {
+		t.Fatalf("파일 생성 전 status: code=%d out=%s", code, out)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(rollout), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := `{"type":"turn_context","payload":{"cwd":"/work/steward","model":"gpt-test"}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100000},"model_context_window":200000}}}` + "\n"
+	if err := os.WriteFile(rollout, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr := runApp(payload(), "hook", "codex-session"); code != exitOK || out != "" || stderr != "" {
+		t.Fatalf("codex-session: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	code, out, _ = runApp("", "status", "--repo", outside, "--events", "0")
+	if code != exitOK || !strings.Contains(out, "Sessions (1)") || !strings.Contains(out, "50%") {
+		t.Fatalf("파일 생성 후 status: code=%d out=%s", code, out)
+	}
+}

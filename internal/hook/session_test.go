@@ -378,3 +378,77 @@ func TestSessionTouchSkipsWorkers(t *testing.T) {
 		t.Fatalf("워커 기록을 못 읽으면 등록 = %+v", list)
 	}
 }
+
+// codexPayload는 Codex lifecycle hook 입력이다. transcript가 nil이면 필드를 null로 보낸다.
+func codexPayload(t *testing.T, id string, transcript any) []byte {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"session_id": id, "transcript_path": transcript, "cwd": "/work/app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// SessionStart 때 transcript가 비었거나 아직 없으면 기록 경로 없이 등록하고, 다음 hook에서 파일이 생기면 채운다.
+// 루트 밖 경로는 있든 없든 등록하지 않는다.
+func TestCodexSessionTouchPendingTranscript(t *testing.T) {
+	env, transcript := sessionEnv(t)
+	root := filepath.Dir(filepath.Dir(transcript))
+	env.cfg.SessionLogRoots = map[string]string{config.CLICodex: root}
+	load := func() (config.Config, error) { return env.cfg, nil }
+	touch := func(raw []byte) {
+		t.Helper()
+		var out bytes.Buffer
+		CodexSessionTouch(bytes.NewReader(raw), &out, load)
+		if out.Len() != 0 {
+			t.Fatalf("hook 출력 = %q", out.String())
+		}
+	}
+	find := func(id string) *state.Session {
+		for _, s := range listSessions(t, env.stateDir) {
+			if s.ID == id {
+				s := s
+				return &s
+			}
+		}
+		return nil
+	}
+
+	for id, tp := range map[string]any{"empty": "", "null": nil} {
+		touch(codexPayload(t, "thread-"+id, tp))
+		if s := find("thread-" + id); s == nil || s.TranscriptPath != "" || s.CLI != config.CLICodex || s.Role != state.SessionRoleManager {
+			t.Fatalf("%s transcript: 세션 = %+v", id, s)
+		}
+	}
+
+	pending := filepath.Join(root, "2026", "12", "rollout-new.jsonl")
+	touch(codexPayload(t, "thread-pending", pending))
+	if s := find("thread-pending"); s == nil || s.TranscriptPath != "" {
+		t.Fatalf("아직 없는 transcript: 세션 = %+v", s)
+	}
+	// 파일이 생긴 뒤의 hook은 60초 안이어도 경로를 채운다(경로가 바뀌면 다시 씀).
+	if err := os.MkdirAll(filepath.Dir(pending), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pending, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	touch(codexPayload(t, "thread-pending", pending))
+	if s := find("thread-pending"); s == nil || s.TranscriptPath != pending {
+		t.Fatalf("파일이 생긴 뒤: 세션 = %+v", s)
+	}
+
+	outsideDir := t.TempDir()
+	existing := filepath.Join(outsideDir, "a.jsonl")
+	if err := os.WriteFile(existing, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	touch(codexPayload(t, "thread-out1", existing))
+	touch(codexPayload(t, "thread-out2", filepath.Join(outsideDir, "new.jsonl")))
+	touch(codexPayload(t, "thread-out3", "relative.jsonl"))
+	for _, id := range []string{"thread-out1", "thread-out2", "thread-out3"} {
+		if s := find(id); s != nil {
+			t.Fatalf("루트 밖 transcript %s가 등록됨: %+v", id, s)
+		}
+	}
+}
