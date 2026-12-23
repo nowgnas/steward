@@ -1,0 +1,217 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/worktree"
+)
+
+func reasonRules(r Risk) []string {
+	out := make([]string, len(r.Reasons))
+	for i, reason := range r.Reasons {
+		out[i] = reason.Rule
+	}
+	return out
+}
+
+func TestAssessRiskSmallChangeWithTestsIsLow(t *testing.T) {
+	r := AssessRisk([]worktree.FileChange{
+		{Path: "internal/report/report.go", Additions: 12, Deletions: 3},
+		{Path: "internal/report/report_test.go", Additions: 20},
+	}, nil)
+	if r.Level != RiskLow || r.Score != 0 || len(r.Reasons) != 0 {
+		t.Fatalf("작은 변경 + 테스트 = 낮음이어야 함: %+v", r)
+	}
+	if r.Files != 2 || r.Lines != 35 || r.TestFiles != 1 || r.CodeFiles != 1 || !r.TestsChanged {
+		t.Fatalf("요약 = %+v", r)
+	}
+	if got := r.Summary(false); got != "낮음 (점수 0): 작은 변경" {
+		t.Fatalf("Summary = %q", got)
+	}
+}
+
+func TestAssessRiskSensitivePathsAreHigh(t *testing.T) {
+	r := AssessRisk([]worktree.FileChange{
+		{Path: "internal/hook/bash.go", Additions: 4},
+		{Path: "internal/hook/bash_test.go", Additions: 4},
+		{Path: ".github/workflows/ci.yml", Additions: 2},
+		{Path: "go.mod", Additions: 1, Deletions: 1},
+		{Path: "go.sum", Additions: 2, Deletions: 2},
+	}, nil)
+	if r.Level != RiskHigh {
+		t.Fatalf("민감 경로 = 높음이어야 함: %+v", r)
+	}
+	if want := []string{RuleSensitiveHook, RuleSensitiveCI, RuleSensitiveDeps}; !slices.Equal(reasonRules(r), want) {
+		t.Fatalf("근거 = %v, want %v", reasonRules(r), want)
+	}
+	if r.Score != 5+5+3 {
+		t.Fatalf("점수 = %d", r.Score)
+	}
+	deps := r.Reasons[2]
+	if deps.Count != 2 || !slices.Equal(deps.Paths, []string{"go.mod", "go.sum"}) {
+		t.Fatalf("의존성 근거 = %+v", deps)
+	}
+	if got := r.Summary(true); got != "high (score 13): hook 2, CI/infra 1, dependencies 2" {
+		t.Fatalf("Summary(en) = %q", got)
+	}
+	if got := r.Summary(false); got != "높음 (점수 13): hook 2개, CI·인프라 1개, 의존성 파일 2개" {
+		t.Fatalf("Summary(ko) = %q", got)
+	}
+}
+
+func TestAssessRiskEachSensitiveCategory(t *testing.T) {
+	for _, tc := range []struct {
+		path, rule string
+	}{
+		{"internal/auth/middleware.go", RuleSensitiveAuth},
+		{"src/LoginController.java", RuleSensitiveAuth},
+		{"app/OAuthToken_store.py", RuleSensitiveAuth},
+		{"web/session-store.ts", RuleSensitiveAuth},
+		{"billing/invoice.go", RuleSensitivePayment},
+		{"src/payments/charge.rb", RuleSensitivePayment},
+		{".husky/pre-commit", RuleSensitiveHook},
+		{"pkg/webhooks/hooks.go", RuleSensitiveHook},
+		{"internal/permissions.go", RuleSensitiveSecurity},
+		{"config/secrets.yaml", RuleSensitiveSecurity},
+		{"certs/server.pem", RuleSensitiveSecurity},
+		{".env.production", RuleSensitiveSecurity},
+		{".gitlab-ci.yml", RuleSensitiveCI},
+		{"deploy/Dockerfile", RuleSensitiveCI},
+		{"web/package-lock.json", RuleSensitiveDeps},
+		{"Cargo.lock", RuleSensitiveDeps},
+		{"db/migrations/0001_init.sql", RuleSensitiveMigrate},
+	} {
+		r := AssessRisk([]worktree.FileChange{{Path: tc.path, Additions: 1}}, nil)
+		if !slices.Contains(reasonRules(r), tc.rule) {
+			t.Errorf("%s: 근거 %v에 %s가 없음", tc.path, reasonRules(r), tc.rule)
+		}
+	}
+	for _, p := range []string{"internal/tokenizer/lex.go", "docs/author.md", "README.md", "cmd/app/payload.go"} {
+		r := AssessRisk([]worktree.FileChange{{Path: p, Additions: 1}}, nil)
+		for _, rule := range reasonRules(r) {
+			if strings.HasPrefix(rule, "sensitive_") {
+				t.Errorf("%s: 민감 경로로 보면 안 됨(%s)", p, rule)
+			}
+		}
+	}
+}
+
+func TestAssessRiskNoTestsAndSize(t *testing.T) {
+	r := AssessRisk([]worktree.FileChange{{Path: "internal/report/report.go", Additions: 30}}, nil)
+	if r.Level != RiskMedium || !slices.Equal(reasonRules(r), []string{RuleNoTestChanges}) {
+		t.Fatalf("테스트 없는 코드 변경 = 보통: %+v", r)
+	}
+	docs := AssessRisk([]worktree.FileChange{{Path: "README.md", Additions: 30}}, nil)
+	if docs.Level != RiskLow {
+		t.Fatalf("문서만 바뀌면 테스트를 요구하지 않음: %+v", docs)
+	}
+	var many []worktree.FileChange
+	for i := range 20 {
+		many = append(many, worktree.FileChange{Path: fmt.Sprintf("pkg/f%d.go", i), Additions: 30})
+		many = append(many, worktree.FileChange{Path: fmt.Sprintf("pkg/f%d_test.go", i), Additions: 30})
+	}
+	big := AssessRisk(many, nil)
+	if big.Level != RiskHigh || !slices.Equal(reasonRules(big), []string{RuleSizeLines, RuleSizeFiles}) || big.Score != 3+2 {
+		t.Fatalf("큰 변경: %+v", big)
+	}
+	bin := AssessRisk([]worktree.FileChange{{Path: "assets/logo.png", Binary: true}}, nil)
+	if bin.BinaryFiles != 1 || bin.Lines != 0 || bin.Level != RiskLow {
+		t.Fatalf("이진 파일: %+v", bin)
+	}
+}
+
+func TestAssessRiskRepoPatterns(t *testing.T) {
+	changes := []worktree.FileChange{
+		{Path: "infra/prod/main.go", Additions: 1},
+		{Path: "infra/prod/main_test.go", Additions: 1},
+		{Path: "docs/x.md", Additions: 1},
+	}
+	if r := AssessRisk(changes, nil); r.Level != RiskLow {
+		t.Fatalf("설정 없으면 낮음: %+v", r)
+	}
+	r := AssessRisk(changes, []string{"infra/**", "*.md", "unused/**"})
+	if r.Level != RiskHigh || !slices.Equal(reasonRules(r), []string{RuleSensitiveRepo}) {
+		t.Fatalf("저장소 설정 반영: %+v", r)
+	}
+	reason := r.Reasons[0]
+	if reason.Count != 3 || !slices.Equal(reason.Patterns, []string{"infra/**", "*.md"}) {
+		t.Fatalf("근거 = %+v", reason)
+	}
+}
+
+func TestAssessRiskCapsPaths(t *testing.T) {
+	var changes []worktree.FileChange
+	for i := range 15 {
+		changes = append(changes, worktree.FileChange{Path: fmt.Sprintf("auth/f%02d.md", i)})
+	}
+	r := AssessRisk(changes, nil)
+	if len(r.Reasons) != 2 || r.Reasons[0].Count != 15 || len(r.Reasons[0].Paths) != maxReasonPaths {
+		t.Fatalf("경로 상한: %+v", r.Reasons)
+	}
+}
+
+func TestPathWords(t *testing.T) {
+	got := pathWords("internal/OAuthToken_store.go")
+	for _, w := range []string{"internal", "o", "auth", "token", "store", "go"} {
+		if !got[w] {
+			t.Errorf("%q 없음: %v", w, got)
+		}
+	}
+	if w := pathWords("JWTValidator.kt"); !w["jwt"] || !w["validator"] {
+		t.Errorf("약어 분리: %v", w)
+	}
+}
+
+// TestAssessWorktreeReadsChangesWithoutContent는 실제 git worktree 기록에서 worktree.Changes로 읽은 변경을
+// 점수화하고, JSON에 파일 내용이 들어가지 않는지 본다.
+func TestAssessWorktreeReadsChangesWithoutContent(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "init")
+	base := git("rev-parse", "HEAD")
+	const secret = "TOP-SECRET-CONTENT"
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yml"), []byte(secret+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	git("commit", "-q", "-m", "ci")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := AssessWorktree(context.Background(), state.Worktree{Path: dir, BaseCommit: base}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Level != RiskHigh || !slices.Equal(reasonRules(r), []string{RuleSensitiveCI, RuleSensitiveDeps}) || r.Files != 2 {
+		t.Fatalf("위험도 = %+v", r)
+	}
+	data, _ := json.Marshal(r)
+	if strings.Contains(string(data), secret) {
+		t.Fatalf("파일 내용이 들어감: %s", data)
+	}
+	if _, err := AssessWorktree(context.Background(), state.Worktree{Path: dir}, nil); err == nil {
+		t.Fatal("기준 커밋이 없으면 오류여야 함")
+	}
+}
