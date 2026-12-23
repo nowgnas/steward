@@ -52,6 +52,9 @@ func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkNoHiddenTracked(ctx, wt.Path); err != nil {
+		return nil, err
+	}
 	out, err := safeGitRaw(ctx, wt.Path, "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
 		"--no-renames", "--numstat", "-z", base, "--")
 	if err != nil {
@@ -96,6 +99,45 @@ func changeBase(ctx context.Context, wt state.Worktree) (string, error) {
 		return "", fmt.Errorf("기록된 기준 커밋(%s)을 저장소에서 찾지 못해 변경을 확인할 수 없습니다", wt.BaseCommit)
 	}
 	return base, nil
+}
+
+// checkNoHiddenTracked는 git diff가 작업 트리 변경을 보지 않는 추적 파일이 있으면 오류(변경 확인 못 함)다.
+// assume-unchanged·skip-worktree 표시(update-index)가 붙은 파일은 작업 트리에서 바꿔도 diff에 나오지 않고,
+// diff에 이 표시를 무시하는 옵션이 없다. 바뀐 것처럼 세면 워커가 테스트 파일에 표시를 붙여 테스트 변경을
+// 꾸밀 수 있으므로 세지 않고 확인 못 함으로 둔다. sparse checkout처럼 작업 트리에 없는 skip-worktree 파일은
+// 정상이라 건너뛴다.
+func checkNoHiddenTracked(ctx context.Context, dir string) error {
+	out, err := safeGitRaw(ctx, dir, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	n := hiddenTrackedCount(out, func(rel string) bool {
+		_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
+		return err == nil
+	})
+	if n > 0 {
+		return fmt.Errorf("추적 파일 %d개에 assume-unchanged·skip-worktree 표시가 있어 변경을 확인할 수 없습니다", n)
+	}
+	return nil
+}
+
+// hiddenTrackedCount는 `git ls-files -v -z` 출력(태그 글자, 공백, 경로)에서 diff가 작업 트리를 보지 않는 파일
+// 수를 센다. 소문자 태그는 assume-unchanged, S·s는 skip-worktree다(skip-worktree는 작업 트리에 있을 때만).
+func hiddenTrackedCount(out string, exists func(rel string) bool) int {
+	n := 0
+	for _, entry := range strings.Split(out, "\x00") {
+		if len(entry) < 3 || entry[1] != ' ' {
+			continue
+		}
+		tag, rel := entry[0], entry[2:]
+		switch {
+		case tag >= 'a' && tag <= 'z':
+			n++
+		case tag == 'S' && exists(rel):
+			n++
+		}
+	}
+	return n
 }
 
 // parseNumstat은 `git diff --numstat -z --no-renames` 출력(추가\t삭제\t경로\0)을 읽는다.

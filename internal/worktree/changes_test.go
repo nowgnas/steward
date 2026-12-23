@@ -203,6 +203,35 @@ func TestChangesIgnoresReplaceRefs(t *testing.T) {
 	}
 }
 
+// TestChangesHiddenTrackedFiles는 워커가 assume-unchanged·skip-worktree 표시로 추적 파일 변경을 diff에서
+// 숨기면 변경 확인 못 함(오류)이 되는지 본다.
+func TestChangesHiddenTrackedFiles(t *testing.T) {
+	for _, flag := range []string{"--assume-unchanged", "--skip-worktree"} {
+		t.Run(flag, func(t *testing.T) {
+			repo := newRepo(t, "main")
+			m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+			res, err := m.Create(context.Background(), "job")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(res.Path, "README.md"), "changed\n")
+			run(t, res.Path, "update-index", flag, "README.md")
+			wt := state.Worktree{Path: res.Path, Base: res.Base, BaseRef: res.BaseRef, BaseCommit: res.BaseCommit}
+			if got, err := Changes(context.Background(), wt); err == nil {
+				t.Fatalf("표시로 숨긴 변경을 확인한 것으로 봄: %+v", got)
+			}
+		})
+	}
+}
+
+func TestHiddenTrackedCount(t *testing.T) {
+	out := "H a.go\x00h b.go\x00S c.go\x00S gone.go\x00s d.go\x00H with space.go\x00\x00"
+	exists := func(rel string) bool { return rel != "gone.go" }
+	if got := hiddenTrackedCount(out, exists); got != 3 {
+		t.Fatalf("숨은 파일 수 = %d, want 3(b.go, c.go, d.go)", got)
+	}
+}
+
 func TestParseNumstat(t *testing.T) {
 	got, err := parseNumstat("3\t1\ta.go\x00-\t-\tlogo.png\x000\t0\twith\ttab.txt\x002\t0\tline\nbreak.txt\x00\x00")
 	if err != nil {
