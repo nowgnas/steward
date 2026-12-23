@@ -40,7 +40,7 @@ var (
 // 변경(스테이징 여부 무관), 무시되지 않은 미추적 파일을 모두 담는다. 서브모듈은 보지 않는다.
 //
 // 워커가 저장소 설정을 바꿀 수 있으므로 git은 safegit 방식(외부 diff·textconv·filter·fsmonitor·훅·원격 전송
-// 끔)으로만 실행한다. 기준은 기록된 기준 커밋(BaseCommit)이다(changeBase).
+// 끔)으로, replace ref를 따르지 않고 실행한다. 기준은 기록된 기준 커밋(BaseCommit)이다(changeBase).
 func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 	if wt.Path == "" {
 		return nil, errors.New("worktree 경로가 기록에 없습니다")
@@ -202,7 +202,8 @@ func countUntrackedLines(root, rel string, budget *untrackedBudget) (int, bool) 
 func safeGitRaw(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	env := safegit.Env(isolatedEnv())
+	// replace ref(git replace)를 따르면 워커가 기준 커밋을 다른 커밋으로 바꿔치기해 변경을 숨길 수 있다.
+	env := append(safegit.Env(isolatedEnv()), "GIT_NO_REPLACE_OBJECTS=1")
 	global, err := safegit.GlobalArgs(ctx, "git", []string{dir}, env)
 	if err != nil {
 		return "", err

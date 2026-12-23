@@ -183,6 +183,26 @@ func TestChangesWithoutBaseCommit(t *testing.T) {
 	}
 }
 
+// TestChangesIgnoresReplaceRefs는 워커가 기준 커밋을 지금 HEAD로 바꿔치기하는 replace ref를 심어도
+// 변경을 세는지 본다.
+func TestChangesIgnoresReplaceRefs(t *testing.T) {
+	repo := newRepo(t, "main")
+	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	res, err := m.Create(context.Background(), "job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, res.Path, "app.go", "package app\n")
+	run(t, res.Path, "replace", res.BaseCommit, "HEAD")
+	if out := run(t, res.Path, "diff", "--name-only", res.BaseCommit); strings.TrimSpace(out) != "" {
+		t.Skipf("이 git은 replace ref를 따르지 않아 대조할 수 없음: %q", out)
+	}
+	got := changesByPath(t, state.Worktree{Path: res.Path, Base: res.Base, BaseRef: res.BaseRef, BaseCommit: res.BaseCommit})
+	if _, ok := got["app.go"]; !ok || len(got) != 1 {
+		t.Fatalf("replace ref 뒤 변경 = %+v", got)
+	}
+}
+
 func TestParseNumstat(t *testing.T) {
 	got, err := parseNumstat("3\t1\ta.go\x00-\t-\tlogo.png\x000\t0\twith\ttab.txt\x002\t0\tline\nbreak.txt\x00\x00")
 	if err != nil {
