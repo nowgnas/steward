@@ -22,8 +22,14 @@ func TestCheckEvidence(t *testing.T) {
 		mismatch bool
 	}{
 		{"코드·테스트 변경, 검증 기록 있음 → 확인됨",
-			EvidenceInput{Result: ResultDone, Evidence: "go test ./... ok", Changes: []worktree.FileChange{code, test}, VerificationRecorded: true},
+			EvidenceInput{Result: ResultDone, Evidence: "go test ./... ok", Changes: []worktree.FileChange{code, test}, RecordedCommands: []string{"go test"}},
 			nil, true, false},
+		{"기록의 명령이 근거의 명령과 다름 → 확인 못 함",
+			EvidenceInput{Result: ResultDone, Evidence: "go test ./... ok", Changes: []worktree.FileChange{code, test}, RecordedCommands: []string{"make test"}},
+			[]string{FindingEvidenceUnrecorded}, false, false},
+		{"명령 없는 검증 개입 기록은 어떤 명령도 확인하지 않음",
+			EvidenceInput{Result: ResultDone, Evidence: "go test ./... ok", Changes: []worktree.FileChange{code, test}, UnspecifiedRecord: true},
+			[]string{FindingEvidenceUnrecorded}, false, false},
 		{"근거의 검증이 기록에 없음 → 확인 못 함(불일치 아님)",
 			EvidenceInput{Result: ResultDone, Evidence: "go test ./... ok", Changes: []worktree.FileChange{code, test}},
 			[]string{FindingEvidenceUnrecorded}, false, false},
@@ -66,6 +72,20 @@ func TestCheckEvidence(t *testing.T) {
 		Commands: []string{"go test"}, Findings: []string{FindingEvidenceUnrecorded}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("통계 = %+v, want %+v", got, want)
+	}
+	// 근거의 명령 중 일부만 기록에 있으면 그 명령만 확인됨으로 남긴다.
+	got = CheckEvidence(EvidenceInput{Result: ResultDone, Evidence: "go test ./... ok, make e2e ok", Changes: []worktree.FileChange{code, test},
+		RecordedCommands: []string{"go vet", "go test"}, UnspecifiedRecord: true})
+	if strings.Join(got.CommandsConfirmed, ",") != "go test" || got.CommandsRecorded || !got.VerificationUnspecified ||
+		strings.Join(got.Findings, ",") != FindingEvidenceUnrecorded || strings.Join(ConfirmedCommands(got), ",") != "go test" {
+		t.Fatalf("일부 확인 = %+v", got)
+	}
+	// 명령별 확인 전 기록(CommandsRecorded만 있음)은 모든 명령을 확인한 것으로 읽는다.
+	if got := ConfirmedCommands(&state.EvidenceCheck{Commands: []string{"go test", "go vet"}, CommandsRecorded: true}); strings.Join(got, ",") != "go test,go vet" {
+		t.Fatalf("이전 기록 = %v", got)
+	}
+	if ConfirmedCommands(nil) != nil || ConfirmedCommands(&state.EvidenceCheck{Commands: []string{"go test"}}) != nil {
+		t.Fatal("확인 안 된 기록은 비어야 함")
 	}
 	if EvidenceMismatch(nil) {
 		t.Fatal("대조 결과가 없으면 불일치가 아님")

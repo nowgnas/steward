@@ -115,10 +115,14 @@ func TestEvidenceCheckAttention(t *testing.T) {
 		Findings: []string{worker.FindingChangesUnknown, worker.FindingEvidenceUnrecorded}}
 	confirmed := &state.EvidenceCheck{ChangesKnown: true, ChangedFiles: 2, TestFilesChanged: 1, Additions: 3,
 		Commands: []string{"go test"}, CommandsRecorded: true}
+	partial := &state.EvidenceCheck{ChangesKnown: true, ChangedFiles: 2, TestFilesChanged: 1, Additions: 3,
+		Commands: []string{"go test", "make e2e"}, CommandsConfirmed: []string{"go test"}, VerificationUnspecified: true,
+		Findings: []string{worker.FindingEvidenceUnrecorded}}
 	s := Snapshot{GeneratedAt: at, Attention: []Attention{}, Workers: []Worker{
 		workerView(state.Worker{Slug: "mismatch", Status: worker.StatusRunning, CLI: "codex", UpdatedAt: at, CreatedAt: at, LastRun: done(mismatch)}, at, 0, nil),
 		workerView(state.Worker{Slug: "unverified", Status: worker.StatusRunning, CLI: "codex", UpdatedAt: at, CreatedAt: at, LastRun: done(unverified)}, at, 0, nil),
 		workerView(state.Worker{Slug: "confirmed", Status: worker.StatusRunning, CLI: "codex", UpdatedAt: at, CreatedAt: at, LastRun: done(confirmed)}, at, 0, nil),
+		workerView(state.Worker{Slug: "partial", Status: worker.StatusRunning, CLI: "codex", UpdatedAt: at, CreatedAt: at, LastRun: done(partial)}, at, 0, nil),
 	}}
 	s.buildAttention(nil, at, hintInput{})
 	if len(s.Attention) != 1 || s.Attention[0].Kind != AttentionRunResult || s.Attention[0].Slug != "mismatch" {
@@ -135,6 +139,7 @@ func TestEvidenceCheckAttention(t *testing.T) {
 	for _, want := range []string{
 		"last run unverified: exit 0 · result done (worker-reported) · evidence: go test ok · check: changes unreadable (unverified) · evidence commands not in records (unverified)",
 		"last run confirmed: exit 0 · result done (worker-reported) · evidence: go test ok · check: 2 files (1 test) +3 -0 · verification recorded (go test) · no mismatches",
+		"last run partial: exit 0 · result done (worker-reported) · evidence: go test ok · check: 2 files (1 test) +3 -0 · verification recorded (go test) · verification intervention recorded (command unspecified) · evidence commands not in records (unverified)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("출력에 %q 없음:\n%s", want, got)

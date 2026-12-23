@@ -66,8 +66,14 @@ type EvidenceCheck struct {
 	Deletions        int  `json:"deletions"`
 	// Commands는 evidence에서 찾은 검증 명령 이름(go test, make test 등)이다.
 	Commands []string `json:"commands,omitempty"`
-	// CommandsRecorded는 Commands가 있을 때 기록(events.jsonl)에서 이 실행 중의 검증 실행을 찾았는지다.
+	// CommandsRecorded는 Commands가 있을 때 그 모든 명령을 이 실행 중의 검증 기록(events.jsonl)에서 찾았는지다.
 	CommandsRecorded bool `json:"commandsRecorded,omitempty"`
+	// CommandsConfirmed는 Commands 중 이 실행 중의 검증 기록에서 찾은 명령이다(기록 메모에 같은 명령 이름이 있음).
+	// 이 필드 전 기록에는 없다(그때는 CommandsRecorded가 참이면 모든 명령을 확인한 것으로 읽음).
+	CommandsConfirmed []string `json:"commandsConfirmed,omitempty"`
+	// VerificationUnspecified는 이 실행 중 명령 이름을 알 수 없는 검증 기록(메모 없는 worker intervene --kind test 등)이
+	// 있었는지다. 어떤 명령을 확인했는지 모르므로 Commands의 확인에는 쓰지 않는다.
+	VerificationUnspecified bool `json:"verificationUnspecified,omitempty"`
 	// Findings는 불일치·확인 못 함 항목의 코드다(worker.Finding* 상수).
 	Findings []string `json:"findings,omitempty"`
 }

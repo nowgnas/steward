@@ -900,7 +900,9 @@ func (a app) reportRunResult(w io.Writer, slugs []string, res worker.Result) {
 // "확인 못 함" 항목으로 남긴다.
 //
 // 지금 steward가 남기는 검증 실행 기록은 관리 쪽이 대신 검증했다는 worker intervene --kind test뿐이다.
-// 워커가 실행한 명령은 기록하지 않으므로, 근거에 적힌 검증은 대개 "기록에 없음(확인 못 함)"이 된다.
+// 그 메모(--note)에 적힌 검증 명령 이름만 근거의 같은 이름 명령을 확인한 것으로 본다. 메모에 명령이 없는 기록은
+// "검증 개입 기록 있음(명령 미확인)"으로만 표시한다. 워커가 실행한 명령은 기록하지 않으므로, 근거에 적힌 검증은
+// 대개 "기록에 없음(확인 못 함)"이 된다.
 func (a app) checkEvidence(cfg config.Config, rec state.Worktree, slugs []string, res worker.Result, since state.EventMark) *state.EvidenceCheck {
 	in := worker.EvidenceInput{Result: res.Result, Evidence: res.Report.Evidence}
 	in.Changes, in.ChangesErr = worktree.Changes(context.Background(), rec)
@@ -912,9 +914,14 @@ func (a app) checkEvidence(cfg config.Config, rec state.Worktree, slugs []string
 		fmt.Fprintf(a.stderr, "steward: 경고: 근거 대조용 이벤트 기록을 읽지 못했습니다: %v\n", err)
 	}
 	for _, e := range events {
-		if e.Type == state.EventWorkerIntervened && e.Kind == "test" && slices.Contains(slugs, e.Slug) {
-			in.VerificationRecorded = true
+		if e.Type != state.EventWorkerIntervened || e.Kind != "test" || !slices.Contains(slugs, e.Slug) {
+			continue
 		}
+		cmds := worker.VerificationCommands(e.Detail)
+		if len(cmds) == 0 {
+			in.UnspecifiedRecord = true
+		}
+		in.RecordedCommands = append(in.RecordedCommands, cmds...)
 	}
 	return worker.CheckEvidence(in)
 }
@@ -932,8 +939,11 @@ func (a app) reportEvidenceCheck(w io.Writer, slugs []string, c *state.EvidenceC
 	if c.ChangesKnown {
 		parts = append(parts, fmt.Sprintf("변경 %d파일(테스트 %d) +%d −%d", c.ChangedFiles, c.TestFilesChanged, c.Additions, c.Deletions))
 	}
-	if len(c.Commands) > 0 && c.CommandsRecorded {
-		parts = append(parts, "근거의 검증 기록 있음("+strings.Join(c.Commands, ", ")+")")
+	if confirmed := worker.ConfirmedCommands(c); len(confirmed) > 0 {
+		parts = append(parts, "근거의 검증 기록 있음("+strings.Join(confirmed, ", ")+")")
+	}
+	if c.VerificationUnspecified {
+		parts = append(parts, "검증 개입 기록 있음(명령 미확인)")
 	}
 	for _, f := range c.Findings {
 		parts = append(parts, worker.FindingLabel(f))

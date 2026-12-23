@@ -3,6 +3,7 @@ package worker
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nowgnas/steward/internal/state"
@@ -66,6 +67,21 @@ func ShouldCheckEvidence(result string) bool {
 	return result == ResultDone || result == ResultPartial
 }
 
+// ConfirmedCommands는 근거의 검증 명령 중 기록으로 확인한 것이다. 명령별 확인(CommandsConfirmed) 전 기록은
+// CommandsRecorded가 참이면 모든 명령을 확인한 것으로 읽는다.
+func ConfirmedCommands(c *state.EvidenceCheck) []string {
+	if c == nil {
+		return nil
+	}
+	if len(c.CommandsConfirmed) > 0 {
+		return c.CommandsConfirmed
+	}
+	if c.CommandsRecorded {
+		return c.Commands
+	}
+	return nil
+}
+
 // EvidenceInput은 CheckEvidence의 입력이다.
 type EvidenceInput struct {
 	Result   string
@@ -73,8 +89,12 @@ type EvidenceInput struct {
 	// Changes는 기준 브랜치 대비 변경 파일이다. ChangesErr가 있으면 쓰지 않는다.
 	Changes    []worktree.FileChange
 	ChangesErr error
-	// VerificationRecorded는 이 실행 동안 기록(events.jsonl)에 검증 실행이 남았는지다.
-	VerificationRecorded bool
+	// RecordedCommands는 이 실행 동안 기록(events.jsonl)에 남은 검증 개입(worker intervene --kind test)의 메모에서
+	// 찾은 검증 명령 이름이다. 근거의 명령은 여기 있는 것만 확인됨으로 본다.
+	RecordedCommands []string
+	// UnspecifiedRecord는 이 실행 동안 명령 이름을 알 수 없는(메모 없음·메모에 명령 없음) 검증 개입 기록이
+	// 있었는지다. 어떤 명령도 확인한 것으로 보지 않고 표시만 한다.
+	UnspecifiedRecord bool
 }
 
 // CheckEvidence는 모델 호출 없이 결정적 규칙으로 근거를 대조한다. 파일 이름은 결과에 남기지 않는다.
@@ -108,8 +128,14 @@ func CheckEvidence(in EvidenceInput) *state.EvidenceCheck {
 		findings = append(findings, FindingNoEvidence)
 	}
 	c.Commands = VerificationCommands(in.Evidence)
+	c.VerificationUnspecified = in.UnspecifiedRecord
 	if len(c.Commands) > 0 {
-		c.CommandsRecorded = in.VerificationRecorded
+		for _, cmd := range c.Commands {
+			if slices.Contains(in.RecordedCommands, cmd) {
+				c.CommandsConfirmed = append(c.CommandsConfirmed, cmd)
+			}
+		}
+		c.CommandsRecorded = len(c.CommandsConfirmed) == len(c.Commands)
 		if !c.CommandsRecorded {
 			findings = append(findings, FindingEvidenceUnrecorded)
 		}

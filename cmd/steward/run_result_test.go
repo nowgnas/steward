@@ -235,6 +235,19 @@ echo 'STEWARD_RESULT: {"status":"done","evidence":"go test ./... ok"}'`)
 		t.Fatalf("worker list --json:\n%s", out)
 	}
 
+	// 이 실행 동안의 검증 개입 기록이 근거와 다른 명령이거나 명령을 적지 않았으면 근거의 명령을 확인한 것으로 보지 않는다.
+	other := fmt.Sprintf(`printf '%%s\n' '{"version":1,"at":"%s","type":"worker_intervened","slug":"job","kind":"test","detail":"make lint 통과"}' '{"version":1,"at":"%s","type":"worker_intervened","slug":"job","kind":"test"}' >> '%s'
+`, now.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), events)
+	stderr = runWorker(now, other+`echo 'STEWARD_RESULT: {"status":"done","evidence":"go test ./... ok, make lint ok"}'`)
+	c = lastRun().EvidenceCheck
+	if c == nil || c.CommandsRecorded || strings.Join(c.CommandsConfirmed, ",") != "make lint" || !c.VerificationUnspecified ||
+		strings.Join(c.Findings, ",") != worker.FindingEvidenceUnrecorded {
+		t.Fatalf("다른 명령·명령 없는 기록: evidenceCheck = %+v", c)
+	}
+	if !strings.Contains(stderr, "근거의 검증 기록 있음(make lint) · 검증 개입 기록 있음(명령 미확인) · 근거에 적힌 검증이 기록에 없음(확인 못 함)") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+
 	// 이전 실행 전에 남은 검증 기록은 이번 실행의 근거로 보지 않는다.
 	stderr = runWorker(fixedNow.Add(3*time.Minute), `echo 'STEWARD_RESULT: {"status":"partial","evidence":"make test"}'`)
 	if c = lastRun().EvidenceCheck; c == nil || c.CommandsRecorded || strings.Join(c.Findings, ",") != worker.FindingEvidenceUnrecorded {

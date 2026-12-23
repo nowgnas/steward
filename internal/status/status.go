@@ -422,8 +422,11 @@ func evidenceCheckSummary(c *state.EvidenceCheck) string {
 	if c.ChangesKnown {
 		parts = append(parts, fmt.Sprintf("%d files (%d test) +%d -%d", c.ChangedFiles, c.TestFilesChanged, c.Additions, c.Deletions))
 	}
-	if len(c.Commands) > 0 && c.CommandsRecorded {
-		parts = append(parts, "verification recorded ("+strings.Join(c.Commands, ", ")+")")
+	if confirmed := worker.ConfirmedCommands(c); len(confirmed) > 0 {
+		parts = append(parts, "verification recorded ("+strings.Join(confirmed, ", ")+")")
+	}
+	if c.VerificationUnspecified {
+		parts = append(parts, "verification intervention recorded (command unspecified)")
 	}
 	for _, f := range c.Findings {
 		text, ok := evidenceFindingText[f]
