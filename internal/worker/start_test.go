@@ -145,6 +145,71 @@ func TestReadPrompt(t *testing.T) {
 	}
 }
 
+func TestReadPromptPaths(t *testing.T) {
+	state, notes := notesFixture(t)
+	file := write(t, filepath.Join(notes, "job", "task.md"), "작업 지시문\n")
+	wantReal, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", state)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(cwd); err != nil {
+			t.Error(err)
+		}
+	})
+	// notes/는 한 번만 뗀다. notes/notes/...는 notes 폴더 아래의 notes/...다.
+	if err := os.MkdirAll(filepath.Join(notes, "notes", "job"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nested := write(t, filepath.Join(notes, "notes", "job", "task.md"), "중첩 지시문")
+	for _, path := range []string{"job/task.md", "notes/job/task.md", file, "~/notes/job/task.md"} {
+		t.Run(path, func(t *testing.T) {
+			text, real, err := ReadPrompt(notes, path)
+			if err != nil || text != "작업 지시문" || real != wantReal {
+				t.Fatalf("text=%q real=%q err=%v", text, real, err)
+			}
+		})
+	}
+	// notes 폴더 자체가 링크여도 실제 절대 경로와 상대 경로를 모두 받는다.
+	notesLink := filepath.Join(state, "linked-notes")
+	if err := os.Symlink(notes, notesLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, filepath.Join(notes, "inside.md")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"job/task.md", "inside.md", wantReal} {
+		if text, real, err := ReadPrompt(notesLink, path); err != nil || text != "작업 지시문" || real != wantReal {
+			t.Errorf("notes 링크(%s): text=%q real=%q err=%v", path, text, real, err)
+		}
+	}
+	if text, _, err := ReadPrompt(notes, "notes/notes/job/task.md"); err != nil || text != "중첩 지시문" {
+		t.Fatalf("앞의 notes/ 하나만 제거해야 함(%s): text=%q err=%v", nested, text, err)
+	}
+	write(t, filepath.Join(state, "x"), "외부 지시문")
+	if err := os.Symlink(filepath.Join(state, "x"), filepath.Join(notes, "outside.md")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"../x", "notes/../x", "../missing", "outside.md", "notes/outside.md", ".", "notes/", notes} {
+		if _, _, err := ReadPrompt(notes, path); !errors.Is(err, ErrPromptOutsideNotes) {
+			t.Errorf("%s: err=%v", path, err)
+		}
+	}
+	_, _, err = ReadPrompt(notes, "job/missing.md")
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(notes, "job", "missing.md")) ||
+		!strings.Contains(err.Error(), "상대 경로는 notes 폴더 기준") {
+		t.Errorf("찾은 경로와 기준 안내가 필요함: %v", err)
+	}
+}
+
 // TestTabCommand는 탭 명령이 지시문을 인용하지 않고 파일에서 읽으며 worker run으로 감싸는지 확인한다.
 func TestTabCommand(t *testing.T) {
 	argv, idx, _ := StartArgv("codex", ModeTerminal, "gpt-6.1-sol", "지시문 '본문'\n둘째 줄", nil)

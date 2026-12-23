@@ -295,13 +295,13 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 steward wt create fix-login
 steward worker add fix-login --cli codex                 # --model을 비우면 route 추천 모델(gpt-6.1-sol)
 # 관리 세션이 Write 도구로 ~/.local/state/steward/notes/fix-login/task.md 작성
-steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md --dry-run
-steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md            # headless(기본)
-steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md --mode terminal
+steward worker start fix-login --prompt-file fix-login/task.md --dry-run
+steward worker start fix-login --prompt-file fix-login/task.md            # headless(기본)
+steward worker start fix-login --prompt-file fix-login/task.md --mode terminal
 ```
 
 - **입력:** 워커 기록(`worker add`)의 `cli`·`model`·`worktree`를 씁니다. `model`이 비면 route 추천 모델(설정 `models`가 있으면 그 값)을 씁니다. claude·codex만 띄울 수 있고, 대기·완료 상태 워커는 띄우지 않습니다. 메인 체크아웃·기록 없는 worktree는 `worker run`과 같이 거부합니다.
-- **지시문 파일:** 심볼릭 링크를 푼 실제 경로가 상태 폴더 `notes/` 아래인 일반 파일만 받습니다(밖이면 사용법 오류 2). 100KiB 이하 UTF-8 텍스트이고 앞뒤 공백은 지웁니다. `-`로 시작하면 CLI가 옵션으로 읽으므로 거부합니다.
+- **지시문 파일:** 상대 경로는 cwd와 관계없이 상태 폴더 `notes/` 기준입니다. `fix-login/task.md`와 `notes/fix-login/task.md`는 같은 파일이며, 절대 경로와 따옴표로 감싼 `~/` 경로도 받습니다. 심볼릭 링크를 푼 실제 경로가 상태 폴더 `notes/` 아래인 일반 파일만 받습니다(밖이면 사용법 오류 2). 100KiB 이하 UTF-8 텍스트이고 앞뒤 공백은 지웁니다. `-`로 시작하면 CLI가 옵션으로 읽으므로 거부합니다.
 - **headless(기본):** `worker run`과 같은 경로(명령·실행 파일 확인, 한도·모델 오류 감지, PID·이벤트 기록)로 실행하고 워커의 stdout·stderr는 상태 폴더 `logs/<slug>.log`(권한 600, 이어 쓰기)에 남깁니다. stdin은 비워 둡니다. 끝날 때까지 기다리고 워커의 종료 코드를 돌려줍니다(관리 세션은 Bash를 백그라운드로 실행).
   - codex: `codex exec -m <모델> --sandbox workspace-write <지시문>`
   - claude: `claude -p <지시문> --model <모델> --permission-mode acceptEdits --session-id <uuid> --allowedTools <목록>` (지시문을 `-p` 바로 뒤에 둬 `--allowedTools`·`--add-dir` 같은 가변 인자 옵션에 먹히지 않게 함)
@@ -320,7 +320,7 @@ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-lo
 - **`--dry-run`:** 워커를 실행하거나 파일을 쓰지 않고(`workers.json`의 세션 id도 쓰지 않음) 모델 출처, 넘길 세션 id(`세션:` 줄. codex는 실행 후 자동 기록 안내), 덧붙일 추가 쓰기 경로(`쓰기:` 줄, `workerWritableDirs`의 명령은 실행함)·git 쓰기 경로(`git:` 줄), 덧붙일 허용 도구와 출처(`tools:` 줄, 기본값 또는 설정. 넓은 설정 항목은 그 아래 `경고:` 줄), 조립된 명령만 출력합니다.
 
 ```text
-$ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-login/task.md --dry-run
+$ steward worker start fix-login --prompt-file fix-login/task.md --dry-run
 워커:     fix-login (codex)
 모델:     gpt-6.1-sol (출처: route 추천(default))
 worktree: /Users/me/work/app-wt/fix-login
@@ -335,7 +335,7 @@ tools:    codex headless에는 허용 도구를 덧붙이지 않습니다
 ...'
 ```
 
-`steward-open worker <slug> --prompt-file <경로> [--dry-run]`은 `steward worker start --mode terminal`을 부릅니다(CLI는 워커 기록에서 읽음).
+`steward-open worker <slug> --prompt-file <slug>/task.md [--dry-run]`은 `steward worker start --mode terminal`을 부릅니다(CLI는 워커 기록에서 읽음).
 
 ### worker run
 
@@ -408,7 +408,7 @@ Cursor CLI(`cursor-agent`)를 네 번째 워커 CLI `cursor`로 씁니다. Curso
 
 ```sh
 steward worker add fix-x --cli cursor --model gpt-6.2-sol-high --worktree <경로>
-steward worker start fix-x --prompt-file <notes/ 아래 지시문>
+steward worker start fix-x --prompt-file fix-x/task.md
 cursor-agent --list-models   # 쓸 수 있는 모델 이름
 ```
 
