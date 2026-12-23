@@ -1,0 +1,146 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nowgnas/steward/internal/state"
+)
+
+// statusGates는 status --json의 Attention 중 리뷰 게이트 slug와 reviewGates의 닫힘 이유를 돌려준다.
+func statusGates(t *testing.T, now time.Time) (attention []string, closed map[string]string) {
+	t.Helper()
+	code, out, stderr := runAt(now, "status", "--json", "--repo", t.TempDir())
+	if code != exitOK {
+		t.Fatalf("status: %d %s", code, stderr)
+	}
+	var s struct {
+		Attention []struct {
+			Kind, Slug string
+		} `json:"attention"`
+		ReviewGates []struct {
+			Slug, Closed, Reason string
+		} `json:"reviewGates"`
+	}
+	if err := json.Unmarshal([]byte(out), &s); err != nil {
+		t.Fatal(err)
+	}
+	closed = map[string]string{}
+	for _, a := range s.Attention {
+		if a.Kind == "review_gate" {
+			attention = append(attention, a.Slug)
+		}
+	}
+	for _, g := range s.ReviewGates {
+		closed[g.Slug] = g.Closed + "|" + g.Reason
+	}
+	return attention, closed
+}
+
+// TestReviewDismiss는 이슈 #54의 사람 결정 경로를 확인한다: 불통과 판정만 사유와 함께 닫을 수 있고, 닫으면 Attention에서
+// 빠지지만 통과로 바뀌지 않으며(reviewGates에 dismissed와 사유), 새 불통과는 다시 Attention에 오른다.
+func TestReviewDismiss(t *testing.T) {
+	workerEnv(t) // worktree job이 있는 저장소
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "job", "--cli", "claude"); code != exitOK {
+		t.Fatalf("worker add: %d %s", code, stderr)
+	}
+	// 판정 전: 닫을 것이 없다.
+	if code, _, stderr := runAt(fixedNow, "review", "dismiss", "--slug", "job", "--reason", "x"); code != exitError || !strings.Contains(stderr, "닫을 리뷰 게이트") {
+		t.Fatalf("판정 없음: %d %q", code, stderr)
+	}
+	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus")
+	if code, _, _ := runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet"); code != exitCheckFail {
+		t.Fatalf("불통과여야 함: %d", code)
+	}
+	// 사용법 오류: 사유 없음·공백뿐·너무 김·잘못된 slug·위치 인자.
+	for _, args := range [][]string{
+		{"--slug", "job"},
+		{"--slug", "job", "--reason", "   "},
+		{"--slug", "job", "--reason", strings.Repeat("가", maxDismissReason+1)},
+		{"--slug", "Bad Slug", "--reason", "x"},
+		{"--slug", "job", "--reason", "x", "extra"},
+	} {
+		if code, _, _ := runAt(fixedNow, append([]string{"review", "dismiss"}, args...)...); code != exitUsage {
+			t.Errorf("%v: 사용법 오류여야 함: %d", args, code)
+		}
+	}
+	later := fixedNow.Add(time.Minute)
+	if att, _ := statusGates(t, later); strings.Join(att, ",") != "job" {
+		t.Fatalf("dismiss 전 attention = %v", att)
+	}
+	code, out, _ := runAt(later, "review", "dismiss", "--slug", "job", "--reason", "  사용자가 리뷰를\n직접 하기로 함 ", "--json")
+	var res struct {
+		Slug, Result, Reason string
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil || code != exitOK || res.Result != "failed" || res.Reason != "사용자가 리뷰를 직접 하기로 함" {
+		t.Fatalf("dismiss: %d %q", code, out)
+	}
+	att, closed := statusGates(t, later.Add(time.Minute))
+	if len(att) != 0 || closed["job"] != "dismissed|사용자가 리뷰를 직접 하기로 함" {
+		t.Fatalf("dismiss 뒤: attention=%v gates=%v", att, closed)
+	}
+	// 새 불통과는 다시 Attention에 오른다.
+	if code, _, _ := runAt(later.Add(2*time.Minute), "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet"); code != exitCheckFail {
+		t.Fatal("두 번째 check")
+	}
+	if att, _ := statusGates(t, later.Add(3*time.Minute)); strings.Join(att, ",") != "job" {
+		t.Fatalf("새 불통과는 다시 열려야 함: %v", att)
+	}
+	// 통과 뒤에는 닫을 것이 없다.
+	runAt(later.Add(4*time.Minute), "review", "check", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol")
+	if code, _, _ := runAt(later.Add(5*time.Minute), "review", "dismiss", "--slug", "job", "--reason", "x"); code != exitError {
+		t.Fatalf("통과 뒤 dismiss는 오류: %d", code)
+	}
+	evs, err := state.Open(os.Getenv("STEWARD_STATE_DIR")).ListEvents(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range evs {
+		if e.Type == state.EventReviewDismissed {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("review_dismissed 이벤트 %d개", n)
+	}
+}
+
+// TestWorkerDoneRemoveKeepsWorktree는 #54 수용 기준: 완료한 워커의 기록을 지워도 worktree와 미커밋 변경은 그대로이고,
+// 그 워커의 지난 리뷰 게이트 불통과는 Attention에서 빠진다.
+func TestWorkerDoneRemoveKeepsWorktree(t *testing.T) {
+	wt, _ := workerEnv(t)
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "job", "--cli", "claude"); code != exitOK {
+		t.Fatalf("worker add: %d %s", code, stderr)
+	}
+	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus")
+	runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet")
+	dirty := filepath.Join(wt, "uncommitted.txt")
+	if err := os.WriteFile(dirty, []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t1 := fixedNow.Add(time.Minute)
+	if code, _, stderr := runAt(t1, "worker", "update", "job", "--status", "done"); code != exitOK {
+		t.Fatalf("done: %d %s", code, stderr)
+	}
+	if att, closed := statusGates(t, t1); len(att) != 0 || !strings.HasPrefix(closed["job"], "worker_done|") {
+		t.Fatalf("done 뒤: %v %v", att, closed)
+	}
+	if code, _, stderr := runAt(t1.Add(time.Minute), "worker", "remove", "job"); code != exitOK {
+		t.Fatalf("remove: %d %s", code, stderr)
+	}
+	if att, closed := statusGates(t, t1.Add(2*time.Minute)); len(att) != 0 || !strings.HasPrefix(closed["job"], "worker_removed|") {
+		t.Fatalf("remove 뒤: %v %v", att, closed)
+	}
+	if data, err := os.ReadFile(dirty); err != nil || string(data) != "keep me\n" {
+		t.Fatalf("미커밋 파일이 남아야 함: %v %q", err, data)
+	}
+	if out, err := exec.Command("git", "-C", wt, "status", "--porcelain").Output(); err != nil || !strings.Contains(string(out), "uncommitted.txt") {
+		t.Fatalf("worktree가 남아야 함: %v %q", err, out)
+	}
+}

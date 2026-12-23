@@ -39,6 +39,7 @@ const (
 	EventReviewPassed       = "review_passed"
 	EventReviewFailed       = "review_failed"
 	EventReviewUnknown      = "review_unknown"
+	EventReviewDismissed    = "review_dismissed" // 사람이 통과하지 못한 리뷰 게이트를 재리뷰하지 않기로 정함(detail: 사유)
 	EventReviewSaved        = "review_saved"
 	EventNotifySent         = "notify_sent"
 	EventNotifyFailed       = "notify_failed"

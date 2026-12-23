@@ -1,0 +1,222 @@
+package status
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nowgnas/steward/internal/state"
+)
+
+// gateCase는 slug 하나의 이벤트와 지금의 워커 기록(없으면 nil)이다.
+type gateCase struct {
+	name    string
+	events  []state.Event
+	worker  *Worker
+	closed  string // 기대하는 ReviewGate.Closed (GateOpen이면 Attention)
+	result  string
+	reason  string
+	noEntry bool // reviewGates에 없어야 함(마지막 판정이 통과)
+}
+
+func ago(d time.Duration) time.Time { return now.Add(-d) }
+
+func TestReviewGates(t *testing.T) {
+	const slug = "job"
+	ev := func(d time.Duration, typ string) state.Event { return state.Event{At: ago(d), Type: typ, Slug: slug} }
+	cases := []gateCase{
+		{
+			name:   "활성 워커의 불통과는 하루가 지나도 열림",
+			events: []state.Event{ev(50*time.Hour, state.EventWorkerAdded), ev(30*time.Hour, state.EventReviewFailed)},
+			worker: &Worker{Slug: slug, Status: "running", CreatedAt: ago(50 * time.Hour), UpdatedAt: ago(40 * time.Hour)},
+			closed: GateOpen, result: GateFailed,
+		},
+		{
+			name:   "활성 워커의 판단 불가",
+			events: []state.Event{ev(time.Hour, state.EventReviewUnknown)},
+			worker: &Worker{Slug: slug, Status: "review", CreatedAt: ago(2 * time.Hour), UpdatedAt: ago(time.Hour)},
+			closed: GateOpen, result: GateUnknown,
+		},
+		{
+			name:   "워커 등록 전에 한 review check도 활성 워커면 열림(생성 시각만으로 재사용 판단 안 함)",
+			events: []state.Event{ev(3*time.Hour, state.EventReviewFailed), ev(2*time.Hour, state.EventWorkerAdded)},
+			worker: &Worker{Slug: slug, Status: "running", CreatedAt: ago(2 * time.Hour), UpdatedAt: ago(time.Hour)},
+			closed: GateOpen, result: GateFailed,
+		},
+		{
+			name:   "판정 뒤 done이 된 워커는 닫힘(통과로 바뀌지 않음)",
+			events: []state.Event{ev(3*time.Hour, state.EventReviewFailed)},
+			worker: &Worker{Slug: slug, Status: "done", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(time.Hour)},
+			closed: GateWorkerDone, result: GateFailed,
+		},
+		{
+			name:   "done 뒤에 다시 한 review check가 불통과면 열림",
+			events: []state.Event{ev(time.Hour, state.EventReviewFailed)},
+			worker: &Worker{Slug: slug, Status: "done", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(3 * time.Hour)},
+			closed: GateOpen, result: GateFailed,
+		},
+		{
+			name: "submodule-filter: 불통과 → done → 기록 삭제",
+			events: []state.Event{ev(6*time.Hour, state.EventWorkerAdded), ev(5*time.Hour, state.EventReviewFailed),
+				{At: ago(4 * time.Hour), Type: state.EventWorkerUpdated, Slug: slug, Status: "done"}, ev(time.Hour, state.EventWorkerRemoved)},
+			closed: GateWorkerRemoved, result: GateFailed,
+		},
+		{
+			name: "같은 slug 재사용: 지우고 새로 만든 워커에는 이전 판정을 붙이지 않음",
+			events: []state.Event{ev(5*time.Hour, state.EventReviewFailed), ev(4*time.Hour, state.EventWorkerRemoved),
+				ev(3*time.Hour, state.EventWorkerAdded)},
+			worker: &Worker{Slug: slug, Status: "running", CreatedAt: ago(3 * time.Hour), UpdatedAt: ago(time.Hour)},
+			closed: GateSuperseded, result: GateFailed,
+		},
+		{
+			name: "재사용한 slug의 새 판정은 다시 열림",
+			events: []state.Event{ev(5*time.Hour, state.EventReviewFailed), ev(4*time.Hour, state.EventWorkerRemoved),
+				ev(3*time.Hour, state.EventWorkerAdded), ev(time.Hour, state.EventReviewUnknown)},
+			worker: &Worker{Slug: slug, Status: "running", CreatedAt: ago(3 * time.Hour), UpdatedAt: ago(time.Hour)},
+			closed: GateOpen, result: GateUnknown,
+		},
+		{
+			name: "사람이 재리뷰하지 않기로 정함",
+			events: []state.Event{ev(3*time.Hour, state.EventReviewFailed),
+				{At: ago(2 * time.Hour), Type: state.EventReviewDismissed, Slug: slug, Detail: "커밋 보류, 리뷰는 사람이 함"}},
+			worker: &Worker{Slug: slug, Status: "review", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(time.Hour)},
+			closed: GateDismissed, result: GateFailed, reason: "커밋 보류, 리뷰는 사람이 함",
+		},
+		{
+			name: "dismiss 뒤 새 불통과는 다시 열림",
+			events: []state.Event{ev(3*time.Hour, state.EventReviewFailed),
+				{At: ago(2 * time.Hour), Type: state.EventReviewDismissed, Slug: slug, Detail: "x"}, ev(time.Hour, state.EventReviewFailed)},
+			worker: &Worker{Slug: slug, Status: "review", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(time.Hour)},
+			closed: GateOpen, result: GateFailed,
+		},
+		{
+			name:   "판정 전에 한 dismiss·remove는 상관없음",
+			events: []state.Event{ev(3*time.Hour, state.EventWorkerRemoved), ev(2*time.Hour, state.EventReviewDismissed), ev(time.Hour, state.EventReviewFailed)},
+			closed: GateOpen, result: GateFailed,
+		},
+		{
+			name:    "나중에 통과하면 없음",
+			events:  []state.Event{ev(3*time.Hour, state.EventReviewFailed), ev(time.Hour, state.EventReviewPassed)},
+			worker:  &Worker{Slug: slug, Status: "running", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(time.Hour)},
+			noEntry: true,
+		},
+		{
+			name:   "워커 기록도 정리 이벤트도 없으면 하루 동안만 열림",
+			events: []state.Event{ev(23*time.Hour, state.EventReviewFailed)},
+			closed: GateOpen, result: GateFailed,
+		},
+		{
+			name:   "워커 기록도 정리 이벤트도 없고 하루가 지나면 expired",
+			events: []state.Event{ev(25*time.Hour, state.EventReviewFailed)},
+			closed: GateExpired, result: GateFailed,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var ws []Worker
+			if c.worker != nil {
+				ws = []Worker{*c.worker}
+			}
+			gates := reviewGates(c.events, ws, now)
+			if c.noEntry {
+				if len(gates) != 0 {
+					t.Fatalf("gates = %+v", gates)
+				}
+				return
+			}
+			if len(gates) != 1 {
+				t.Fatalf("gates = %+v", gates)
+			}
+			g := gates[0]
+			if g.Closed != c.closed || g.Result != c.result || g.Reason != c.reason {
+				t.Fatalf("gate = %+v, want closed=%q result=%q reason=%q", g, c.closed, c.result, c.reason)
+			}
+			if (g.Closed == GateOpen || g.Closed == GateExpired) != (g.ClosedAt == nil) {
+				t.Fatalf("closedAt = %v (closed %q)", g.ClosedAt, g.Closed)
+			}
+		})
+	}
+}
+
+// TestReviewGateAttentionViews는 Attention·compact·JSON·화면이 같은 판정을 쓰는지 본다. 닫힌 판정은 Attention
+// 수에 들지 않고 화면에 "closed without passing" 한 줄과 JSON reviewGates로 남는다.
+func TestReviewGateAttentionViews(t *testing.T) {
+	dir := t.TempDir()
+	st := state.Open(dir)
+	err := st.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+		return []state.Worker{
+			{Slug: "active", CLI: "claude", Status: "review", CreatedAt: ago(3 * time.Hour), UpdatedAt: ago(time.Minute)},
+			{Slug: "shipped", CLI: "claude", Status: "done", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(time.Hour)},
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []state.Event{
+		{At: ago(30 * time.Hour), Type: state.EventReviewFailed, Slug: "active"},
+		{At: ago(2 * time.Hour), Type: state.EventReviewFailed, Slug: "shipped"},
+		{At: ago(3 * time.Hour), Type: state.EventReviewUnknown, Slug: "gone"},
+		{At: ago(2 * time.Hour), Type: state.EventWorkerRemoved, Slug: "gone"},
+	} {
+		if err := st.AppendEvent(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := baseInput(dir, t.TempDir())
+	s := Collect(context.Background(), in)
+
+	var gateAttention []string
+	for _, a := range s.Attention {
+		if a.Kind == AttentionReviewGate {
+			gateAttention = append(gateAttention, a.Slug)
+			if !strings.Contains(a.Next, "steward review dismiss --slug active --reason") {
+				t.Errorf("다음 할 일에 dismiss 안내가 없음: %q", a.Next)
+			}
+		}
+	}
+	if strings.Join(gateAttention, ",") != "active" {
+		t.Fatalf("review gate attention = %v", gateAttention)
+	}
+	// active(review gate·사람 리뷰) 2건만 센다.
+	if got := Compact(s, false); !strings.Contains(got, "attention 2 |") {
+		t.Fatalf("compact = %q", got)
+	}
+
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back struct {
+		Attention   []Attention  `json:"attention"`
+		ReviewGates []ReviewGate `json:"reviewGates"`
+	}
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	closed := map[string]string{}
+	for _, g := range back.ReviewGates {
+		closed[g.Slug] = g.Closed
+	}
+	want := map[string]string{"active": GateOpen, "shipped": GateWorkerDone, "gone": GateWorkerRemoved}
+	for k, v := range want {
+		if c, ok := closed[k]; !ok || c != v {
+			t.Errorf("reviewGates[%s] = %q(%v), want %q", k, c, ok, v)
+		}
+	}
+	if len(back.Attention) != len(s.Attention) {
+		t.Fatalf("JSON attention %d, snapshot %d", len(back.Attention), len(s.Attention))
+	}
+
+	var b strings.Builder
+	if err := Render(&b, s, RenderOptions{Width: 200}); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"Attention (2)", "Review gates closed without passing: shipped (failed, worker done) · gone (unknown, worker removed)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("화면에 %q 없음:\n%s", want, out)
+		}
+	}
+}
