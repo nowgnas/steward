@@ -90,13 +90,31 @@ func TestWorkerRunRecordsResult(t *testing.T) {
 		})
 	}
 
-	// 사람이 결과를 보고 worker update로 상태를 정하면 확인 필요 항목이 내려간다(실행 결과는 남는다).
+	// 상태를 정하지 않는 update(--model·갱신 시각만)는 확인 필요를 내리지 않는다.
 	later := fixedNow.Add(time.Hour)
-	if code, _, stderr := runAt(later, "worker", "update", "job", "--status", "review"); code != exitOK {
+	for _, args := range [][]string{{"worker", "update", "job", "--model", "gpt-6.1-sol"}, {"worker", "update", "job"}} {
+		if code, _, stderr := runAt(later, args...); code != exitOK {
+			t.Fatalf("%v: %s", args, stderr)
+		}
+		if run, att, _ := runResultStatus(t, later, "job"); !att || run.Checked {
+			t.Fatalf("%v 뒤에도 확인 필요여야 함: att=%v run=%+v", args, att, run)
+		}
+	}
+
+	// 사람이 결과를 보고 worker update --status로 상태를 정하면(같은 상태로 다시 정해도) 확인 필요 항목이
+	// 내려간다(실행 결과는 남는다).
+	if code, _, stderr := runAt(later, "worker", "update", "job", "--status", "running"); code != exitOK {
 		t.Fatalf("update: %s", stderr)
 	}
 	run, att, _ := runResultStatus(t, later, "job")
 	if att || run == nil || run.Result != worker.ResultPartial || !run.Checked {
+		t.Fatalf("확인 뒤: att=%v run=%+v", att, run)
+	}
+	if code, _, stderr := runAt(later, "worker", "update", "job", "--status", "review"); code != exitOK {
+		t.Fatalf("update: %s", stderr)
+	}
+	run, att, _ = runResultStatus(t, later, "job")
+	if att || run == nil || !run.Checked {
 		t.Fatalf("확인 뒤: att=%v run=%+v", att, run)
 	}
 

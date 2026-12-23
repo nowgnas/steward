@@ -51,7 +51,7 @@ func TestRenderLastRun(t *testing.T) {
 		workerView(state.Worker{Slug: "missing", Status: worker.StatusRunning, CLI: "codex", UpdatedAt: at, CreatedAt: at,
 			LastRun: &state.WorkerRun{At: at, ExitCode: 0, Result: worker.ResultMissing}}, at, 0, nil),
 		workerView(state.Worker{Slug: "ok", Status: worker.StatusRunning, CLI: "claude", UpdatedAt: at, CreatedAt: at,
-			LastRun: &state.WorkerRun{At: at, ExitCode: 0, Result: worker.ResultDone, Reason: "tests\x1b[2J pass"}}, at, 0, nil),
+			LastRun: &state.WorkerRun{At: at, ExitCode: 0, Result: worker.ResultDone, Reason: "tests\x1b[2J pass", Evidence: "go test ./... ok"}}, at, 0, nil),
 		{Slug: "busy", Status: worker.StatusRunning, CLI: "claude", PID: 42, Alive: &alive,
 			LastRun: &state.WorkerRun{At: at, ExitCode: 1, Result: worker.ResultMissing}},
 		{Slug: "legacy", Status: worker.StatusRunning, CLI: "claude"},
@@ -69,7 +69,7 @@ func TestRenderLastRun(t *testing.T) {
 		"▲ check run result",
 		"last run exited 0 with no result line; not treated as done",
 		"last run missing: exit 0 · result no result line (check needed)",
-		"last run ok: exit 0 · result done (worker-reported) — tests[2J pass",
+		"last run ok: exit 0 · result done (worker-reported) — tests[2J pass · evidence: go test ./... ok",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("출력에 %q 없음:\n%s", want, got)
@@ -92,5 +92,12 @@ func TestEventColorRunResult(t *testing.T) {
 		if got := eventColor(state.Event{Type: state.EventWorkerRunCompleted, Detail: detail}); got != want {
 			t.Errorf("%q: color %q, want %q", detail, got, want)
 		}
+	}
+}
+
+func TestRunResultMessageShowsEvidence(t *testing.T) {
+	got := runResultMessage(state.WorkerRun{ExitCode: 0, Result: worker.ResultPartial, Reason: "api only", Remaining: "ui", Evidence: "go test ./api ok"})
+	if got != "worker reported partial (exit 0): api only · remaining: ui · evidence: go test ./api ok" {
+		t.Fatalf("메시지 = %q", got)
 	}
 }

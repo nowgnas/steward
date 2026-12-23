@@ -207,10 +207,11 @@ func (a app) workerUpdate(args []string) int {
 		if err != nil {
 			return nil, err
 		}
-		// 실행이 끝난 뒤의 worker update는 사람(관리 세션)이 결과를 보고 상태를 정한 것으로 본다.
-		// status는 확인 필요 항목을 내린다(실행 결과 자체는 그대로 둔다).
+		// 실행이 끝난 뒤 --status로 상태를 정하면(같은 상태로 다시 정해도) 사람(관리 세션)이 결과를 보고 정한 것으로
+		// 보고 status의 확인 필요 항목을 내린다. --model·--session만 바꾸거나 갱신 시각만 바꾸는 update는 내리지 않는다.
+		// 실행 결과 자체는 그대로 둔다.
 		for i := range next {
-			if next[i].Slug == w.Slug && next[i].LastRun != nil && !next[i].LastRun.Checked {
+			if set["status"] && next[i].Slug == w.Slug && next[i].LastRun != nil && !next[i].LastRun.Checked {
 				r := *next[i].LastRun
 				r.Checked = true
 				next[i].LastRun = &r

@@ -27,6 +27,9 @@ func TestParseResult(t *testing.T) {
 		{"너무 긴 줄", long, ResultInvalid, RunReport{}},
 		{"안내 예시 줄을 되풀이만 함", "prompt echo:\n" + strings.TrimPrefix(ResultInstruction, "\n"), ResultInvalid, RunReport{}},
 		{"마지막 결과 줄을 씀", ResultMarker + ` {"status":"blocked"}` + "\n...\n" + ResultMarker + ` {"status":"done"}`, ResultDone, RunReport{Status: ResultDone}},
+		{"결과 줄 뒤 짧은 꼬리말", ResultMarker + ` {"status":"done"}` + "\n\ntokens used: 1234\n\n", ResultDone, RunReport{Status: ResultDone}},
+		{"결과 줄 뒤 꼬리말 두 줄", ResultMarker + ` {"status":"done"}` + "\nfooter 1\nfooter 2\n", ResultDone, RunReport{Status: ResultDone}},
+		{"결과 줄 뒤 출력이 더 이어짐", ResultMarker + ` {"status":"done"}` + "\n테스트 실패\nFAIL ./...\n다시 시도\n", ResultInvalid, RunReport{}},
 		{"코드 블록 표시·대문자", "`" + ResultMarker + ` {"status":"DONE","extra":1}` + "`", ResultDone, RunReport{Status: ResultDone}},
 	}
 	for _, c := range cases {
@@ -71,6 +74,11 @@ func TestWithResultInstruction(t *testing.T) {
 	}
 	if got, _ := ParseResult(p); got != ResultInvalid {
 		t.Fatalf("안내 자체는 결과로 읽히면 안 됨: %q", got)
+	}
+	// 결과 줄 표기를 언급만 한 지시문에도 안내를 덧붙인다(안내 없이 실행돼 missing이 되지 않게).
+	mention := "# 작업\n" + ResultMarker + " 파서를 고친다\n"
+	if got := WithResultInstruction(mention); !strings.HasSuffix(got, ResultInstruction) {
+		t.Fatalf("표기만 언급한 지시문 = %q", got)
 	}
 }
 

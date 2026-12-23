@@ -335,7 +335,7 @@ func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive fu
 //   - 대화형 실행(unchecked)이고 종료 코드가 0
 //   - 워커가 완료(done)를 보고하고 종료 코드가 0 (워커 보고일 뿐이라 상태는 바꾸지 않고 표에만 보인다)
 //   - 워커가 완료 상태이거나, 다시 실행 중이거나, 막힘 상태(막힘 항목이 이미 올라감)
-//   - 실행이 끝난 뒤 steward worker update로 기록을 갱신함(Checked: 사람이 결과를 보고 상태를 정함)
+//   - 실행이 끝난 뒤 steward worker update --status로 상태를 정함(Checked: 사람이 결과를 보고 정함)
 //
 // 이 기능 전에 만든 기록(LastRun 없음)은 결과를 모르므로 올리지 않는다.
 func runNeedsCheck(w state.Worker, running bool) bool {
@@ -367,6 +367,9 @@ func runResultMessage(r state.WorkerRun) string {
 	}
 	if r.Remaining != "" {
 		msg += " · remaining: " + r.Remaining
+	}
+	if r.Evidence != "" {
+		msg += " · evidence: " + r.Evidence
 	}
 	return msg
 }

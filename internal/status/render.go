@@ -320,6 +320,12 @@ func lastRunLine(w Worker) string {
 	if r.Reason != "" {
 		line += " — " + StripControl(r.Reason)
 	}
+	if r.Remaining != "" {
+		line += " · remaining: " + StripControl(r.Remaining)
+	}
+	if r.Evidence != "" {
+		line += " · evidence: " + StripControl(r.Evidence)
+	}
 	return line
 }
 

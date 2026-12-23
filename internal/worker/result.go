@@ -28,7 +28,10 @@ const ResultMarker = "STEWARD_RESULT:"
 
 // 결과 필드 길이 한도(글자). 장문의 원문 로그가 상태 기록에 들어가지 않게 자른다.
 const (
-	maxResultLine   = 4 << 10
+	maxResultLine = 4 << 10
+	// resultTailLines는 결과 줄을 찾는 범위다(stdout의 마지막 비어 있지 않은 줄 몇 개). 결과 줄 뒤에 CLI가
+	// 붙이는 짧은 꼬리말(토큰 사용량 등)만 허용하고, 결과 줄 뒤에 작업 출력이 더 이어지면 완료로 읽지 않는다.
+	resultTailLines = 3
 	maxResultReason = 200
 	maxResultField  = 300
 )
@@ -52,31 +55,42 @@ func NeedsCheck(result string) bool {
 
 // ResultInstruction은 worker start(headless)가 지시문 끝에 덧붙이는 안내다. 예시 줄의 status는
 // 일부러 유효하지 않은 값(done|partial|blocked)이라, CLI가 지시문을 출력에 되풀이해도 완료로 읽히지 않는다.
-const ResultInstruction = "\n\n---\n" +
-	"[steward] 작업을 마치면 출력의 맨 마지막 줄에 아래 형식의 결과 줄을 한 줄로 남기세요. " +
+const ResultInstruction = "\n\n---\n" + resultInstructionHead + " " +
+	"작업을 마치면 출력의 맨 마지막 줄에 아래 형식의 결과 줄을 한 줄로 남기세요. " +
 	"종료 코드와 별개로 이 줄로 완료·부분 완료·막힘을 판단합니다. 비밀(토큰·비밀번호)이나 긴 로그는 넣지 마세요.\n" +
 	ResultMarker + ` {"status":"done|partial|blocked","reason":"한 줄 이유","remaining":"남은 일(없으면 빈 문자열)","evidence":"검증 근거(실행한 테스트 등)"}` + "\n" +
 	"입력 파일을 찾지 못하는 등 시작하지 못했으면 status를 blocked로 적으세요."
 
-// WithResultInstruction은 지시문에 결과 줄 안내를 덧붙인다. 이미 안내가 있으면 그대로 둔다.
+// resultInstructionHead는 덧붙인 안내 문단의 머리다. 같은 지시문에 두 번 덧붙이지 않는 데 쓴다.
+const resultInstructionHead = "[steward 결과 줄 안내]"
+
+// WithResultInstruction은 지시문에 결과 줄 안내를 덧붙인다. 이미 steward가 덧붙인 안내가 있으면 그대로 둔다.
+// 지시문이 결과 줄 표기(ResultMarker)를 언급만 해도(이 기능을 다루는 작업 등) 안내는 덧붙인다.
 func WithResultInstruction(prompt string) string {
-	if strings.Contains(prompt, ResultMarker) {
+	if strings.Contains(prompt, resultInstructionHead) {
 		return prompt
 	}
 	return strings.TrimRight(prompt, "\n") + ResultInstruction
 }
 
-// ParseResult는 워커 stdout(끝부분)에서 마지막 결과 줄을 찾아 읽는다.
-// 결과 줄이 없으면 ResultMissing, JSON이 아니거나 status가 done·partial·blocked가 아니면 ResultInvalid를
-// 돌려준다(이때 RunReport는 비어 있다). 지시문이 출력에 되풀이될 수 있으므로 마지막 줄만 본다.
+// ParseResult는 워커 stdout(끝부분)의 마지막 비어 있지 않은 resultTailLines줄에서 마지막 결과 줄을 찾아 읽는다.
+// 결과 줄이 없으면 ResultMissing, 결과 줄이 그보다 앞에만 있거나(결과 뒤에 출력이 더 이어짐) JSON이 아니거나
+// status가 done·partial·blocked가 아니면 ResultInvalid를 돌려준다(이때 RunReport는 비어 있다).
 func ParseResult(stdout string) (string, RunReport) {
 	lines := strings.Split(stdout, "\n")
+	seen := 0
 	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.Trim(strings.TrimSpace(lines[i]), "`")
-		line = strings.TrimSpace(line)
+		line := strings.TrimSpace(strings.Trim(strings.TrimSpace(lines[i]), "`"))
+		if line == "" {
+			continue
+		}
+		seen++
 		idx := strings.Index(line, ResultMarker)
 		if idx < 0 {
 			continue
+		}
+		if seen > resultTailLines {
+			return ResultInvalid, RunReport{}
 		}
 		if len(line) > maxResultLine || !utf8.ValidString(line) {
 			return ResultInvalid, RunReport{}
