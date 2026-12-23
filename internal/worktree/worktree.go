@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -825,7 +826,7 @@ func safeGitAt(ctx context.Context, dir, cfgDir string, args ...string) (string,
 	return runGit(ctx, dir, env, append(global, args...)...)
 }
 
-// submoduleState는 worktree의 서브모듈(index의 gitlink)을 자식 git 없이 살펴, steward가 깨끗하다고 확인할 수
+// submoduleState는 worktree의 서브모듈(HEAD와 index의 gitlink 합집합)을 자식 git 없이 살펴, steward가 깨끗하다고 확인할 수
 // 없는 서브모듈이 있으면 그 설명을 돌려준다(없으면 빈 문자열).
 //
 // 체크아웃된 서브모듈의 작업 트리가 깨끗한지는 서브모듈 안에서 git을 실행해야 정확히 알 수 있고, 그러면 워커가
@@ -838,11 +839,14 @@ func submoduleState(ctx context.Context, dir string) (string, error) {
 		return "", err
 	}
 	links := gitlinks(out)
-	if len(links) == 0 {
-		return "", nil
-	}
+	// HEAD의 gitlink도 함께 본다. `git rm --cached sub`처럼 index에서 지운 gitlink는 index만 보면 보이지 않고,
+	// --ignore-submodules=all인 gitStatus도 그 삭제를 숨긴다.
 	committed := map[string]string{}
-	if tree, err := safeGitAt(ctx, dir, dir, "ls-tree", "-r", "-z", "HEAD"); err == nil {
+	if _, err := safeGitAt(ctx, dir, dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
+		tree, err := safeGitAt(ctx, dir, dir, "ls-tree", "-r", "-z", "--full-tree", "HEAD")
+		if err != nil {
+			return "", err
+		}
 		// ls-tree 형식: <mode> SP <type> SP <object> TAB <path>
 		for _, entry := range strings.Split(tree, "\x00") {
 			meta, path, ok := strings.Cut(entry, "\t")
@@ -851,17 +855,28 @@ func submoduleState(ctx context.Context, dir string) (string, error) {
 				committed[path] = fields[2]
 			}
 		}
-	}
+	} // HEAD가 없으면(unborn) 커밋된 gitlink도 없다.
 	var notes []string
+	staged := map[string]bool{}
 	for _, l := range links {
+		if staged[l.path] {
+			continue // 충돌 중인 경로는 stage마다 나오므로 한 번만 적는다.
+		}
+		staged[l.path] = true
 		if note := submoduleNote(filepath.Join(dir, filepath.FromSlash(l.path)), l, committed[l.path]); note != "" {
 			notes = append(notes, note)
 		}
 	}
+	for path := range committed {
+		if !staged[path] {
+			notes = append(notes, path+": submodule removed from the index (staged deletion or type change)")
+		}
+	}
+	sort.Strings(notes)
 	return strings.Join(notes, "; "), nil
 }
 
-type gitlink struct{ path, commit string }
+type gitlink struct{ path, commit, stage string }
 
 // gitlinks는 `git ls-files --stage -z` 출력에서 gitlink(모드 160000)만 고른다.
 // 형식: <mode> SP <object> SP <stage> TAB <path>
@@ -871,7 +886,7 @@ func gitlinks(out string) []gitlink {
 		meta, path, ok := strings.Cut(entry, "\t")
 		fields := strings.Fields(meta)
 		if ok && len(fields) == 3 && fields[0] == "160000" {
-			links = append(links, gitlink{path: path, commit: fields[1]})
+			links = append(links, gitlink{path: path, commit: fields[1], stage: fields[2]})
 		}
 	}
 	return links
@@ -879,7 +894,12 @@ func gitlinks(out string) []gitlink {
 
 // submoduleNote는 서브모듈 하나를 파일만 읽어 판단한다. committed는 HEAD 커밋에 기록된 gitlink다(없으면 빈 값).
 func submoduleNote(abs string, l gitlink, committed string) string {
-	if l.commit != committed {
+	switch {
+	case l.stage != "0":
+		return l.path + ": unmerged submodule"
+	case committed == "":
+		return l.path + ": submodule added to the index (not in HEAD)"
+	case l.commit != committed:
 		return l.path + ": staged submodule commit differs from HEAD"
 	}
 	fi, err := os.Lstat(abs)
@@ -892,11 +912,11 @@ func submoduleNote(abs string, l gitlink, committed string) string {
 	if !fi.IsDir() {
 		return l.path + ": submodule path is not a folder"
 	}
-	entries, err := os.ReadDir(abs)
+	empty, err := emptyDir(abs)
 	if err != nil {
 		return l.path + ": cannot read submodule folder: " + err.Error()
 	}
-	if len(entries) == 0 {
+	if empty {
 		return "" // 체크아웃되지 않은 서브모듈
 	}
 	gitDir, err := submoduleGitDir(abs)
@@ -1010,8 +1030,9 @@ func isObjectID(s string) bool {
 // readSmall은 작은 메타데이터 파일(HEAD, ref, .git 파일)을 읽는다.
 func readSmall(path string) (string, error) { return readLimited(path, 4<<10) }
 
-// readLimited는 일반 파일만 limit 바이트까지 읽는다. 워커가 FIFO·장치 파일이나 큰 파일을 두어도 멈추거나
-// 메모리를 많이 쓰지 않는다.
+// readLimited는 일반 파일만 limit 바이트까지 읽고, 더 길면 오류로 본다(잘린 내용으로 판단하지 않는다). 워커가
+// FIFO·장치 파일이나 큰 파일을 두어도 멈추거나 메모리를 많이 쓰지 않는다. 연 뒤에도 f.Stat()으로 다시 확인해
+// 확인과 열기 사이에 파일이 바뀌어도 일반 파일이 아니면 읽지 않는다.
 func readLimited(path string, limit int64) (string, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -1025,11 +1046,35 @@ func readLimited(path string, limit int64) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if fi, err := f.Stat(); err != nil {
+		return "", err
+	} else if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return "", err
 	}
+	if int64(len(data)) > limit {
+		return "", fmt.Errorf("%s is larger than %d bytes", filepath.Base(path), limit)
+	}
 	return string(data), nil
+}
+
+// emptyDir는 폴더가 비었는지 첫 항목 하나만 읽어 확인한다(항목이 많은 폴더도 전부 읽지 않는다).
+func emptyDir(path string) (bool, error) {
+	// O_DIRECTORY·O_NONBLOCK: Lstat 이후 FIFO 등으로 바뀌어도 열기에서 멈추지 않는다.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	if _, err := f.ReadDir(1); errors.Is(err, io.EOF) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 func runGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {

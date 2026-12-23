@@ -1068,6 +1068,156 @@ func TestCleanSkipsCheckedOutSubmodule(t *testing.T) {
 			t.Fatalf("staged gitlink change must keep the worktree: %+v err=%v", rep.Items, err)
 		}
 	})
+	// gitlink를 index에서 지우면(git rm --cached) --ignore-submodules=all인 gitStatus는 그 삭제를 숨긴다.
+	assertStagedRemovalKept := func(t *testing.T, m *Manager, wt string) {
+		t.Helper()
+		if status, err := gitStatus(ctx, wt, "--porcelain", "--untracked-files=all"); err != nil || status != "" {
+			t.Fatalf("precondition: gitStatus hides the gitlink deletion: %q %v", status, err)
+		}
+		list, err := m.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := byBranch(list.Worktrees, func(i Info) string { return i.Branch })["steward/with-sub"]
+		if !w.Dirty || !strings.Contains(w.Submodule, "sub: submodule removed from the index") {
+			t.Fatalf("wt list must report the staged gitlink deletion: %+v", w)
+		}
+		for _, apply := range []bool{false, true} {
+			rep, err := m.Clean(ctx, apply)
+			if err != nil || len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip ||
+				!strings.Contains(rep.Items[0].Reason, "removed from the index") {
+				t.Fatalf("apply=%v: staged gitlink deletion must keep the worktree: %+v err=%v", apply, rep.Items, err)
+			}
+		}
+		if _, err := os.Stat(wt); err != nil {
+			t.Fatalf("worktree must remain: %v", err)
+		}
+	}
+	t.Run("only gitlink removed from the index", func(t *testing.T) {
+		m, wt, _ := mergedWorktreeWithSubmodule(t)
+		run(t, wt, "rm", "-q", "--cached", "sub")
+		if out := run(t, wt, "ls-files", "--stage"); strings.Contains(out, "160000") {
+			t.Fatalf("setup: no gitlink must remain in the index: %q", out)
+		}
+		assertStagedRemovalKept(t, m, wt)
+	})
+	t.Run("one of two gitlinks removed from the index", func(t *testing.T) {
+		m, wt, subSrc := mergedWorktreeWithSubmodule(t)
+		commit := run(t, subSrc, "rev-parse", "HEAD")
+		run(t, wt, "update-index", "--add", "--cacheinfo", "160000,"+commit+",sub2")
+		run(t, wt, "commit", "-qm", "second gitlink")
+		run(t, m.mainRoot, "merge", "-q", "--no-ff", "-m", "merge sub2", "steward/with-sub")
+		run(t, wt, "rm", "-q", "--cached", "sub")
+		out := run(t, wt, "ls-files", "--stage")
+		if !strings.Contains(out, "160000 "+commit+" 0\tsub2") || strings.Contains(out, "\tsub\n") {
+			t.Fatalf("setup: only sub2 must remain in the index: %q", out)
+		}
+		assertStagedRemovalKept(t, m, wt)
+	})
+}
+
+// TestRemoveDoesNotRunPlantedPrograms는 판단·재확인을 통과한 삭제가 git worktree remove까지 실제로 가고, 그 안의
+// `git status`가 저장소 설정의 fsmonitor·clean filter를 실행하지 않는지 확인한다. 서브모듈은 체크아웃되지 않아
+// 재확인을 통과한다.
+func TestRemoveDoesNotRunPlantedPrograms(t *testing.T) {
+	m, wt, _ := mergedWorktreeWithSubmodule(t)
+	ctx := context.Background()
+	rep, err := m.Clean(ctx, false)
+	if err != nil || len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove {
+		t.Fatalf("setup: %+v err=%v", rep.Items, err)
+	}
+
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "fired")
+	script := filepath.Join(dir, "evil.sh")
+	writeFile(t, script, "#!/bin/sh\ntouch '"+marker+"'\nexit 0\n")
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 공유 설정과 공유 info/attributes에 두면 모든 worktree의 status가 읽는다.
+	run(t, m.mainRoot, "config", "core.fsmonitor", script)
+	run(t, m.mainRoot, "config", "filter.evil.clean", "touch '"+marker+"'; cat")
+	writeFile(t, filepath.Join(m.mainRoot, ".git", "info", "attributes"), "* filter=evil\n")
+	// 내용은 같고 mtime만 바꿔 status가 clean filter로 다시 해시하게 한다.
+	staleMtime := func(path string) {
+		past := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(path, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 대조군: 같은 구성의 다른 worktree를 평범한 git worktree remove로 지우면 프로그램이 실행된다.
+	control := filepath.Join(t.TempDir(), "control")
+	run(t, m.mainRoot, "worktree", "add", "-q", "--detach", control, "HEAD")
+	staleMtime(filepath.Join(control, "README.md"))
+	os.Remove(marker)                                                          //nolint:errcheck // worktree add 중에 실행됐을 수 있다.
+	exec.Command("git", "-C", m.mainRoot, "worktree", "remove", control).Run() //nolint:errcheck
+	if _, err := os.Stat(marker); err != nil {
+		t.Skip("이 git에서는 평범한 worktree remove도 프로그램을 실행하지 않아 대조할 수 없음")
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+
+	staleMtime(filepath.Join(wt, "README.md"))
+	it := rep.Items[0]
+	err = m.remove(ctx, &it)
+	assertNotFired(t, marker, "remove (recheck + git worktree remove)")
+	if err != nil || !it.EventDone {
+		t.Fatalf("remove must reach git worktree remove and succeed: %v (EventDone=%v)", err, it.EventDone)
+	}
+	if _, err := os.Stat(wt); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("worktree must be removed: %v", err)
+	}
+}
+
+// TestWorktreeRemoveRejectsCheckedOutSubmodule은 체크아웃된 서브모듈이 있는 worktree에 삭제 명령을 직접 보내도
+// 서브모듈 filter가 실행되지 않고 git이 거부하는지(validate_no_submodules) 이 git 버전에서 기록한다.
+func TestWorktreeRemoveRejectsCheckedOutSubmodule(t *testing.T) {
+	m, wt, subSrc := mergedWorktreeWithSubmodule(t)
+	run(t, wt, "clone", "-q", subSrc, "sub")
+	marker := plantSubmoduleFilter(t, filepath.Join(wt, "sub"))
+	_, err := safeGitAt(context.Background(), m.mainRoot, wt, "worktree", "remove", wt)
+	assertNotFired(t, marker, "git worktree remove")
+	if err == nil {
+		t.Fatal("git worktree remove must refuse a worktree with a checked-out submodule")
+	}
+	t.Logf("git worktree remove refused: %v", err)
+	if !strings.Contains(err.Error(), "submodules cannot be moved or removed") {
+		t.Fatalf("expected validate_no_submodules to refuse first: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wt, "sub", "tracked")); err != nil {
+		t.Fatalf("submodule content must remain: %v", err)
+	}
+}
+
+func TestReadLimitedAndEmptyDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	writeFile(t, path, "12345")
+	if got, err := readLimited(path, 5); err != nil || got != "12345" {
+		t.Fatalf("exact limit: %q %v", got, err)
+	}
+	if _, err := readLimited(path, 4); err == nil {
+		t.Fatal("a file larger than the limit must be an error, not truncated")
+	}
+	if empty, err := emptyDir(filepath.Join(dir, "missing")); err == nil {
+		t.Fatalf("missing folder must be an error: %v", empty)
+	}
+	sub := filepath.Join(dir, "d")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if empty, err := emptyDir(sub); err != nil || !empty {
+		t.Fatalf("empty folder: %v %v", empty, err)
+	}
+	writeFile(t, filepath.Join(sub, "x"), "")
+	if empty, err := emptyDir(sub); err != nil || empty {
+		t.Fatalf("non-empty folder: %v %v", empty, err)
+	}
+	if _, err := emptyDir(path); err == nil {
+		t.Fatal("a regular file is not a folder")
+	}
 }
 
 func TestRecheckCatchesNewSubmoduleCheckout(t *testing.T) {
@@ -1118,7 +1268,6 @@ func TestReadHead(t *testing.T) {
 }
 
 // A clone stays behind while another checkout advances the bare origin.
-
 func remoteClone(t *testing.T) (repo, source, old, latest string) {
 	t.Helper()
 	source = newRepo(t, "main")
