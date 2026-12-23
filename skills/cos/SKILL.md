@@ -99,8 +99,8 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 - **쓰지 않는 것**: 코드 원문, diff, 로그 원문, 토큰·비밀번호·개인정보, 비공개 사업정보·고객정보. 결정 이유나 질문에도 옮기지 않고, 필요하면 원본 위치(티켓 번호, 문서 경로)만 참조한다. 비공개 저장소 내용은 한 줄 요약만 쓴다. 워커 실행 상태처럼 `steward status`에 이미 있는 값은 옮기지 않는다(slug·관리 단계·다음 할 일만).
 - **이어받기 주의**: 읽기 실패·잘린 메모·삭제된 워커의 요청·slug 없는 요청·과거 승인은 자동으로 다시 실행하지 않는다. 스펙 메모(`notes/<slug>-spec.md`)·이벤트와 대조하고, 확인되지 않으면 사용자에게 묻는다. 메모의 갱신 시각이 오래됐으면(예: 24시간 이상) 요약에 그 사실을 밝힌다.
 - **세션 전환 권유**(측정값 우선):
-  - `steward status`의 Attention에 `context_high`가 있으면 바로 인계 메모를 갱신하고 전환을 권한다
-  - Sessions의 manager context가 `contextWarnPercent`(기본 60%) 이상이면 지금 맡은 일을 정리하는 대로 전환을 권한다(`steward status --compact`의 `ctx N%`로도 본다)
+  - `steward status`의 Attention에 `context_high`가 있으면 바로 인계 메모를 갱신하고 전환을 권한다. 단 그 항목의 slug가 이 세션의 작업 폴더 이름과 다르면 다른 프로젝트 세션(Codex hook은 모든 Codex 세션을 등록함)이므로 전환을 권하지 않는다
+  - Sessions의 manager context가 `contextWarnPercent`(기본 60%) 이상이면 지금 맡은 일을 정리하는 대로 전환을 권한다(`steward status --compact`의 `ctx N%`로도 본다. 다만 `ctx`는 모든 관리 세션 중 가장 높은 값이라, 다른 관리 세션이 함께 보이면 Sessions 표에서 이 세션의 행을 본다)
   - manager context를 측정하지 못할 때만(`unknown`·토큰 수만 보임·관리 세션 줄 없음) 이 세션에서 완료 보고가 5건 이상 쌓였을 때 권한다
   - 자동 compact(대화 요약)가 일어난 뒤. compact 직후에는 먼저 인계 메모를 다시 읽는다
   - 사용자가 "인계", "새 세션" 등을 요청할 때

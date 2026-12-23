@@ -701,6 +701,10 @@ Codex의 전역 `~/.codex/hooks.json`에서 `SessionStart`와 `PostToolUse`가 `
 
 - `/path/to/steward`는 설치한 실행 파일 경로로 바꿉니다. hook은 현재 `~/.codex/hooks.json` 내용을 보존해 기존 이벤트 항목에 추가해야 합니다.
 - 등록 전용 hook이며 도구 실행을 막지 않습니다. 입력·설정·기록 오류에도 출력 없이 0으로 끝납니다.
+- **모든 Codex 세션이 표시됩니다.** hook이 전역(`~/.codex/hooks.json`)이라 steward를 쓰지 않는 다른 프로젝트의 Codex 세션도, 활성 워커가 아니면 manager로 등록됩니다. `SessionStart` 때는 그 세션이 관리 세션인지 알 수 없어, 관리 세션 context가 시작부터 빠짐없이 보이도록 이렇게 둡니다.
+  - Sessions 표의 slug는 세션 cwd의 폴더 이름이라 어느 프로젝트의 세션인지 구분할 수 있습니다. 같은 cwd의 이전 세션은 지금처럼 더 최근 세션에 밀립니다.
+  - 마지막 hook 뒤 30분이 지나면 Sessions 칸에서 사라집니다(다른 관리 세션과 같은 기준).
+  - 다른 프로젝트 세션의 context도 `contextAttentionPercent` 이상이면 Attention `context_high`가 그 세션의 slug로 올라오고, `status --compact`의 `ctx`는 지금 쓰는 관리 세션 중 가장 높은 값을 보입니다. 관리 세션은 `context_high`의 slug가 자기 작업 폴더 이름일 때만 인계·전환을 권합니다.
 - 활성 steward 워커 세션은 manager로 중복 등록하지 않습니다. transcript는 설정의 `sessionLogRoots.codex` 아래인지 확인한 뒤에만 기록합니다.
 - 세션 시작 때 `transcript_path`가 비었거나(null 포함) rollout 파일이 아직 없으면, 기록 경로 없이 세션만 등록해 context는 `unknown`으로 보입니다. 아직 없는 경로는 가장 가까운 실재 상위 폴더 기준으로 `sessionLogRoots.codex` 아래인지만 확인하고 저장하지 않습니다(`..` 구간이 있으면 거부). 이후 hook(도구 사용 뒤)에서 파일이 확인되면 그때 경로를 기록하고 context가 채워집니다. 한 번 기록된 경로는 뒤에 빈 값이 오거나 파일이 잠시 보이지 않아도 지우지 않습니다. 루트 밖 경로를 받으면(파일이 있든 없든) 세션을 등록하지 않습니다.
 - Codex transcript 형식은 안정 인터페이스가 아니므로, Codex가 사용량 정보를 기록하지 않는 버전에서는 세션은 보여도 context 값이 비어 있을 수 있습니다.
