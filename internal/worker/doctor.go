@@ -86,6 +86,7 @@ type Probes struct {
 	LookupHost func(ctx context.Context, host string) ([]string, error)
 	Dial       func(ctx context.Context, network, addr string) (net.Conn, error)
 	Writable   func(path string) error
+	Executable func(path string) error
 	Stat       func(path string) (fs.FileInfo, error)
 	LookPath   func(file string) (string, error)
 	Home       func() (string, error)
@@ -103,6 +104,9 @@ func (p Probes) withDefaults() Probes {
 	}
 	if p.Writable == nil {
 		p.Writable = func(path string) error { return syscall.Access(path, 2) } // W_OK: 쓰지 않고 권한만 본다
+	}
+	if p.Executable == nil {
+		p.Executable = func(path string) error { return syscall.Access(path, 1) } // X_OK
 	}
 	if p.Stat == nil {
 		p.Stat = os.Stat
@@ -208,7 +212,15 @@ func diagnoseWrite(env DoctorEnv, target string, p Probes) Diagnosis {
 	probe := path
 	note := "writable"
 	for {
-		if _, err := p.Stat(probe); err == nil {
+		info, err := p.Stat(probe)
+		if err == nil {
+			// --write는 폴더다. 대상이나 그 상위 구간이 파일이면 그 아래에 만들 수 없다.
+			if info != nil && !info.IsDir() {
+				d.Category, d.Worker = DiagSetup, "-"
+				d.Host = "not a folder: " + probe
+				d.Next = "check the path; a file is in the way"
+				return d
+			}
 			break
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			d.Category, d.Host = DiagUnknown, "cannot check: "+errText(err)
@@ -228,7 +240,12 @@ func diagnoseWrite(env DoctorEnv, target string, p Probes) Diagnosis {
 		return d
 	}
 	d.Host = note
-	real := realOr(path)
+	// 실제 경로로 비교한다. 아직 없는 부분은 실재하는 상위 폴더(probe)를 풀고 나머지를 붙인다
+	// (worktree·쓰기 허용 경로가 심볼릭 링크를 거칠 때 허용 범위 안을 밖으로 잘못 보지 않게).
+	real := realOr(probe)
+	if rest, err := filepath.Rel(probe, path); err == nil && rest != "." {
+		real = filepath.Join(real, rest)
+	}
 	inside := under(realOr(env.Worktree), real)
 	for _, w := range env.WritableDirs {
 		inside = inside || under(realOr(w), real)
@@ -350,9 +367,15 @@ func diagnoseCmd(env DoctorEnv, target string, p Probes) Diagnosis {
 		if !filepath.IsAbs(name) {
 			full = filepath.Join(env.Worktree, name)
 		}
-		if _, err := p.Stat(full); err != nil {
+		info, err := p.Stat(full)
+		if err != nil {
 			d.Category, d.Host, d.Worker = DiagSetup, "not found: "+name, "-"
 			d.Next = "check the path (relative paths are from the worktree)"
+			return d
+		}
+		if (info != nil && info.IsDir()) || p.Executable(full) != nil {
+			d.Category, d.Host, d.Worker = DiagSetup, "not executable: "+name, "-"
+			d.Next = "make it an executable file (e.g. chmod +x) or call it through its interpreter"
 			return d
 		}
 		d.Host = "found " + name

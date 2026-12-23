@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,6 +22,18 @@ type fakeNet struct {
 	dials      int
 	addrs      []string
 }
+
+// files는 일반 파일로 있는 경로, noExec는 그중 실행 권한이 없는 파일이다(테스트 사이에 바꿈).
+var files, noExec map[string]bool
+
+type fakeInfo struct{ dir bool }
+
+func (i fakeInfo) Name() string       { return "x" }
+func (i fakeInfo) Size() int64        { return 0 }
+func (i fakeInfo) Mode() fs.FileMode  { return 0 }
+func (i fakeInfo) ModTime() time.Time { return time.Time{} }
+func (i fakeInfo) IsDir() bool        { return i.dir }
+func (i fakeInfo) Sys() any           { return nil }
 
 func (f *fakeNet) probes(writable map[string]bool, exists map[string]bool, path map[string]bool) Probes {
 	return Probes{
@@ -51,9 +64,18 @@ func (f *fakeNet) probes(writable map[string]bool, exists map[string]bool, path 
 		},
 		Stat: func(p string) (fs.FileInfo, error) {
 			if exists[p] {
-				return nil, nil
+				return fakeInfo{dir: !strings.Contains(filepath.Base(p), ".") || strings.HasPrefix(filepath.Base(p), ".")}, nil
+			}
+			if files[p] {
+				return fakeInfo{}, nil
 			}
 			return nil, fs.ErrNotExist
+		},
+		Executable: func(p string) error {
+			if files[p] && !noExec[p] {
+				return nil
+			}
+			return syscall.EACCES
 		},
 		LookPath: func(name string) (string, error) {
 			if path[name] {
@@ -165,7 +187,9 @@ func TestDiagnosePortAndCmd(t *testing.T) {
 		Tools: []string{"Bash(go test ./...)", "Bash(make test)"}}
 	ds := Diagnose(context.Background(), env, []Need{
 		need(t, NeedPort, "5432"), need(t, NeedCmd, "go test ./..."), need(t, NeedCmd, "make lint"), need(t, NeedCmd, "gradle build"), need(t, NeedCmd, "./gradlew test"),
-	}, f.probes(writable, map[string]bool{"/wt/gradlew": true}, map[string]bool{"go": true, "make": true}))
+	}, withFiles(t, map[string]bool{"/wt/gradlew": true}, nil, func() Probes {
+		return f.probes(writable, nil, map[string]bool{"go": true, "make": true})
+	}))
 	if d := find(t, ds, NeedPort); d.Category != DiagRefused || f.addrs[0] != "127.0.0.1:5432" {
 		t.Fatalf("port: %+v %v", d, f.addrs)
 	}
@@ -218,5 +242,69 @@ func TestParseNeed(t *testing.T) {
 		if _, err := ParseNeed(c[0], c[1]); err == nil {
 			t.Errorf("ParseNeed(%s, %q)는 거부해야 함", c[0], c[1])
 		}
+	}
+}
+
+// withFiles는 이 테스트 동안 일반 파일 목록을 정한다.
+func withFiles(t *testing.T, f, ne map[string]bool, mk func() Probes) Probes {
+	t.Helper()
+	files, noExec = f, ne
+	t.Cleanup(func() { files, noExec = nil, nil })
+	return mk()
+}
+
+// 아직 없는 경로가 심볼릭 링크를 거쳐 worktree 안을 가리키면 허용 범위 안으로 본다(실제 파일 시스템 사용).
+func TestDiagnoseWriteThroughSymlink(t *testing.T) {
+	base := t.TempDir()
+	realWT := filepath.Join(base, "real", "wt")
+	if err := os.MkdirAll(realWT, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(filepath.Join(base, "real"), link); err != nil {
+		t.Fatal(err)
+	}
+	real, _ := filepath.EvalSymlinks(realWT)
+	env := DoctorEnv{CLI: config.CLICodex, Worktree: real, CLIPath: "/usr/bin/codex"}
+	d := find(t, Diagnose(context.Background(), env, []Need{need(t, NeedWrite, filepath.Join(link, "wt", "build", "cache"))}, Probes{}), NeedWrite)
+	if d.Category != DiagOK {
+		t.Fatalf("링크를 거친 worktree 안 경로: %+v", d)
+	}
+	// 실재하는 링크가 밖을 가리키면 그대로 policy다.
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(realWT, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	d = find(t, Diagnose(context.Background(), env, []Need{need(t, NeedWrite, filepath.Join(realWT, "escape", "cache"))}, Probes{}), NeedWrite)
+	if d.Category != DiagPolicy {
+		t.Fatalf("밖을 가리키는 링크: %+v", d)
+	}
+}
+
+// --write 대상이나 상위 구간이 파일이면 setup이고, 경로로 준 명령은 실행 권한까지 본다.
+func TestDiagnoseFileInTheWayAndExec(t *testing.T) {
+	writable := map[string]bool{"/wt": true, "/home/u": true}
+	f := &fakeNet{}
+	p := withFiles(t, map[string]bool{"/home/u/.gradle": true, "/wt/gradlew": true, "/wt/run.sh": true}, map[string]bool{"/wt/run.sh": true}, func() Probes {
+		return f.probes(writable, map[string]bool{"/wt": true, "/home/u": true, "/wt/tools": true}, nil)
+	})
+	env := DoctorEnv{CLI: config.CLICodex, Worktree: "/wt", CLIPath: "/usr/bin/codex"}
+	ds := Diagnose(context.Background(), env, []Need{
+		need(t, NeedWrite, "~/.gradle"), need(t, NeedWrite, "~/.gradle/caches"),
+		need(t, NeedCmd, "./gradlew test"), need(t, NeedCmd, "./run.sh"), need(t, NeedCmd, "./tools"),
+	}, p)
+	want := []string{DiagSetup, DiagSetup, DiagOK, DiagSetup, DiagSetup}
+	i := 0
+	for _, d := range ds {
+		if d.Kind != NeedWrite && d.Kind != NeedCmd {
+			continue
+		}
+		if d.Category != want[i] {
+			t.Errorf("%s %s: %+v, want %s", d.Kind, d.Target, d, want[i])
+		}
+		i++
 	}
 }
