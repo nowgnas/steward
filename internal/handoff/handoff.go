@@ -38,6 +38,8 @@ const (
 	KindUnknownDecision  = "unknown_decision"  // 없는 결정 번호를 근거로 듦
 	KindDuplicateID      = "duplicate_id"      // 같은 항목 번호가 둘 이상
 	KindSupersedeMissing = "supersede_missing" // 대체한다는 결정이 메모에 없음(이력 삭제는 괜찮지만 알림)
+	KindUnreadable       = "unreadable"        // 메모를 끝까지 읽지 못함(너무 긴 줄 등), 뒤 항목은 검사하지 못함
+	KindWriterInactive   = "writer_inactive"   // 머리글의 작성 세션이 최근 활동한 관리 세션에 없음(이어받았으면 작성을 바꿈)
 )
 
 // 판단 기준(변수: 테스트에서 바꿈).
@@ -118,9 +120,12 @@ var (
 	writerRe    = regexp.MustCompile(`작성:\s*([A-Za-z0-9._-]{1,64})`)
 	idRe        = regexp.MustCompile(`^-\s*\[([RDQ]\d{1,4})\]`)
 	supersedeRe = regexp.MustCompile(`대체:\s*((?:D\d{1,4}\s*(?:,\s*)?)+)`)
-	decisionRe  = regexp.MustCompile(`\bD\d{1,4}\b`)
-	slugRe      = regexp.MustCompile(`slug:\s*([a-z0-9][a-z0-9-]{0,62})`)
-	dateRe      = regexp.MustCompile(`\b(\d{4}-\d{2}-\d{2})\b`)
+	// basisRe는 항목이 따르는 결정(근거:)이다. 본문의 다른 D번호(이전 결정 언급, 모델 이름 등)는 근거로 보지 않는다.
+	basisRe = regexp.MustCompile(`근거:\s*((?:D\d{1,4}\s*(?:,\s*)?)+)`)
+	// askedRe는 승인 대기·질문의 요청일이다. 본문의 다른 날짜는 보지 않는다.
+	askedRe    = regexp.MustCompile(`요청일:?\s*(\d{4}-\d{2}-\d{2})`)
+	decisionRe = regexp.MustCompile(`\bD\d{1,4}\b`)
+	slugRe     = regexp.MustCompile(`slug:\s*([a-z0-9][a-z0-9-]{0,62})`)
 )
 
 var kst = time.FixedZone("KST", 9*60*60)
@@ -170,6 +175,7 @@ func Check(text string, now time.Time, workers []state.Worker, managers []state.
 			items = append(items, it)
 		}
 	}
+	unreadable := sc.Err()
 	add := func(kind, sev string, it *item, msg string) {
 		f := Finding{Kind: kind, Severity: sev, Message: msg}
 		if it != nil {
@@ -178,6 +184,9 @@ func Check(text string, now time.Time, workers []state.Worker, managers []state.
 		r.Findings = append(r.Findings, f)
 	}
 
+	if unreadable != nil {
+		add(KindUnreadable, SeverityWarn, nil, fmt.Sprintf("could not read the whole handoff (%v); items after line %d were not checked", unreadable, lastLine(items)))
+	}
 	switch {
 	case r.UpdatedAt == nil:
 		add(KindNoHeader, SeverityWarn, nil, "no readable header '# 관리 세션 인계 (갱신: YYYY-MM-DD HH:MM KST)'; cannot tell how old the handoff is")
@@ -237,7 +246,11 @@ func Check(text string, now time.Time, workers []state.Worker, managers []state.
 		default:
 			continue
 		}
-		for _, d := range uniq(decisionRe.FindAllString(it.text, -1)) {
+		var basis []string
+		for _, m := range basisRe.FindAllStringSubmatch(it.text, -1) {
+			basis = append(basis, decisionRe.FindAllString(m[1], -1)...)
+		}
+		for _, d := range uniq(basis) {
 			if _, ok := decisions[d]; !ok {
 				if _, replaced := superseded[d]; !replaced {
 					add(KindUnknownDecision, SeverityWarn, it, fmt.Sprintf("%s refers to decision %s, which is not in the decisions section", it.label(), d))
@@ -250,7 +263,7 @@ func Check(text string, now time.Time, workers []state.Worker, managers []state.
 			}
 		}
 		if it.section == sectionQuestions {
-			if m := dateRe.FindStringSubmatch(it.text); m != nil {
+			if m := askedRe.FindStringSubmatch(it.text); m != nil {
 				if t, err := time.ParseInLocation("2006-01-02", m[1], kst); err == nil && now.Sub(t) > OldQuestionAfter {
 					add(KindOldQuestion, SeverityWarn, it, fmt.Sprintf("%s has been pending since %s; ask again instead of resuming it", it.label(), m[1]))
 				}
@@ -294,6 +307,10 @@ func Check(text string, now time.Time, workers []state.Worker, managers []state.
 		if m.Role == "manager" && now.Sub(m.LastSeen) <= ManagerWindow {
 			active = append(active, shortID(m.ID))
 		}
+	}
+	if r.Writer != "" && len(managers) > 0 && !writerActive(managers, r.Writer, now) {
+		add(KindWriterInactive, SeverityWarn, nil, fmt.Sprintf("the handoff was written by session %s, which has not been active in the last %s; if this session takes it over, set 작성: to this session",
+			r.Writer, formatAge(ManagerWindow)))
 	}
 	if len(active) > 1 {
 		sort.Strings(active)
@@ -367,4 +384,21 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// writerActive는 작성 표시(writer, 세션 id 앞부분)가 최근 활동한 관리 세션 중 하나와 맞는지 본다.
+func writerActive(managers []state.Session, writer string, now time.Time) bool {
+	for _, m := range managers {
+		if m.Role == "manager" && now.Sub(m.LastSeen) <= ManagerWindow && strings.HasPrefix(m.ID, writer) {
+			return true
+		}
+	}
+	return false
+}
+
+func lastLine(items []item) int {
+	if len(items) == 0 {
+		return 0
+	}
+	return items[len(items)-1].line
 }

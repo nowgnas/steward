@@ -177,3 +177,49 @@ func TestLoad(t *testing.T) {
 		t.Fatal("심볼릭 링크 메모는 읽지 않아야 함")
 	}
 }
+
+// 근거:에 적은 결정만 따르는 결정으로 본다. 본문에서 이전 결정을 언급하거나 D로 시작하는 다른 표기가 있어도 지적하지 않는다.
+func TestCheckOnlyBasisCounts(t *testing.T) {
+	text := `# 관리 세션 인계 (갱신: 2026-12-23 11:00 KST)
+## 진행 중 요청
+- [R1] D1 대신 D2로 진행 — slug: mig, 다음: 단위 테스트, 근거: D2
+- [R2] D3 등급 모델로 리뷰 — slug: rev, 다음: 리뷰
+## 결정 사항
+- [D1] STG 검증 (2026-12-20)
+- [D2] 단위 테스트만 (2026-12-22) 대체: D1
+## 사용자에게 물을 것 / 승인 대기
+- [Q1] 2026-11-01 배포분도 포함할지 (요청일 2026-12-22)
+`
+	r := Check(text, now, []state.Worker{{Slug: "mig", Status: "running"}, {Slug: "rev", Status: "running"}}, nil)
+	if len(r.Findings) != 0 {
+		t.Fatalf("findings = %+v", r.Findings)
+	}
+}
+
+func TestCheckUnreadableLine(t *testing.T) {
+	text := "# 관리 세션 인계 (갱신: 2026-12-23 11:00 KST)\n## 진행 중 요청\n- [R1] a — slug: x\n- " + strings.Repeat("x", 2<<20) + "\n- [R2] b, 근거: D9\n"
+	r := Check(text, now, nil, nil)
+	k := kinds(r)
+	if len(k[KindUnreadable]) != 1 || len(k[KindUnknownDecision]) != 0 || !strings.Contains(r.Findings[0].Message, "after line 3") {
+		t.Fatalf("findings = %+v", r.Findings)
+	}
+}
+
+func TestCheckWriterInactive(t *testing.T) {
+	text := "# 관리 세션 인계 (갱신: 2026-12-23 11:50 KST, 작성: aaaaaaaa)\n"
+	active := []state.Session{{ID: "bbbbbbbb-2222", Role: "manager", LastSeen: now.Add(-time.Minute)}}
+	r := Check(text, now, nil, active)
+	if len(r.Findings) != 1 || r.Findings[0].Kind != KindWriterInactive || !strings.Contains(r.Findings[0].Message, "aaaaaaaa") {
+		t.Fatalf("findings = %+v", r.Findings)
+	}
+	active = append(active, state.Session{ID: "aaaaaaaa-1111", Role: "manager", LastSeen: now.Add(-50 * time.Minute)})
+	if r := Check(text, now, nil, active); len(r.Findings) != 1 || r.Findings[0].Kind != KindWriterInactive {
+		t.Fatalf("30분 넘게 활동 없는 작성자 = %+v", r.Findings)
+	}
+	if r := Check(text, now, nil, []state.Session{{ID: "aaaaaaaa-1111", Role: "manager", LastSeen: now}}); len(r.Findings) != 0 {
+		t.Fatalf("작성자가 활동 중 = %+v", r.Findings)
+	}
+	if r := Check(text, now, nil, nil); len(r.Findings) != 0 {
+		t.Fatalf("세션 기록 없음 = %+v", r.Findings)
+	}
+}
