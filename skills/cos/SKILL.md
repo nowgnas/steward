@@ -58,7 +58,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    - 리뷰를 맡기기 전에 `steward review check --slug <slug> --cli <리뷰 cli> --model <리뷰 모델>`로 확인한다. 종료 코드 5(같은 계열·등급 미달)면 그 모델로 맡기지 않는다. 4(등급표에 없는 모델)면 사용자에게 묻는다. 다만 사용자가 리뷰 모델을 직접 정했고 구현과 계열이 다른 것이 분명하면(예: 구현 claude, 리뷰 codex) 4여도 묻지 않고 진행한다. 불통과·판단 불가를 재리뷰하지 않고 넘기는 것은 사용자가 그렇게 정했을 때만 `steward review dismiss --slug <slug> --reason <사유>`로 기록한다. 스스로 dismiss하지 않는다.
    - 리뷰 결과는 `steward review format --slug <slug>`(stdin)으로 **꼭 고칠 것 / 개선할 것** 두 묶음으로 정리해 보고한다. `--slug`를 붙이면 `notes/<slug>-review.md`에 저장돼 다음 세션이 이어받을 수 있으니 빼지 않는다.
    - 스펙은 승인받은 뒤 `notes/<slug>-spec.md`에 남긴다. 이어받을 때 `steward status`가 이 메모를 slug에 묶어 보여 준다.
-7. **보고** — 아래 보고 규칙대로 짧게 알린다. 머지된 worktree는 `steward wt clean`(dry-run)으로 확인한 뒤 `--apply`로 정리한다. 커밋 없이 끝나는 작업(리포트·조사만 하는 작업)은 산출물을 `notes/`로 옮기고 워커를 완료로 바꾼 뒤 `steward wt clean --include-fresh`로 확인하고 `--apply`로 정리한다. 보고할 내용을 정한 뒤 인계 메모(아래 "인계 메모")를 먼저 저장하고, 그다음 보고한다. 승인 필요·막힘 보고도 같다.
+7. **보고** — 아래 보고 규칙대로 짧게 알린다. 머지된 worktree는 `steward wt clean`(dry-run)으로 확인한 뒤 `--apply`로 정리한다. ignored 산출물(보고서·로그 등)이나 비밀 후보 때문에 건너뛰면, 보존할지 사용자에게 묻고 보존이면 `--keep-artifacts`, 버려도 된다고 하면 `--discard-ignored`를 붙인다. 스스로 `--discard-ignored`를 고르지 않는다. 커밋 없이 끝나는 작업(리포트·조사만 하는 작업)은 산출물을 `notes/`로 옮기고 워커를 완료로 바꾼 뒤 `steward wt clean --include-fresh`로 확인하고 `--apply`로 정리한다. 보고할 내용을 정한 뒤 인계 메모(아래 "인계 메모")를 먼저 저장하고, 그다음 보고한다. 승인 필요·막힘 보고도 같다.
 
 ## 인계 메모
 

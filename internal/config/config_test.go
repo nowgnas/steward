@@ -972,3 +972,14 @@ func TestWorkerRepoSymlinkWarning(t *testing.T) {
 		t.Fatalf("canonical pattern: %v", got)
 	}
 }
+
+func TestValidateWtCleanDisposable(t *testing.T) {
+	if err := ValidateWtCleanDisposable([]string{"build", "*.log", "dist", ".cache-*"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{{""}, {" build"}, {"a/b"}, {"a\\b"}, {"*"}, {"**"}, {"[x"}} {
+		if err := ValidateWtCleanDisposable(bad); err == nil {
+			t.Errorf("%q는 거부해야 함", bad)
+		}
+	}
+}

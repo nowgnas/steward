@@ -167,7 +167,10 @@ type Config struct {
 	WorktreeBase string `json:"worktreeBase,omitempty"`
 	StateDir     string `json:"stateDir,omitempty"`
 	WorktreeDir  string `json:"worktreeDir,omitempty"`
-	MaxWorkers   int    `json:"maxWorkers,omitempty"`
+	// WtCleanDisposable은 wt clean이 다시 만들 수 있는 ignored 항목(그대로 지움)으로 볼 이름 패턴이다.
+	// 기본 목록(node_modules·.gradle·bin 등)에 더한다. 경로 구분자 없는 이름 또는 glob(예: "build", "*.log").
+	WtCleanDisposable []string `json:"wtCleanDisposable,omitempty"`
+	MaxWorkers        int      `json:"maxWorkers,omitempty"`
 	// AllowedTools는 관리 세션 hook이 추가로 허용할 도구 이름이다(워커 CLI에 넘기는 WorkerAllowedTools와 별개).
 	AllowedTools        []string `json:"allowedTools,omitempty"`
 	AllowedWritePaths   []string `json:"allowedWritePaths,omitempty"`
@@ -753,6 +756,9 @@ func (c *Config) normalize(configPath string) error {
 		}
 		c.WorktreeDir = dir
 	}
+	if err := ValidateWtCleanDisposable(c.WtCleanDisposable); err != nil {
+		return err
+	}
 
 	for i, p := range c.AllowedWritePaths {
 		dir, err := absPath("allowedWritePaths", p)
@@ -1185,4 +1191,23 @@ func (c Config) WorkerToolsCandidates(cli string) []string {
 		}
 	}
 	return out
+}
+
+// ValidateWtCleanDisposable은 설정 wtCleanDisposable을 검사한다. 빈 값, 경로 구분자, 잘못된 glob,
+// 모든 항목에 맞는 패턴(*)은 받지 않는다(산출물·비밀 후보까지 다시 만들 수 있는 것으로 보게 됨).
+func ValidateWtCleanDisposable(list []string) error {
+	for _, p := range list {
+		switch {
+		case strings.TrimSpace(p) != p || p == "":
+			return fmt.Errorf("wtCleanDisposable 항목이 비었거나 앞뒤 공백이 있습니다: %q", p)
+		case strings.ContainsAny(p, "/\\"):
+			return fmt.Errorf("wtCleanDisposable 항목은 경로가 아닌 이름이나 glob이어야 합니다: %q", p)
+		case strings.Trim(p, "*") == "":
+			return fmt.Errorf("wtCleanDisposable 항목 %q는 모든 항목에 맞아 쓸 수 없습니다(--discard-ignored를 쓰세요)", p)
+		}
+		if _, err := filepath.Match(p, "x"); err != nil {
+			return fmt.Errorf("wtCleanDisposable 항목 %q의 glob이 잘못되었습니다: %w", p, err)
+		}
+	}
+	return nil
 }

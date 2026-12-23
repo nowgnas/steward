@@ -90,7 +90,7 @@ func (a app) runStatus(args []string) int {
 	}
 	collect := func(ctx context.Context) status.Snapshot {
 		return status.Collect(ctx, status.Input{
-			StateDir: cfg.StateDir, Repo: *repo, WorktreeDir: cfg.WorktreeDir, Events: *events,
+			StateDir: cfg.StateDir, Repo: *repo, WorktreeDir: cfg.WorktreeDir, WtCleanDisposable: cfg.WtCleanDisposable, Events: *events,
 			Models: cfg.Models, StaleIdle: time.Duration(cfg.StaleIdleMinutes) * time.Minute,
 			MaxWorkers: cfg.MaxWorkers, Grades: cfg.ModelGrades, Now: a.clock(),
 			SessionLogRoots: logRoots, ContextWindows: cfg.ContextWindows,

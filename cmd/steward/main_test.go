@@ -70,6 +70,8 @@ func TestExitCodes(t *testing.T) {
 		{"모르는 옵션", []string{"route", "--bogus"}, exitUsage},
 		{"wt 잘못된 slug", []string{"wt", "create", "Bad_Slug"}, exitUsage},
 		{"include-fresh는 clean에서만", []string{"wt", "list", "--include-fresh"}, exitUsage},
+		{"keep-artifacts는 clean에서만", []string{"wt", "list", "--keep-artifacts"}, exitUsage},
+		{"discard-ignored는 clean에서만", []string{"wt", "create", "x", "--discard-ignored"}, exitUsage},
 		{"hook 하위 명령 없음", []string{"hook"}, exitUsage},
 		{"hook 모르는 하위 명령", []string{"hook", "post-tool-use"}, exitUsage},
 		{"hook 하위 명령 뒤 인자", []string{"hook", "session-touch", "x"}, exitUsage},

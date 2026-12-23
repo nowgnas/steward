@@ -78,7 +78,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             사유와 함께 기록하고 status Attention에서 뺌)
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--base-from remote|local] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
-  steward wt clean [--dry-run|--apply] [--include-fresh] [--repo <경로>] [--base <브랜치>] [--json]
+  steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>] [--base <브랜치>] [--json]
   steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
   steward status [--watch|-w [--interval <기간>] [--all]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
   steward repos [--limit <N>] [--json]
@@ -450,6 +450,8 @@ func (a app) runWorktree(args []string) int {
 	dryRun := fs.Bool("dry-run", false, "")
 	apply := fs.Bool("apply", false, "")
 	includeFresh := fs.Bool("include-fresh", false, "")
+	keepArtifacts := fs.Bool("keep-artifacts", false, "")
+	discardIgnored := fs.Bool("discard-ignored", false, "")
 	switch sub {
 	case "create", "list", "clean":
 	default:
@@ -468,8 +470,8 @@ func (a app) runWorktree(args []string) int {
 	if baseFromSet && (sub != "create" || (*baseFrom != "remote" && *baseFrom != "local")) {
 		return a.usage("--base-from은 wt create에서 remote 또는 local로 지정하세요")
 	}
-	if sub != "clean" && (*dryRun || *apply || *includeFresh) {
-		return a.usage("--dry-run, --apply, --include-fresh는 wt clean에서만 씁니다")
+	if sub != "clean" && (*dryRun || *apply || *includeFresh || *keepArtifacts || *discardIgnored) {
+		return a.usage("--dry-run, --apply, --include-fresh, --keep-artifacts, --discard-ignored는 wt clean에서만 씁니다")
 	}
 	if *dryRun && *apply {
 		return a.usage("--dry-run과 --apply는 함께 쓸 수 없습니다")
@@ -494,6 +496,7 @@ func (a app) runWorktree(args []string) int {
 	ctx := context.Background()
 	m, err := worktree.Open(ctx, worktree.Options{
 		Repo: *repo, Base: *base, BaseFrom: cfg.WorktreeBase, WorktreeDir: cfg.WorktreeDir, StateDir: cfg.StateDir,
+		Disposable: cfg.WtCleanDisposable,
 	})
 	if err != nil {
 		return a.fail(err)
@@ -505,7 +508,8 @@ func (a app) runWorktree(args []string) int {
 	case "list":
 		return a.wtList(ctx, m, *asJSON)
 	default:
-		return a.wtClean(ctx, m, worktree.CleanOptions{Apply: *apply, IncludeFresh: *includeFresh}, *asJSON)
+		return a.wtClean(ctx, m, worktree.CleanOptions{Apply: *apply, IncludeFresh: *includeFresh,
+			KeepArtifacts: *keepArtifacts, DiscardIgnored: *discardIgnored}, *asJSON)
 	}
 }
 
@@ -623,6 +627,9 @@ func (a app) wtClean(ctx context.Context, m *worktree.Manager, opts worktree.Cle
 	}
 	for _, it := range rep.Items {
 		fmt.Fprintf(a.stdout, "\n[%s] %s\n  브랜치: %s\n  사유:   %s\n", actionLabel(it, apply), it.Path, orDash(it.Branch), it.Reason)
+		if it.Kept != "" {
+			fmt.Fprintf(a.stdout, "  보존:   %s (ignored 산출물 복사본)\n", it.Kept)
+		}
 		if it.Error != "" {
 			fmt.Fprintf(a.stdout, "  오류:   %s\n", it.Error)
 		}

@@ -44,7 +44,9 @@ type Options struct {
 	Base        string // 기본 브랜치. 비면 자동 판별
 	WorktreeDir string // worktree 상위 폴더. 비면 ../<repo>-wt
 	StateDir    string
-	Now         func() time.Time
+	// Disposable은 wt clean이 다시 만들 수 있는 ignored 항목으로 볼 이름 패턴이다(설정 wtCleanDisposable, 기본 목록에 더함).
+	Disposable []string
+	Now        func() time.Time
 }
 
 // Manager는 한 저장소의 worktree를 다룬다.
@@ -55,7 +57,10 @@ type Manager struct {
 	baseRefs []string // 머지 판단에 쓰는 ref: <base>, origin/<base>(있으면)
 	wtDir    string
 	store    *state.Store
-	now      func() time.Time
+	stateDir string
+	// disposable은 설정으로 더한 다시 만들 수 있는 ignored 항목 이름 패턴이다.
+	disposable []string
+	now        func() time.Time
 }
 
 // Open은 저장소를 찾고 기본 브랜치를 판별한다.
@@ -84,7 +89,9 @@ func Open(ctx context.Context, opts Options) (*Manager, error) {
 	}
 	if opts.StateDir != "" {
 		m.store = state.Open(opts.StateDir)
+		m.stateDir = opts.StateDir
 	}
+	m.disposable = opts.Disposable
 	m.wtDir = opts.WorktreeDir
 	if m.wtDir == "" {
 		m.wtDir = filepath.Join(filepath.Dir(mainRoot), filepath.Base(mainRoot)+"-wt")
@@ -315,15 +322,20 @@ type Info struct {
 	MergedInto []string `json:"mergedInto,omitempty"`
 	Fresh      bool     `json:"fresh"` // 생성 후 커밋이 없는 새 worktree(머지된 것처럼 보이지만 정리 대상 아님)
 	Dirty      bool     `json:"dirty"`
-	Ignored    int      `json:"ignored"` // .gitignore 대상 파일 수(-1: 확인 실패). git worktree remove는 이 파일도 지운다
-	Locked     bool     `json:"locked"`
-	LockReason string   `json:"lockReason,omitempty"`
-	Prunable   bool     `json:"prunable"`
-	Missing    bool     `json:"missing"`
-	Orphan     bool     `json:"orphan"`
+	Ignored    int      `json:"ignored"` // .gitignore 대상 항목 수(폴더 전체가 ignored면 하나로, -1: 확인 실패). git worktree remove는 이 파일도 지운다
+	// IgnoredEntries는 ignored 항목과 분류(disposable·artifact·sensitive)다. 파일 내용은 읽지 않는다.
+	IgnoredEntries []IgnoredEntry `json:"ignoredEntries,omitempty"`
+	Locked         bool           `json:"locked"`
+	LockReason     string         `json:"lockReason,omitempty"`
+	Prunable       bool           `json:"prunable"`
+	Missing        bool           `json:"missing"`
+	Orphan         bool           `json:"orphan"`
 	// Submodule은 체크아웃된 서브모듈 등 steward가 안전하게 확인하지 못한 서브모듈 상태다(있으면 Dirty로 본다).
 	Submodule string `json:"submodule,omitempty"`
 	Error     string `json:"error,omitempty"`
+
+	scan    ignoredScan
+	scanErr error
 }
 
 // ListResult는 `wt list` 결과다.
@@ -416,10 +428,19 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 				w.Submodule = note
 			}
 		}
-		if !w.Dirty && w.Error == "" {
-			w.Ignored = m.countIgnored(ctx, w.Path)
-		}
 	}
+	defer func() {
+		if w.Orphan || w.Dirty || w.Error != "" {
+			return
+		}
+		// 산출물 폴더를 훑는 것(이름·크기)은 정리 후보(머지된 steward/ worktree)만 한다. status가 자주 부르므로.
+		w.scan, w.scanErr = m.scanIgnored(ctx, w.Path, w.Merged && w.Steward && !w.Main)
+		w.Ignored = len(w.scan.entries)
+		w.IgnoredEntries = w.scan.entries
+		if w.scanErr != nil {
+			w.Ignored = -1
+		}
+	}()
 	if w.Main || w.Head == "" {
 		return
 	}
@@ -432,21 +453,6 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 	if w.Merged && !w.Orphan {
 		w.Fresh, _, _ = m.isFresh(ctx, *w)
 	}
-}
-
-// countIgnored는 worktree의 ignored 파일 수를 센다. 셀 수 없으면 -1이다.
-func (m *Manager) countIgnored(ctx context.Context, path string) int {
-	out, err := gitStatus(ctx, path, "--porcelain", "--ignored", "--untracked-files=all")
-	if err != nil {
-		return -1
-	}
-	n := 0
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "!! ") {
-			n++
-		}
-	}
-	return n
 }
 
 func (m *Manager) isAncestor(ctx context.Context, commit, ref string) bool {
@@ -472,6 +478,10 @@ type CleanItem struct {
 	Reason     string `json:"reason"`
 	Done       bool   `json:"done"`
 	Error      string `json:"error,omitempty"`
+	// Ignored는 이 worktree의 ignored 항목과 분류다(삭제·보존·비밀 후보를 사람이 검토하도록 보인다).
+	Ignored []IgnoredEntry `json:"ignored,omitempty"`
+	// Kept는 --keep-artifacts로 산출물을 복사해 둔 폴더다(복사했을 때만).
+	Kept string `json:"kept,omitempty"`
 }
 
 // CleanReport는 `wt clean` 결과다.
@@ -489,6 +499,11 @@ type CleanOptions struct {
 	// IncludeFresh면 커밋 없이 끝난 새 worktree(리포트만 만든 작업 등)도 정리한다.
 	// 완료가 아닌 워커 기록에 묶인 worktree와 판단이 불확실한 경우는 그래도 건너뛴다.
 	IncludeFresh bool
+	// KeepArtifacts면 보존이 필요할 수 있는 ignored 산출물(보고서·로그 등)을 상태 폴더 artifacts/<slug>/<시각>/에
+	// 복사한 뒤 지운다. 비밀 후보는 복사하지 않으므로 DiscardIgnored 없이는 그 worktree를 건너뛴다.
+	KeepArtifacts bool
+	// DiscardIgnored면 산출물·비밀 후보를 포함한 ignored 항목을 복사 없이 지운다(이전 동작).
+	DiscardIgnored bool
 }
 
 // Clean은 정리 대상을 판단하고, apply가 참이면 실제로 지운다.
@@ -512,8 +527,8 @@ func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport
 		if w.Prunable && !w.Steward && !w.Locked {
 			foreignPrunable = true
 		}
-		item := CleanItem{Path: w.Path, Branch: w.Branch, Head: w.Head}
-		item.Action, item.Reason, item.ReasonCode = m.decideReason(ctx, w, opts.IncludeFresh)
+		item := CleanItem{Path: w.Path, Branch: w.Branch, Head: w.Head, Ignored: w.IgnoredEntries}
+		item.Action, item.Reason, item.ReasonCode = m.decideReason(ctx, w, opts)
 		rep.Items = append(rep.Items, item)
 	}
 	// git worktree prune은 저장소의 prunable 항목을 모두 정리한다. steward/가 아닌 고아가
@@ -535,7 +550,7 @@ func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport
 		it := &rep.Items[i]
 		switch it.Action {
 		case ActionRemove:
-			if err := m.remove(ctx, it); err != nil {
+			if err := m.remove(ctx, it, opts); err != nil {
 				it.Error = err.Error()
 				rep.Failed++
 				continue
@@ -581,10 +596,11 @@ func (m *Manager) CleanWith(ctx context.Context, opts CleanOptions) (CleanReport
 
 // decide는 삭제 조건을 하나라도 만족하지 못하면 skip과 사유를 돌려준다.
 func (m *Manager) decide(ctx context.Context, w Info, includeFresh bool) (string, string) {
-	action, reason, _ := m.decideReason(ctx, w, includeFresh)
+	action, reason, _ := m.decideReason(ctx, w, CleanOptions{IncludeFresh: includeFresh})
 	return action, reason
 }
-func (m *Manager) decideReason(ctx context.Context, w Info, includeFresh bool) (string, string, string) {
+func (m *Manager) decideReason(ctx context.Context, w Info, opts CleanOptions) (string, string, string) {
+	includeFresh := opts.IncludeFresh
 	if !w.Steward {
 		if w.Orphan {
 			return ActionSkip, "orphan worktree not on a steward/ branch (check and clean manually)", ""
@@ -633,12 +649,13 @@ func (m *Manager) decideReason(ctx context.Context, w Info, includeFresh bool) (
 	if freshReason != "" {
 		reason = freshReason
 	}
-	switch {
-	case w.Ignored > 0:
-		reason += fmt.Sprintf(" — %d ignored file(s) will also be deleted", w.Ignored)
-	case w.Ignored < 0:
-		reason += " — could not count ignored files"
+	// git worktree remove는 ignored 파일도 지운다. 보존이 필요할 수 있는 산출물·비밀 후보가 있으면 사람이
+	// --keep-artifacts·--discard-ignored로 정할 때까지 지우지 않는다.
+	note, skip := m.ignoredGate(strings.TrimPrefix(w.Branch, BranchPrefix), w.scan, w.scanErr, opts)
+	if skip != "" {
+		return ActionSkip, skip, ""
 	}
+	reason += note
 	code := "merged"
 	if freshReason != "" {
 		code = "fresh"
@@ -721,7 +738,7 @@ func (m *Manager) onFirstParent(ctx context.Context, commit, ref string) (bool, 
 	return false, nil
 }
 
-func (m *Manager) remove(ctx context.Context, it *CleanItem) error {
+func (m *Manager) remove(ctx context.Context, it *CleanItem, opts CleanOptions) error {
 	// git branch -d는 메인 worktree의 HEAD 기준으로 머지 여부를 본다. 거부될 브랜치의
 	// worktree만 먼저 지워지는 일이 없도록 삭제 전에 같은 조건을 확인한다.
 	if !m.isAncestor(ctx, it.Head, "HEAD") {
@@ -733,6 +750,29 @@ func (m *Manager) remove(ctx context.Context, it *CleanItem) error {
 	// 판단과 삭제 사이에 워커가 이 worktree를 쓰기 시작했을 수 있다.
 	if busy := m.activeWorker(Info{Path: it.Path, Branch: it.Branch}); busy != "" {
 		return errors.New(busy)
+	}
+	// 판단 이후 ignored 항목이 바뀌었을 수 있으므로 삭제 직전에 다시 보고 같은 기준으로 판단한다.
+	slug := strings.TrimPrefix(it.Branch, BranchPrefix)
+	scan, scanErr := m.scanIgnored(ctx, it.Path, true)
+	if _, skip := m.ignoredGate(slug, scan, scanErr, opts); skip != "" {
+		return errors.New("삭제 직전 다시 확인한 ignored 항목 때문에 지우지 않았습니다: " + skip)
+	}
+	it.Ignored = scan.entries
+	if opts.KeepArtifacts && scanErr == nil && scan.count(IgnoredArtifact) > 0 {
+		kept, err := m.keepArtifacts(it.Path, slug, scan)
+		if err != nil {
+			return err
+		}
+		if afterKeepHook != nil {
+			afterKeepHook(it.Path)
+		}
+		// 복사하는 동안 산출물이 바뀌었으면(새 보고서 등) 복사본에 없는 파일이 지워질 수 있으므로 멈춘다.
+		after, afterErr := m.scanIgnored(ctx, it.Path, true)
+		if afterErr != nil || !sameScan(scan, after) {
+			_ = os.RemoveAll(kept)
+			return errors.New("산출물을 복사하는 동안 ignored 항목이 바뀌어 지우지 않았습니다(복사본도 지움, 다시 실행하세요)")
+		}
+		it.Kept = kept
 	}
 	// git worktree remove는 깨끗한지 보려고 worktree에서 `git status`를 띄운다. 명령줄 -c는 자식에게도
 	// 전해지므로(GIT_CONFIG_PARAMETERS) 같은 safegit 설정으로 그 status의 filter·fsmonitor를 끈다.

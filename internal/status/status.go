@@ -57,10 +57,12 @@ type Input struct {
 	StateDir    string
 	Repo        string // worktree를 볼 저장소 안의 경로. 비면 현재 폴더
 	WorktreeDir string
-	Events      int // 보여 줄 최근 이벤트 수(0이면 없음)
-	Models      map[string]string
-	StaleIdle   time.Duration
-	MaxWorkers  int
+	// WtCleanDisposable은 설정 wtCleanDisposable이다(wt clean과 같은 판단을 위해).
+	WtCleanDisposable []string
+	Events            int // 보여 줄 최근 이벤트 수(0이면 없음)
+	Models            map[string]string
+	StaleIdle         time.Duration
+	MaxWorkers        int
 	// Grades는 리뷰 게이트 등급표다. 비면 기본 등급표를 쓴다(다음 할 일 안내에만 쓴다).
 	Grades []config.ModelGrade
 	Now    time.Time
@@ -435,7 +437,7 @@ func (s *Snapshot) collectWorktrees(ctx context.Context, in Input) {
 		}
 		repo = wd
 	}
-	m, err := worktree.Open(ctx, worktree.Options{Repo: repo, WorktreeDir: in.WorktreeDir, StateDir: in.StateDir})
+	m, err := worktree.Open(ctx, worktree.Options{Repo: repo, WorktreeDir: in.WorktreeDir, StateDir: in.StateDir, Disposable: in.WtCleanDisposable})
 	if errors.Is(err, worktree.ErrNotRepo) {
 		return // git 저장소 밖: 오류가 아니라 표시만 다르게 한다
 	}
