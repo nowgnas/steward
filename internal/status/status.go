@@ -140,6 +140,8 @@ type Worker struct {
 	LastRun *state.WorkerRun `json:"lastRun,omitempty"`
 	// RunNeedsCheck는 마지막 실행 결과를 사람이 확인해야 하는지다(runNeedsCheck 참고).
 	RunNeedsCheck bool `json:"runNeedsCheck,omitempty"`
+	// LastCheck는 steward worker doctor의 마지막 진단 요약이다(문제 항목만).
+	LastCheck *state.WorkerCheck `json:"lastCheck,omitempty"`
 }
 
 // CLI는 CLI 하나의 가용 여부다.
@@ -336,6 +338,10 @@ func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive fu
 	}
 	// worker run이 띄운 프로세스가 살아 있으면 갱신이 없어도 일하는 중으로 본다.
 	v.Stale = worker.Active(w.Status) && staleIdle > 0 && now.Sub(w.UpdatedAt) > staleIdle && !running
+	if w.LastCheck != nil {
+		c := *w.LastCheck
+		v.LastCheck = &c
+	}
 	if w.LastRun != nil {
 		r := *w.LastRun
 		v.LastRun = &r

@@ -420,6 +420,24 @@ tools:    codex headless에는 허용 도구를 덧붙이지 않습니다
 
 `steward-open worker <slug> --prompt-file <slug>/task.md [--dry-run]`은 `steward worker start --mode terminal`을 부릅니다(CLI는 워커 기록에서 읽음).
 
+### worker doctor (실행 환경 사전 진단)
+
+```sh
+steward worker doctor fix-login --write ~/.gradle --net github.com --port 5432 --cmd "./gradlew test"
+steward worker doctor fix-login --json
+```
+
+관리 세션에서 되는 일이 워커 환경에서도 된다고 가정하지 않도록, 워커를 띄우기 전에 워커가 실제로 쓸 실행 환경(`worker start` headless와 같은 설정)을 진단합니다. **아무것도 고치지 않고 권한을 넓히지 않습니다.** 막는 항목이 있으면 종료 코드 5입니다.
+
+- 항상 보는 것: 워커 CLI 실행 파일(관리 세션·워커가 쓸 수 있는 곳의 실행 파일은 거부하는 `worker run`과 같은 기준), worktree 쓰기 권한
+- `--write <경로>`(절대 경로·`~/`): 이 계정이 쓸 수 있는지(없으면 만들 수 있는 상위 폴더, 쓰지 않고 권한만 확인), 워커 샌드박스가 허용하는지. codex(`workspace-write`)·cursor는 worktree와 쓰기 허용 경로(`workerWritableDirs`, codex git 경로) 밖이면 `policy`, claude는 파일 샌드박스가 없음
+- `--net <host[:port]>`(기본 443): DNS 조회와 TCP 연결(아무것도 보내지 않음). 실패하면 한 번 더 시도해, 두 번째에 되면 `transient`(일시 오류), 계속 실패하면 `network`, 거부면 `refused`로 나눕니다. codex `workspace-write`는 codex 설정이 허용하지 않으면 네트워크가 꺼지는데 steward는 그 설정을 읽지 않으므로 `unverified`로 둡니다
+- `--port <n>`: `127.0.0.1:<n>`에 듣는 프로세스가 있는지(`refused`면 서비스가 떠 있지 않음). 워커 쪽은 네트워크와 같은 기준
+- `--cmd "<명령>"`: 첫 단어가 PATH(경로가 있으면 worktree 기준)에 있는지, claude headless의 `--allowedTools`가 허용하는지(아니면 `policy`, 설정 `workerAllowedTools` 안내). codex·cursor는 샌드박스 안에서 실행됨
+- 분류: `ok`, `policy`(steward가 띄우는 설정이 막음), `setup`(실행 파일·경로·권한), `network`, `transient`, `refused`, `unverified`(관리자 쪽에서는 되지만 워커 CLI 안은 확인 못함), `unknown`. 근거 없이 권한 문제로 단정하지 않습니다. `policy`·`setup`·`network`·`refused`·`unknown`이 막는 항목입니다.
+- 결과는 항목마다 관리자 쪽 결과·워커 쪽 판단·다음 할 일을 보이고, 문제 항목 요약(최대 8개)을 워커 기록 `lastCheck`에 남겨 `steward status`의 워커 표 아래 `env check` 줄(`--json`은 `workers[].lastCheck`)에 같은 내용으로 보입니다. 자격 증명·CLI 설정 파일 내용은 읽거나 출력하지 않습니다.
+- 도구 허용 목록 자체의 검사(지시문의 검증 명령이 허용 목록에 없는지)는 `worker start`가 이미 경고합니다(#41). `doctor`는 그 밖의 실행 환경(쓰기 경로·네트워크·포트·실행 파일)을 봅니다.
+
 ### worker run
 
 ```sh

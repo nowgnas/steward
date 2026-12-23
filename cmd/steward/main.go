@@ -67,6 +67,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward worker stale [--idle <기간>] [--json]
                                             완료됐거나 오래 갱신되지 않은 워커 목록(종료는 하지 않음)
   steward worker remove <slug> [--force]    워커 기록 삭제(완료가 아니면 --force)
+  steward worker doctor <slug> [--write <경로>]... [--net <host[:port]>]... [--port <n>]... [--cmd <명령>]... [--json]
+                                            워커가 쓸 실행 환경(실행 파일·쓰기 경로·네트워크·로컬 포트·명령 허용)을
+                                            미리 진단(고치지 않음, 막는 항목이 있으면 5)
   steward review record --slug <slug> --cli <cli> --model <model> [--new] [--json]
                                             구현에 쓴 CLI·모델 기록(폴백하면 누적, --new는 이전 기록 보관 후 새로 시작)
   steward review check --slug <slug> --cli <cli> --model <model> [--json]
@@ -100,7 +103,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward help
 
 종료 코드: 0 성공, 1 실행 오류, 2 사용법 오류, 3 사용 가능한 CLI 없음(route --live),
-          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check, handoff check 충돌)
+          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check, handoff check 충돌, worker doctor 막는 항목)
 `
 
 type app struct {
@@ -118,6 +121,8 @@ type app struct {
 	dirCommand worker.DirCommandFunc
 	// gitDirs는 worktree에서 gitdir·공통 디렉터리를 찾는다(nil이면 PATH의 git).
 	gitDirs worker.GitDirsFunc
+	// doctorProbes는 worker doctor의 시스템 호출(DNS·연결·권한)이다(빈 값은 실제 구현).
+	doctorProbes worker.Probes
 	// newSessionID는 claude 워커의 세션 id를 만든다(nil이면 worker.NewSessionID).
 	newSessionID func() (string, error)
 	// launch는 터미널 탭을 여는 명령을 실행한다(nil이면 실행 파일을 확인한 뒤 실제 명령 실행. 프리셋은 macOS에서만).

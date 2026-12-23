@@ -315,6 +315,13 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 		}
 	}
 	for _, w := range shown {
+		if c := w.LastCheck; c != nil && len(c.Issues) > 0 {
+			ago := ShortDuration(s.GeneratedAt.Sub(c.At))
+			writeWrapped(b, p, 2, "", fmt.Sprintf("env check %s (%s ago): %s — details: steward worker doctor %s",
+				StripControl(w.Slug), ago, StripControl(strings.Join(c.Issues, " · ")), StripControl(w.Slug)), colorYellow)
+		}
+	}
+	for _, w := range shown {
 		if len(w.Notes) > 0 {
 			note(b, p, fmt.Sprintf("notes %s: %s", w.Slug, strings.Join(w.Notes, " · ")))
 		}
