@@ -157,6 +157,35 @@ func TestBaseRefCandidates(t *testing.T) {
 	}
 }
 
+func TestParseNumstat(t *testing.T) {
+	got, err := parseNumstat("3\t1\ta.go\x00-\t-\tlogo.png\x000\t0\twith\ttab.txt\x002\t0\tline\nbreak.txt\x00\x00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []FileChange{
+		{Path: "a.go", Additions: 3, Deletions: 1},
+		{Path: "logo.png", Binary: true},
+		{Path: "with\ttab.txt"},
+		{Path: "line\nbreak.txt", Additions: 2},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("항목 = %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("%d: %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if got, err := parseNumstat(""); err != nil || len(got) != 0 {
+		t.Fatalf("빈 출력 = %+v, %v", got, err)
+	}
+	for _, bad := range []string{"3\t1\x00", "a.go\x00", "x\t1\ta.go\x00", "1\ty\ta.go\x00", "-\t2\ta.go\x00", "1\t2\t\x00"} {
+		if _, err := parseNumstat(bad); err == nil {
+			t.Errorf("%q는 형식 오류여야 함", bad)
+		}
+	}
+}
+
 func TestChangesMissingWorktree(t *testing.T) {
 	gitEnv(t)
 	if _, err := Changes(context.Background(), state.Worktree{Path: filepath.Join(t.TempDir(), "gone"), BaseCommit: "abc"}); err == nil {
@@ -180,33 +209,48 @@ func TestChangesIgnoresPlantedPrograms(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	marker := filepath.Join(dir, "fired")
-	script := filepath.Join(dir, "evil.sh")
-	writeFile(t, script, "#!/bin/sh\ntouch '"+marker+"'\ncat\n")
-	if err := os.Chmod(script, 0o755); err != nil {
-		t.Fatal(err)
+	// 장치마다 다른 표시 파일을 남겨 어느 설정이 실행됐는지 가른다.
+	planted := [][2]string{
+		{"core.fsmonitor", "fsmonitor"}, {"filter.evil.clean", "filter-clean"},
+		{"diff.evil.textconv", "textconv"}, {"diff.evil.command", "diff-command"}, {"diff.external", "diff-external"},
+	}
+	markers := map[string]string{}
+	for _, kv := range planted {
+		marker := filepath.Join(dir, kv[1])
+		script := filepath.Join(dir, kv[1]+".sh")
+		writeFile(t, script, "#!/bin/sh\ntouch '"+marker+"'\ncat\n")
+		if err := os.Chmod(script, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run(t, res.Path, "config", kv[0], script)
+		markers[kv[0]] = marker
 	}
 	writeFile(t, filepath.Join(res.Path, ".gitattributes"), "* filter=evil diff=evil\n")
 	writeFile(t, filepath.Join(res.Path, "README.md"), "changed\n")
-	for _, kv := range [][2]string{
-		{"core.fsmonitor", script}, {"filter.evil.clean", script}, {"diff.evil.textconv", script},
-		{"diff.evil.command", script}, {"diff.external", script},
-	} {
-		run(t, res.Path, "config", kv[0], kv[1])
+	fired := func() []string {
+		var out []string
+		for _, kv := range planted {
+			if _, err := os.Stat(markers[kv[0]]); err == nil {
+				out = append(out, kv[0])
+				os.Remove(markers[kv[0]]) //nolint:errcheck
+			}
+		}
+		return out
 	}
 
 	exec.Command("git", "-C", res.Path, "diff", "HEAD").Run() //nolint:errcheck
-	if _, err := os.Stat(marker); err != nil {
-		t.Skip("이 git에서는 평범한 diff도 실행하지 않아 대조할 수 없음")
+	baseline := fired()
+	if len(baseline) == 0 {
+		t.Skip("이 git에서는 평범한 diff도 심은 프로그램을 실행하지 않아 대조할 수 없음")
 	}
-	os.Remove(marker) //nolint:errcheck
+	t.Logf("평범한 git diff가 실행한 설정: %v", baseline)
 
 	got := changesByPath(t, state.Worktree{Path: res.Path, Base: res.Base, BaseRef: res.BaseRef, BaseCommit: res.BaseCommit})
 	if _, ok := got["README.md"]; !ok {
 		t.Fatalf("변경이 보이지 않음: %+v", got)
 	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("변경 확인이 저장소 설정의 프로그램을 실행함")
+	if f := fired(); len(f) > 0 {
+		t.Fatalf("변경 확인이 저장소 설정의 프로그램을 실행함: %v", f)
 	}
 }
 
