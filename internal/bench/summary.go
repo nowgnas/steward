@@ -59,13 +59,27 @@ type ConfigSummary struct {
 	Interventions int     `json:"interventions"`
 	Blocked       int     `json:"blocked"`
 	HookDenied    int     `json:"hookDenied"`
-	Questions     int     `json:"questions"`
-	MustFix       int     `json:"mustFix"`
-	Rework        int     `json:"rework"`
-	HiddenDefects int     `json:"hiddenDefects"`
-	TimedOut      int     `json:"timedOut"`
-	Errors        int     `json:"errors"`
+	// HookDeniedBy는 hook 차단을 "도구:사유 코드"별로 합친 것이다. 사유가 기록되지 않은 예전 결과의 차단은
+	// HookDeniedUnrecorded 키로 센다.
+	HookDeniedBy  map[string]int `json:"hookDeniedBy,omitempty"`
+	Questions     int            `json:"questions"`
+	MustFix       int            `json:"mustFix"`
+	Rework        int            `json:"rework"`
+	HiddenDefects int            `json:"hiddenDefects"`
+	TimedOut      int            `json:"timedOut"`
+	Errors        int            `json:"errors"`
 }
+
+// HookDeniedUnrecorded는 사유 없이 횟수만 남은 hook 차단(hookDeniedBy가 없던 예전 결과)을 세는 키다.
+// HookDeniedMismatch는 사유별 합이 hookDenied보다 많아 사유를 믿을 수 없는 결과의 차단을 세는 키다.
+// 둘 다 "도구:사유" 모양이 아니므로 JSON에서 키를 나눠 읽는 쪽은 이 두 상수를 따로 다룬다.
+const (
+	HookDeniedUnrecorded = "(사유 기록 없음)"
+	HookDeniedMismatch   = "(사유 합계 불일치)"
+)
+
+// HookDenialTopN은 Markdown 요약에 구성마다 보여 줄 hook 차단 사유 수다.
+const HookDenialTopN = 5
 
 // Summary는 결과 전체의 요약이다.
 type Summary struct {
@@ -118,7 +132,9 @@ func Summarize(results []Result) Summary {
 			}
 			cs.Interventions += r.Interventions
 			cs.Blocked += r.Blocked
-			cs.HookDenied += r.HookDenied
+			// 결과 파일을 믿지 않으므로 음수 차단 수는 0으로 본다(사유 합계와 차단 수가 늘 같도록).
+			cs.HookDenied += max(r.HookDenied, 0)
+			addHookDenials(&cs, r)
 			cs.MustFix += r.MustFix
 			cs.Rework += r.Rework
 			if r.Asked {
@@ -144,6 +160,61 @@ func Summarize(results []Result) Summary {
 		s.Configs = append(s.Configs, cs)
 	}
 	return s
+}
+
+// addHookDenials는 결과 하나의 사유별 hook 차단을 구성 집계에 더한다. 사유별 합계가 늘 HookDenied와 같도록 맞춘다.
+//   - 키는 CleanHookDenialKey로 다시 거른다(결과 파일의 키를 믿지 않음). 0 이하 횟수는 버린다.
+//   - 사유별 합이 HookDenied보다 적으면(예전 결과·일부 기록) 모자란 만큼을 HookDeniedUnrecorded로 센다.
+//   - 사유별 합이 HookDenied보다 많으면 기록이 어긋난 것이라 사유를 버리고 HookDenied 전체를 HookDeniedMismatch로 센다.
+func addHookDenials(cs *ConfigSummary, r Result) {
+	if r.HookDenied <= 0 {
+		return
+	}
+	by := map[string]int{}
+	recorded := 0
+	for k, n := range r.HookDeniedBy {
+		if n <= 0 {
+			continue
+		}
+		by[CleanHookDenialKey(k)] += n
+		recorded += n
+	}
+	switch {
+	case recorded > r.HookDenied:
+		by = map[string]int{HookDeniedMismatch: r.HookDenied}
+	case recorded < r.HookDenied:
+		by[HookDeniedUnrecorded] += r.HookDenied - recorded
+	}
+	if cs.HookDeniedBy == nil {
+		cs.HookDeniedBy = map[string]int{}
+	}
+	for k, n := range by {
+		cs.HookDeniedBy[k] += n
+	}
+}
+
+// HookDenialCount는 사유 하나와 그 횟수다.
+type HookDenialCount struct {
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
+}
+
+// TopHookDenials는 구성의 hook 차단 사유를 횟수가 많은 순(같으면 이름 순)으로 n개까지 돌려준다. n<=0이면 모두다.
+func (c ConfigSummary) TopHookDenials(n int) []HookDenialCount {
+	out := make([]HookDenialCount, 0, len(c.HookDeniedBy))
+	for k, v := range c.HookDeniedBy {
+		out = append(out, HookDenialCount{k, v})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Reason < out[j].Reason
+	})
+	if n > 0 && len(out) > n {
+		out = out[:n]
+	}
+	return out
 }
 
 func sortedKeys(m map[string]bool) []string {
@@ -189,6 +260,7 @@ func (s Summary) WriteMarkdown(w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "비용·토큰은 명령이 출력한 값만 셉니다. steward 구성은 관리 세션 몫만 들어 있고 워커 몫은 빠집니다.")
 	fmt.Fprintln(w)
+	s.writeHookDenials(w)
 	fmt.Fprintln(w, "## 과제별 통과")
 	fmt.Fprintln(w)
 	header := "| 과제 | 종류 |"
@@ -216,6 +288,52 @@ func (s Summary) WriteMarkdown(w io.Writer) {
 		}
 		fmt.Fprintln(w, row)
 	}
+}
+
+// writeHookDenials는 hook 차단이 있는 구성마다 상위 사유를 표로 쓴다. 차단이 하나도 없으면 쓰지 않는다.
+func (s Summary) writeHookDenials(w io.Writer) {
+	found := false
+	for _, c := range s.Configs {
+		if len(c.HookDeniedBy) > 0 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	fmt.Fprintf(w, "## 구성별 hook 차단 사유(상위 %d개)\n\n", HookDenialTopN)
+	fmt.Fprintln(w, "| 구성 | 도구:사유 | 횟수 | 비율 |")
+	fmt.Fprintln(w, "| --- | --- | ---: | ---: |")
+	for _, c := range s.Configs {
+		all := c.TopHookDenials(0)
+		total := 0
+		for _, d := range all {
+			total += d.Count
+		}
+		for i, d := range all {
+			if i == HookDenialTopN {
+				rest := 0
+				for _, d := range all[i:] {
+					rest += d.Count
+				}
+				fmt.Fprintf(w, "| %s | 그 밖의 사유 %d개 | %d | %s |\n", c.Config, len(all)-i, rest, percent(rest, total))
+				break
+			}
+			fmt.Fprintf(w, "| %s | %s | %d | %s |\n", c.Config, d.Reason, d.Count, percent(d.Count, total))
+		}
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "사유는 hook 이벤트에 남은 도구 이름과 사유 코드입니다. 명령 원문·경로는 기록하지 않습니다.")
+	fmt.Fprintln(w)
+}
+
+// percent는 n/total을 소수 첫째 자리까지의 백분율로 쓴다(0.4%가 0%로 보이지 않게).
+func percent(n, total int) string {
+	if total <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f%%", float64(n)*100/float64(total))
 }
 
 func fmtDuration(sec float64) string {
