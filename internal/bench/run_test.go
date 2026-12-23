@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +150,9 @@ cat > "$STEWARD_STATE_DIR/events.jsonl" <<EV
 {"version":1,"at":"$at","type":"worker_updated","slug":"fix","status":"blocked","detail":"Running → Blocked"}
 {"version":1,"at":"$at","type":"worker_updated","slug":"fix","status":"running","detail":"Agent review → Running"}
 {"version":1,"at":"$at","type":"hook_denied","tool":"Bash"}
+{"version":1,"at":"$at","type":"hook_denied","tool":"Write","detail":"write_tool"}
+{"version":1,"at":"$at","type":"hook_denied","tool":"Write","detail":"write_tool"}
+{"version":1,"at":"$at","type":"hook_denied","tool":"Bash","detail":"rm -rf /secret/path"}
 EV
 printf '## 꼭 고칠 것\n- 하나\n- 둘\n\n## 개선할 것\n- 셋\n' > "$STEWARD_STATE_DIR/notes/fix-review.md"
 echo "워커 결과를 steward/fix에 남겼습니다"`)
@@ -163,9 +168,112 @@ echo "워커 결과를 steward/fix에 남겼습니다"`)
 		if !r.Pass || r.Error != "" || len(r.MergedBranches) != 1 || r.MergedBranches[0] != "steward/fix" {
 			t.Errorf("%s: 브랜치 병합 뒤 통과해야 함: %+v", r.Task, r)
 		}
-		if r.Interventions != 1 || r.Blocked != 1 || r.HookDenied != 1 || r.Rework != 1 || r.MustFix != 2 || r.Usage.Scope != "manager" {
+		if r.Interventions != 1 || r.Blocked != 1 || r.HookDenied != 4 || r.Rework != 1 || r.MustFix != 2 || r.Usage.Scope != "manager" {
 			t.Errorf("%s: steward 지표: %+v", r.Task, r)
 		}
+		// 사유 코드 모양이 아닌 값(명령 원문 등)은 결과에 남기지 않고 other로 센다.
+		wantBy := map[string]int{"Bash:unknown": 1, "Write:write_tool": 2, "Bash:other": 1}
+		if !reflect.DeepEqual(r.HookDeniedBy, wantBy) {
+			t.Errorf("%s: hookDeniedBy = %v, want %v", r.Task, r.HookDeniedBy, wantBy)
+		}
+	}
+}
+
+func TestHookDenialKey(t *testing.T) {
+	for _, c := range []struct{ tool, detail, want string }{
+		{"Write", "write_tool", "Write:write_tool"},
+		{"Bash", "", "Bash:unknown"},
+		{"", "", "unknown:unknown"},
+		{"Bash", "cat /etc/passwd", "Bash:other"},
+		{"mcp__x__y", "unknown_tool", "mcp__x__y:unknown_tool"},
+		{"Bash", strings.Repeat("a", 65), "Bash:other"},
+	} {
+		if got := HookDenialKey(c.tool, c.detail); got != c.want {
+			t.Errorf("HookDenialKey(%q, %q) = %q, want %q", c.tool, c.detail, got, c.want)
+		}
+	}
+}
+
+func TestSummarizeHookDenials(t *testing.T) {
+	rs := []Result{
+		{Version: 1, Task: "t1", Config: "B", HookDenied: 3, HookDeniedBy: map[string]int{"Bash:bash_unknown": 2, "Write:write_tool": 1}},
+		{Version: 1, Task: "t2", Config: "B", HookDenied: 1, HookDeniedBy: map[string]int{"Bash:bash_unknown": 1}},
+		// 사유 필드가 없던 예전 결과: 횟수만 있다.
+		{Version: 1, Task: "t1", Config: "C", HookDenied: 2},
+		{Version: 1, Task: "t1", Config: "A"},
+	}
+	s := Summarize(rs)
+	byName := map[string]ConfigSummary{}
+	for _, c := range s.Configs {
+		byName[c.Config] = c
+	}
+	if got := byName["B"].HookDeniedBy; !reflect.DeepEqual(got, map[string]int{"Bash:bash_unknown": 3, "Write:write_tool": 1}) {
+		t.Fatalf("B: %v", got)
+	}
+	if got := byName["C"].HookDeniedBy; !reflect.DeepEqual(got, map[string]int{HookDeniedUnrecorded: 2}) {
+		t.Fatalf("C: %v", got)
+	}
+	if byName["A"].HookDeniedBy != nil {
+		t.Fatalf("A: %v", byName["A"].HookDeniedBy)
+	}
+	top := byName["B"].TopHookDenials(1)
+	if len(top) != 1 || top[0] != (HookDenialCount{"Bash:bash_unknown", 3}) {
+		t.Fatalf("상위 1개: %+v", top)
+	}
+
+	var buf bytes.Buffer
+	s.WriteMarkdown(&buf)
+	md := buf.String()
+	for _, want := range []string{
+		"## 구성별 hook 차단 사유(상위 5개)",
+		"| B | Bash:bash_unknown | 3 | 75% |",
+		"| B | Write:write_tool | 1 | 25% |",
+		"| C | " + HookDeniedUnrecorded + " | 2 | 100% |",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("요약에 %q 없음:\n%s", want, md)
+		}
+	}
+	section, _, _ := strings.Cut(md[strings.Index(md, "hook 차단 사유"):], "## 과제별 통과")
+	if strings.Contains(section, "| A | ") {
+		t.Errorf("차단 없는 구성 A가 사유 표에 있음:\n%s", md)
+	}
+
+	// 상위 N개를 넘는 사유는 개수만 보인다.
+	many, total := map[string]int{}, 0
+	for i := 0; i < HookDenialTopN+2; i++ {
+		many[fmt.Sprintf("Tool%d:code", i)] = i + 1
+		total += i + 1
+	}
+	s = Summarize([]Result{{Version: 1, Task: "t", Config: "B", HookDenied: total, HookDeniedBy: many}})
+	buf.Reset()
+	s.WriteMarkdown(&buf)
+	if !strings.Contains(buf.String(), "| B | 그 밖의 사유 2개 | | |") {
+		t.Errorf("나머지 사유 줄 없음:\n%s", buf.String())
+	}
+
+	// JSON 요약에도 사유가 들어간다.
+	b, err := json.Marshal(Summarize(rs))
+	if err != nil || !strings.Contains(string(b), `"hookDeniedBy":{"Bash:bash_unknown":3,"Write:write_tool":1}`) {
+		t.Fatalf("JSON: %v %s", err, b)
+	}
+}
+
+func TestReadResultsOldFormat(t *testing.T) {
+	// hookDeniedBy가 생기기 전 결과 줄.
+	old := `{"version":1,"task":"t1","kind":"bug","config":"B","rep":1,"startedAt":"2026-12-23T00:00:00Z","durationSec":12,"exitCode":0,"pass":true,"usage":{"known":false},"workers":1,"hookDenied":1}`
+	p := filepath.Join(t.TempDir(), "old.jsonl")
+	if err := os.WriteFile(p, []byte(old+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := ReadResults([]string{p})
+	if err != nil || len(rs) != 1 || rs[0].HookDenied != 1 || rs[0].HookDeniedBy != nil {
+		t.Fatalf("예전 결과: %v %+v", err, rs)
+	}
+	var buf bytes.Buffer
+	Summarize(rs).WriteMarkdown(&buf)
+	if !strings.Contains(buf.String(), "| B | "+HookDeniedUnrecorded+" | 1 | 100% |") {
+		t.Errorf("예전 결과 요약:\n%s", buf.String())
 	}
 }
 
@@ -246,6 +354,9 @@ func TestSummarize(t *testing.T) {
 		if !strings.Contains(md, want) {
 			t.Errorf("표에 %q 없음:\n%s", want, md)
 		}
+	}
+	if strings.Contains(md, "hook 차단 사유") {
+		t.Errorf("차단이 없으면 사유 표를 쓰지 않아야 함:\n%s", md)
 	}
 	p := filepath.Join(t.TempDir(), "r.jsonl")
 	var lines bytes.Buffer

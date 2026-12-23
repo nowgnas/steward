@@ -59,13 +59,22 @@ type ConfigSummary struct {
 	Interventions int     `json:"interventions"`
 	Blocked       int     `json:"blocked"`
 	HookDenied    int     `json:"hookDenied"`
-	Questions     int     `json:"questions"`
-	MustFix       int     `json:"mustFix"`
-	Rework        int     `json:"rework"`
-	HiddenDefects int     `json:"hiddenDefects"`
-	TimedOut      int     `json:"timedOut"`
-	Errors        int     `json:"errors"`
+	// HookDeniedBy는 hook 차단을 "도구:사유 코드"별로 합친 것이다. 사유가 기록되지 않은 예전 결과의 차단은
+	// HookDeniedUnrecorded 키로 센다.
+	HookDeniedBy  map[string]int `json:"hookDeniedBy,omitempty"`
+	Questions     int            `json:"questions"`
+	MustFix       int            `json:"mustFix"`
+	Rework        int            `json:"rework"`
+	HiddenDefects int            `json:"hiddenDefects"`
+	TimedOut      int            `json:"timedOut"`
+	Errors        int            `json:"errors"`
 }
+
+// HookDeniedUnrecorded는 사유 없이 횟수만 남은 hook 차단(hookDeniedBy가 없던 예전 결과)을 세는 키다.
+const HookDeniedUnrecorded = "(사유 기록 없음)"
+
+// HookDenialTopN은 Markdown 요약에 구성마다 보여 줄 hook 차단 사유 수다.
+const HookDenialTopN = 5
 
 // Summary는 결과 전체의 요약이다.
 type Summary struct {
@@ -119,6 +128,7 @@ func Summarize(results []Result) Summary {
 			cs.Interventions += r.Interventions
 			cs.Blocked += r.Blocked
 			cs.HookDenied += r.HookDenied
+			addHookDenials(&cs, r)
 			cs.MustFix += r.MustFix
 			cs.Rework += r.Rework
 			if r.Asked {
@@ -144,6 +154,52 @@ func Summarize(results []Result) Summary {
 		s.Configs = append(s.Configs, cs)
 	}
 	return s
+}
+
+// addHookDenials는 결과 하나의 사유별 hook 차단을 구성 집계에 더한다. 사유별 합이 HookDenied보다 적으면
+// (예전 결과) 모자란 만큼을 HookDeniedUnrecorded로 센다.
+func addHookDenials(cs *ConfigSummary, r Result) {
+	recorded := 0
+	for k, n := range r.HookDeniedBy {
+		if n <= 0 {
+			continue
+		}
+		if cs.HookDeniedBy == nil {
+			cs.HookDeniedBy = map[string]int{}
+		}
+		cs.HookDeniedBy[k] += n
+		recorded += n
+	}
+	if missing := r.HookDenied - recorded; missing > 0 {
+		if cs.HookDeniedBy == nil {
+			cs.HookDeniedBy = map[string]int{}
+		}
+		cs.HookDeniedBy[HookDeniedUnrecorded] += missing
+	}
+}
+
+// HookDenialCount는 사유 하나와 그 횟수다.
+type HookDenialCount struct {
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
+}
+
+// TopHookDenials는 구성의 hook 차단 사유를 횟수가 많은 순(같으면 이름 순)으로 n개까지 돌려준다. n<=0이면 모두다.
+func (c ConfigSummary) TopHookDenials(n int) []HookDenialCount {
+	out := make([]HookDenialCount, 0, len(c.HookDeniedBy))
+	for k, v := range c.HookDeniedBy {
+		out = append(out, HookDenialCount{k, v})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Reason < out[j].Reason
+	})
+	if n > 0 && len(out) > n {
+		out = out[:n]
+	}
+	return out
 }
 
 func sortedKeys(m map[string]bool) []string {
@@ -189,6 +245,7 @@ func (s Summary) WriteMarkdown(w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "비용·토큰은 명령이 출력한 값만 셉니다. steward 구성은 관리 세션 몫만 들어 있고 워커 몫은 빠집니다.")
 	fmt.Fprintln(w)
+	s.writeHookDenials(w)
 	fmt.Fprintln(w, "## 과제별 통과")
 	fmt.Fprintln(w)
 	header := "| 과제 | 종류 |"
@@ -216,6 +273,39 @@ func (s Summary) WriteMarkdown(w io.Writer) {
 		}
 		fmt.Fprintln(w, row)
 	}
+}
+
+// writeHookDenials는 hook 차단이 있는 구성마다 상위 사유를 표로 쓴다. 차단이 하나도 없으면 쓰지 않는다.
+func (s Summary) writeHookDenials(w io.Writer) {
+	found := false
+	for _, c := range s.Configs {
+		if len(c.HookDeniedBy) > 0 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	fmt.Fprintf(w, "## 구성별 hook 차단 사유(상위 %d개)\n\n", HookDenialTopN)
+	fmt.Fprintln(w, "| 구성 | 도구:사유 | 횟수 | 비율 |")
+	fmt.Fprintln(w, "| --- | --- | ---: | ---: |")
+	for _, c := range s.Configs {
+		total := 0
+		for _, n := range c.HookDeniedBy {
+			total += n
+		}
+		top := c.TopHookDenials(HookDenialTopN)
+		for _, d := range top {
+			fmt.Fprintf(w, "| %s | %s | %d | %.0f%% |\n", c.Config, d.Reason, d.Count, float64(d.Count)*100/float64(total))
+		}
+		if rest := len(c.HookDeniedBy) - len(top); rest > 0 {
+			fmt.Fprintf(w, "| %s | 그 밖의 사유 %d개 | | |\n", c.Config, rest)
+		}
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "사유는 hook 이벤트에 남은 도구 이름과 사유 코드입니다. 명령 원문·경로는 기록하지 않습니다.")
+	fmt.Fprintln(w)
 }
 
 func fmtDuration(sec float64) string {

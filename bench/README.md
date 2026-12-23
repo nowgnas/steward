@@ -76,6 +76,7 @@ bin/steward-bench summary bench/results/*.jsonl    # 구성별 지표와 과제�
 | 끝까지 걸린 시간 | 명령 실행 시간(채점 제외), 표는 중앙값 |
 | 토큰·비용 | 명령 출력이 claude JSON(`--output-format json`·`stream-json`)이면 `total_cost_usd`·`usage`. steward 구성은 관리 세션 몫만 들어 있고 워커 몫은 빠집니다 |
 | 사람 개입 | steward 구성의 이벤트: `worker intervene` 수, 막힘으로 바뀐 수, hook 차단 수. 질문은 답변에 물음표가 있는 실행 수 |
+| hook 차단 사유 | 차단 이벤트의 도구 이름과 사유 코드별 횟수(`hookDeniedBy`, 예: `{"Write:write_tool": 2}`). 명령 원문·경로는 남기지 않고, 사유 코드 모양이 아닌 값은 `other`로 셉니다. summary는 구성마다 상위 5개를 보여 주고, 사유 없이 횟수만 있는 예전 결과는 `(사유 기록 없음)`으로 셉니다 |
 | 꼭 고칠 것·재작업 | 저장된 리뷰 결과(`notes/<slug>-review.md`)의 꼭 고칠 것 수, 리뷰 뒤 진행으로 되돌린 수 |
 | 수용 테스트 밖 결함 | 수용 테스트는 통과했지만 숨긴 테스트가 실패한 실행 수 |
 
