@@ -42,7 +42,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    1. `steward wt create <slug> --repo <저장소 경로>`로 작업별 worktree를 만든다. worktree는 **이 명령으로만** 만든다. `EnterWorktree` 같은 도구나 `git worktree add`는 hook에 막히고, 만들어도 steward 기록에 남지 않는다. slug는 저장소가 달라도 진행 중인 다른 워커와 겹치지 않게 정한다(워커 기록은 slug가 키다).
    2. `steward worker add <slug> --cli <cli> [--model <model>] --worktree <1에서 출력된 경로>`로 기록한다(4단계의 추천 CLI·모델). `--worktree`를 주면 같은 slug의 worktree가 다른 저장소에 있어도 헷갈리지 않는다. 결과가 **대기**면 띄우지 않는다. 모델을 비우면 route 추천 모델을 쓴다.
    3. 승인된 스펙을 지시문으로 상태 폴더의 `notes/` 아래 파일(예: `notes/<slug>/task.md`)에 `Write`로 쓴다. 여러 줄·따옴표를 그대로 써도 된다. 지시문 첫 글자가 `-`이면 거부되니 제목 줄로 시작한다.
-   4. `steward worker start <slug> --prompt-file <slug>/task.md --dry-run`으로 조립된 명령(CLI·모델·worktree)을 확인한다. 상대 경로는 상태 폴더 `notes/` 기준이며, 앞에 `notes/`를 붙여도 같다. 절대 경로와 `~/`도 받는다.
+   4. `steward worker start <slug> --prompt-file <slug>/task.md --dry-run`으로 조립된 명령(CLI·모델·worktree)을 확인한다. 상대 경로는 상태 폴더 `notes/` 기준이며, 앞에 `notes/`를 붙여도 같다. 절대 경로도 받으며, `~/`로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다).
    5. `steward worker start <slug> --prompt-file <slug>/task.md`를 **Bash 백그라운드 실행(`run_in_background`)으로** 띄운다. 기본 `--mode headless`가 기본값이며, 끝날 때까지 기다리므로 포그라운드로 돌리지 않는다. 끝나면 알림이 오니 그때 결과를 확인한다. 출력은 상태 폴더 `logs/<slug>.log`에 남고 종료 코드는 워커의 값 그대로다.
    - 사람에게 지시문을 복사해 붙여 넣으라고 요구하지 않는다. 워커는 이 세션이 직접 띄운다.
    - `--mode terminal`(설정 `terminal`의 터미널 새 탭에 대화형으로, 기본 macOS Terminal.app, 바로 돌아옴)은 사람이 지켜보거나 이어서 대화해야 한다고 요청한 작업에만 쓴다.

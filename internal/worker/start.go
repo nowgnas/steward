@@ -59,14 +59,20 @@ func ReadPrompt(notesDir, path string) (prompt, resolved string, err error) {
 		}
 		candidate = filepath.Join(home, candidate[2:])
 	} else if !filepath.IsAbs(candidate) {
-		candidate = filepath.Join(notesDir, strings.TrimPrefix(candidate, "notes/"))
+		candidate = filepath.Clean(candidate)
+		if candidate == config.NotesDirName {
+			candidate = "."
+		} else {
+			candidate = strings.TrimPrefix(candidate, config.NotesDirName+string(filepath.Separator))
+		}
+		candidate = filepath.Join(notesDir, candidate)
 	}
 	abs, err := filepath.Abs(candidate)
 	if err != nil {
 		return "", "", err
 	}
 	defer func() {
-		if err != nil {
+		if relative && (errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrPromptOutsideNotes)) {
 			err = fmt.Errorf("%w (찾은 경로: %s; 상대 경로는 notes 폴더 기준)", err, abs)
 		}
 	}()
@@ -74,8 +80,14 @@ func ReadPrompt(notesDir, path string) (prompt, resolved string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	outsideError := func() error {
+		if relative {
+			return fmt.Errorf("%w (notes: %s)", ErrPromptOutsideNotes, notesDir)
+		}
+		return fmt.Errorf("%w: %s (notes: %s)", ErrPromptOutsideNotes, path, notesDir)
+	}
 	if relative && (abs == notesAbs || !under(notesAbs, abs)) {
-		return "", "", fmt.Errorf("%w: %s (notes: %s)", ErrPromptOutsideNotes, path, notesDir)
+		return "", "", outsideError()
 	}
 	notesReal, err := filepath.EvalSymlinks(notesAbs)
 	if err != nil {
@@ -86,7 +98,7 @@ func ReadPrompt(notesDir, path string) (prompt, resolved string, err error) {
 		return "", "", fmt.Errorf("지시문 파일을 찾을 수 없습니다(%s): %w", path, err)
 	}
 	if real == notesReal || !under(notesReal, real) {
-		return "", "", fmt.Errorf("%w: %s (notes: %s)", ErrPromptOutsideNotes, path, notesDir)
+		return "", "", outsideError()
 	}
 	f, err := os.Open(real)
 	if err != nil {

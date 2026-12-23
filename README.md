@@ -301,7 +301,8 @@ steward worker start fix-login --prompt-file fix-login/task.md --mode terminal
 ```
 
 - **입력:** 워커 기록(`worker add`)의 `cli`·`model`·`worktree`를 씁니다. `model`이 비면 route 추천 모델(설정 `models`가 있으면 그 값)을 씁니다. claude·codex만 띄울 수 있고, 대기·완료 상태 워커는 띄우지 않습니다. 메인 체크아웃·기록 없는 worktree는 `worker run`과 같이 거부합니다.
-- **지시문 파일:** 상대 경로는 cwd와 관계없이 상태 폴더 `notes/` 기준입니다. `fix-login/task.md`와 `notes/fix-login/task.md`는 같은 파일이며, 절대 경로와 따옴표로 감싼 `~/` 경로도 받습니다. 심볼릭 링크를 푼 실제 경로가 상태 폴더 `notes/` 아래인 일반 파일만 받습니다(밖이면 사용법 오류 2). 100KiB 이하 UTF-8 텍스트이고 앞뒤 공백은 지웁니다. `-`로 시작하면 CLI가 옵션으로 읽으므로 거부합니다.
+- 예전 cwd 기준 상대 경로는 이제 notes 폴더 기준으로 풉니다.
+- **지시문 파일:** 상대 경로는 cwd와 관계없이 상태 폴더 `notes/` 기준입니다. `fix-login/task.md`와 `notes/fix-login/task.md`는 같은 파일입니다. 절대 경로도 받으며, `~/`로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다). 심볼릭 링크를 푼 실제 경로가 상태 폴더 `notes/` 아래인 일반 파일만 받습니다(밖이면 사용법 오류 2). 100KiB 이하 UTF-8 텍스트이고 앞뒤 공백은 지웁니다. `-`로 시작하면 CLI가 옵션으로 읽으므로 거부합니다.
 - **headless(기본):** `worker run`과 같은 경로(명령·실행 파일 확인, 한도·모델 오류 감지, PID·이벤트 기록)로 실행하고 워커의 stdout·stderr는 상태 폴더 `logs/<slug>.log`(권한 600, 이어 쓰기)에 남깁니다. stdin은 비워 둡니다. 끝날 때까지 기다리고 워커의 종료 코드를 돌려줍니다(관리 세션은 Bash를 백그라운드로 실행).
   - codex: `codex exec -m <모델> --sandbox workspace-write <지시문>`
   - claude: `claude -p <지시문> --model <모델> --permission-mode acceptEdits --session-id <uuid> --allowedTools <목록>` (지시문을 `-p` 바로 뒤에 둬 `--allowedTools`·`--add-dir` 같은 가변 인자 옵션에 먹히지 않게 함)
