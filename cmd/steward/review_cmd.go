@@ -238,14 +238,24 @@ func (a app) reviewFormat(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	md := review.Markdown(f)
+	var risk *review.Risk
+	riskErr := ""
 	if *slug != "" {
 		cfg, err := a.loadConfig()
 		if err != nil {
 			return a.fail(err)
 		}
+		// 위험도는 참고 표시라 계산하지 못해도 리뷰 저장을 막지 않는다.
+		if r, err := assessSlugRisk(cfg, *slug); err != nil {
+			riskErr = err.Error()
+		} else {
+			risk = &r
+		}
+		md += riskMarkdown(*slug, risk, riskErr)
 		path := config.ReviewNotePath(cfg.StateDir, *slug)
 		body := fmt.Sprintf("# 리뷰 결과: %s\n\n저장 시각: %s\n\n%s", *slug,
-			a.clock().In(route.KST).Format("2006-01-02 15:04 KST"), review.Markdown(f))
+			a.clock().In(route.KST).Format("2006-01-02 15:04 KST"), md)
 		if err := writeNote(path, body); err != nil {
 			return a.fail(err)
 		}
@@ -257,10 +267,21 @@ func (a app) reviewFormat(args []string) int {
 		return a.writeJSON(struct {
 			Version int `json:"version"`
 			review.Findings
-		}{route.OutputVersion, f})
+			Risk      *review.Risk `json:"risk,omitempty"`
+			RiskError string       `json:"riskError,omitempty"`
+		}{route.OutputVersion, f, risk, riskErr})
 	}
-	fmt.Fprint(a.stdout, review.Markdown(f))
+	fmt.Fprint(a.stdout, md)
 	return exitOK
+}
+
+// riskMarkdown은 사람 리뷰 보고 끝에 붙일 변경 위험도 한 줄이다(review format --slug).
+func riskMarkdown(slug string, risk *review.Risk, riskErr string) string {
+	line := "확인 못 함: " + strings.Join(strings.Fields(status.StripControl(riskErr)), " ")
+	if risk != nil {
+		line = status.StripControl(risk.Summary(false))
+	}
+	return fmt.Sprintf("\n## 변경 위험도\n\n- %s (자세히: steward review risk %s)\n", line, slug)
 }
 
 // maxDismissReason은 review dismiss 사유의 최대 글자 수다(이벤트 detail 한도 안).

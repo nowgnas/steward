@@ -205,3 +205,42 @@ func TestReviewRiskUnreadableChangesFails(t *testing.T) {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
 }
+
+func TestReviewFormatShowsRisk(t *testing.T) {
+	wtPath, _ := riskEnv(t)
+	writeFiles(t, wtPath, false, map[string]string{"go.mod": "module x\n", ".github/ci.yml": "x\n"})
+	in := "### 꼭 고칠 것\n- 없음\n### 개선할 것\n- 없음\n"
+	want := "\n## 변경 위험도\n\n- 높음 (점수 8): CI·인프라 1개, 의존성 파일 1개 (자세히: steward review risk job)\n"
+	code, out, stderr := runStdinAt(fixedNow, in, "review", "format", "--slug", "job")
+	if code != exitOK || !strings.HasPrefix(out, "## 꼭 고칠 것") || !strings.HasSuffix(out, want) {
+		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	note, err := os.ReadFile(filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "notes", "job-review.md"))
+	if err != nil || !strings.HasSuffix(string(note), want) {
+		t.Fatalf("메모 = %q err=%v", note, err)
+	}
+	code, out, _ = runStdinAt(fixedNow, in, "review", "format", "--slug", "job", "--json")
+	var res struct {
+		Risk *review.Risk `json:"risk"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); code != exitOK || err != nil || res.Risk == nil || res.Risk.Level != review.RiskHigh || res.Risk.Score != 8 {
+		t.Fatalf("code=%d out=%s err=%v", code, out, err)
+	}
+	// --slug 없이는 위험도를 붙이지 않는다(기존 출력 그대로).
+	if code, out, _ := runStdinAt(fixedNow, in, "review", "format", "--json"); code != exitOK || strings.Contains(out, "risk") {
+		t.Fatalf("--slug 없음: %d %s", code, out)
+	}
+}
+
+func TestReviewFormatRiskUnknownStillSaves(t *testing.T) {
+	isolate(t)
+	in := "### 꼭 고칠 것\n- 없음\n### 개선할 것\n- 없음\n"
+	code, out, stderr := runStdinAt(fixedNow, in, "review", "format", "--slug", "job")
+	if code != exitOK || !strings.Contains(out, "## 변경 위험도\n\n- 확인 못 함: slug job의 worktree 기록이 없습니다") || !strings.Contains(stderr, "저장했습니다") {
+		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	code, out, _ = runStdinAt(fixedNow, in, "review", "format", "--slug", "job", "--json")
+	if code != exitOK || !strings.Contains(out, `"riskError":"slug job의 worktree 기록이 없습니다`) || strings.Contains(out, `"risk":`) {
+		t.Fatalf("code=%d out=%s", code, out)
+	}
+}
