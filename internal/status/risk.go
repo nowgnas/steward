@@ -17,6 +17,13 @@ const RiskUnknown = "unknown"
 // status 자체는 기다리지 않는다.
 var riskStatusTimeout = 3 * time.Second
 
+// maxRiskWorkers는 status가 위험도를 동시에 계산하는 worktree 수의 상한이다. 리뷰 대기 워커가 많아도 git 프로세스를
+// 한꺼번에 띄우지 않는다. 시간 제한은 차례가 온 뒤부터 잰다.
+const maxRiskWorkers = 4
+
+// assessWorktree는 위험도 계산 함수다(변수: 테스트에서 동시 실행 수를 재려고 바꾼다).
+var assessWorktree = review.AssessWorktree
+
 // riskCacheTTL은 status --watch가 같은 worktree의 위험도를 다시 계산하지 않고 쓰는 시간이다.
 const riskCacheTTL = 15 * time.Second
 
@@ -71,6 +78,7 @@ func (s *Snapshot) attachRisk(ctx context.Context, in Input, store *state.Store)
 	}
 	records, err := store.ListWorktrees()
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxRiskWorkers)
 	for _, i := range idx {
 		a := &s.Attention[i]
 		if err != nil {
@@ -95,10 +103,12 @@ func (s *Snapshot) attachRisk(ctx context.Context, in Input, store *state.Store)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			cctx, cancel := context.WithTimeout(ctx, riskStatusTimeout)
 			defer cancel()
 			e := riskEntry{at: now, level: RiskUnknown, reason: "could not read changes"}
-			if r, err := review.AssessWorktree(cctx, wt, extra); err == nil {
+			if r, err := assessWorktree(cctx, wt, extra); err == nil {
 				e.level, e.reason = r.Level, r.Summary(true)
 			} else if cctx.Err() != nil {
 				e.reason = "timed out reading changes"

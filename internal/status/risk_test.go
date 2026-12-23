@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nowgnas/steward/internal/review"
 	"github.com/nowgnas/steward/internal/state"
 )
 
@@ -159,5 +162,46 @@ func TestStatusRiskCacheReusesResult(t *testing.T) {
 	}
 	if rev := attentionFor(t, Collect(context.Background(), baseInput(stateDir, t.TempDir())), AttentionReview, "rev"); rev.Risk != RiskUnknown || rev.RiskReason != "could not read changes" {
 		t.Fatalf("캐시 없이 다시 읽으면 unknown: %+v", rev)
+	}
+}
+
+// 리뷰 대기 워커가 많아도 위험도 계산은 maxRiskWorkers개까지만 동시에 돈다.
+func TestStatusRiskLimitsConcurrency(t *testing.T) {
+	stateDir := t.TempDir()
+	st := state.Open(stateDir)
+	var workers []state.Worker
+	for i := range 12 {
+		slug := fmt.Sprintf("w%02d", i)
+		path := filepath.Join(stateDir, "wt", slug)
+		if err := st.PutWorktree(state.Worktree{Slug: slug, Branch: "steward/" + slug, Path: path, RepoRoot: path, Base: "main", BaseCommit: "abc"}); err != nil {
+			t.Fatal(err)
+		}
+		workers = append(workers, state.Worker{Slug: slug, CLI: "claude", Status: "review", Worktree: path, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Minute)})
+	}
+	if err := st.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) { return workers, nil }); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	running, peak, calls := 0, 0, 0
+	old := assessWorktree
+	assessWorktree = func(context.Context, state.Worktree, []string) (review.Risk, error) {
+		mu.Lock()
+		running++
+		calls++
+		peak = max(peak, running)
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return review.Risk{Level: review.RiskLow}, nil
+	}
+	t.Cleanup(func() { assessWorktree = old })
+	snap := Collect(context.Background(), baseInput(stateDir, t.TempDir()))
+	if calls != 12 || peak > maxRiskWorkers || peak < 2 {
+		t.Fatalf("calls=%d peak=%d (상한 %d)", calls, peak, maxRiskWorkers)
+	}
+	if a := attentionFor(t, snap, AttentionReview, "w11"); a.Risk != review.RiskLow {
+		t.Fatalf("w11 = %+v", a)
 	}
 }
