@@ -141,7 +141,8 @@ func startDetached(argv []string, grace time.Duration) error {
 	}
 	errf, err := os.CreateTemp("", "steward-ide-*.log")
 	if err != nil {
-		return fmt.Errorf("%w: stderr 임시 파일: %v", ErrNotStarted, err)
+		// 임시 폴더 문제라 다른 후보로 넘어가도 소용없다. ErrNotStarted로 감싸지 않는다.
+		return fmt.Errorf("stderr 임시 파일을 만들지 못했습니다: %w", err)
 	}
 	os.Remove(errf.Name()) //nolint:errcheck // 열린 fd로 계속 읽고 쓸 수 있다
 	defer errf.Close()

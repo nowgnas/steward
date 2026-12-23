@@ -160,13 +160,19 @@ func TestStartDetached(t *testing.T) {
 	if err := startDetached([]string{filepath.Join(bin, "missing")}, time.Second); !errors.Is(err, ErrNotStarted) {
 		t.Fatalf("없는 실행 파일은 ErrNotStarted여야 함: %v", err)
 	}
+	// 임시 파일을 못 만들면 다른 후보로 넘어가지 않도록 ErrNotStarted가 아니다.
+	t.Setenv("TMPDIR", filepath.Join(bin, "no-such-dir"))
+	if err := startDetached([]string{ok}, time.Second); err == nil || errors.Is(err, ErrNotStarted) || !strings.Contains(err.Error(), "임시 파일") {
+		t.Fatalf("임시 파일 실패: %v", err)
+	}
+	t.Setenv("TMPDIR", bin)
 	// stderr가 길어도 실제 마지막 줄을 돌려준다.
 	long := script("long", "i=0; while [ $i -lt 400 ]; do echo \"noise line $i ........................................\" >&2; i=$((i+1)); done; echo 'real last line' >&2; exit 2")
 	if err := startDetached([]string{long}, 5*time.Second); err == nil || !strings.HasSuffix(err.Error(), ": real last line") {
 		t.Fatalf("긴 stderr의 마지막 줄: %v", err)
 	}
 	// stderr 임시 파일은 남지 않는다.
-	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "steward-ide-*.log")); len(left) != 0 {
+	if left, _ := filepath.Glob(filepath.Join(bin, "steward-ide-*.log")); len(left) != 0 {
 		t.Fatalf("임시 파일이 남음: %v", left)
 	}
 	// 떠 있는 앱이 stderr에 계속 써도 막히지 않는다(파이프가 아님).

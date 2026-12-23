@@ -135,7 +135,11 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 	if len(ides) == 0 {
 		ides = IDEs
 	}
-	opened := make(chan string, 1)
+	// opened는 IDE 실행 결과를 받는다. 여러 번 열어도 실행 고루틴이 막히지 않게 넉넉히 두고, WatchView가
+	// 끝나면(done) 보내지 않고 끝낸다.
+	opened := make(chan string, 8)
+	done := make(chan struct{})
+	defer close(done)
 	render := func() error {
 		if m != nil {
 			return drawMenu(w, m.lines(height(), width()))
@@ -210,12 +214,7 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 						}
 						select {
 						case opened <- msg:
-						default: // 이전 결과를 아직 그리지 않았으면 새 결과로 바꾼다.
-							select {
-							case <-opened:
-							default:
-							}
-							opened <- msg
+						case <-done:
 						}
 					}(*choice)
 				}
@@ -489,27 +488,40 @@ func readKeys(r io.Reader, stop <-chan struct{}) <-chan key {
 			}
 			return true
 		}
+		// feed는 읽은 조각 하나를 해석해 보낸다. 끝(ok=false)이거나 멈춰야 하면 false다.
+		feed := func(b []byte, ok bool) bool {
+			if !ok {
+				if len(pending) == 1 && pending[0] == 0x1b {
+					send([]key{keyEscape})
+				}
+				return false
+			}
+			var ks []key
+			ks, pending = parseKeys(append(pending, b...))
+			pending = append([]byte(nil), pending...)
+			escTimer = nil
+			if len(pending) == 1 && pending[0] == 0x1b {
+				escTimer = time.After(escWait)
+			}
+			return send(ks)
+		}
 		for {
 			select {
 			case b, ok := <-chunks:
-				if !ok {
-					if len(pending) == 1 && pending[0] == 0x1b {
-						send([]key{keyEscape})
-					}
-					return
-				}
-				var ks []key
-				ks, pending = parseKeys(append(pending, b...))
-				pending = append([]byte(nil), pending...)
-				escTimer = nil
-				if len(pending) == 1 && pending[0] == 0x1b {
-					escTimer = time.After(escWait)
-				}
-				if !send(ks) {
+				if !feed(b, ok) {
 					return
 				}
 			case <-escTimer:
 				escTimer = nil
+				// 키를 보내느라 늦어진 사이 뒤따르는 조각이 이미 와 있을 수 있다. 그 조각을 먼저 이어 붙인다.
+				select {
+				case b, ok := <-chunks:
+					if !feed(b, ok) {
+						return
+					}
+					continue
+				default:
+				}
 				if len(pending) == 1 && pending[0] == 0x1b {
 					pending = nil
 					if !send([]key{keyEscape}) {
