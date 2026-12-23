@@ -191,7 +191,7 @@ echo 'STEWARD_RESULT: {"status":"done","reason":"구현","evidence":"go test ./.
 		strings.Join(c.Findings, ",") != worker.FindingNoTestChanges+","+worker.FindingEvidenceUnrecorded {
 		t.Fatalf("evidenceCheck = %+v", c)
 	}
-	if !strings.Contains(stderr, "steward: job 근거 대조: 변경 1파일(테스트 0) +3 −0 · 테스트 변경 없음 · 근거에 적힌 검증이 기록에 없음(확인 못 함)") {
+	if !strings.Contains(stderr, "steward: job 근거 대조: 변경 1파일(테스트 0) +3 -0 · 테스트 변경 없음 · 근거에 적힌 검증이 기록에 없음(확인 못 함)") {
 		t.Fatalf("stderr = %q", stderr)
 	}
 	// 불일치가 있으면 완료 보고·종료 0이어도 확인 필요로 올리고 이유를 보인다.

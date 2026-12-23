@@ -937,7 +937,7 @@ func (a app) reportEvidenceCheck(w io.Writer, slugs []string, c *state.EvidenceC
 	}
 	parts := []string{}
 	if c.ChangesKnown {
-		parts = append(parts, fmt.Sprintf("변경 %d파일(테스트 %d) +%d −%d", c.ChangedFiles, c.TestFilesChanged, c.Additions, c.Deletions))
+		parts = append(parts, fmt.Sprintf("변경 %d파일(테스트 %d) +%d -%d", c.ChangedFiles, c.TestFilesChanged, c.Additions, c.Deletions))
 	}
 	if confirmed := worker.ConfirmedCommands(c); len(confirmed) > 0 {
 		parts = append(parts, "근거의 검증 기록 있음("+strings.Join(confirmed, ", ")+")")
