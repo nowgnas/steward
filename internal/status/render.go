@@ -356,6 +356,9 @@ func lastRunLine(w Worker) string {
 	if r.Evidence != "" {
 		line += " · evidence: " + StripControl(r.Evidence)
 	}
+	if c := evidenceCheckSummary(r.EvidenceCheck); c != "" {
+		line += " · check: " + StripControl(c)
+	}
 	return line
 }
 

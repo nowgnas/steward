@@ -52,7 +52,9 @@ func TestWorkerRunRecordsResult(t *testing.T) {
 		attention  bool
 		msg        string
 	}{
-		{"정상 완료", `echo 'STEWARD_RESULT: {"status":"done","reason":"tests pass","evidence":"go test ok"}'`, 0, worker.ResultDone, false, ""},
+		// 근거의 검증이 기록에 없는 것(확인 못 함)만으로는 확인 필요로 올리지 않는다.
+		{"정상 완료", `printf 'package app\n' > app.go; printf 'package app\n' > app_test.go
+echo 'STEWARD_RESULT: {"status":"done","reason":"tests pass","evidence":"go test ok"}'`, 0, worker.ResultDone, false, ""},
 		{"입력 누락으로 종료 0·결과 없음", `echo "notes/job.md not found"; exit 0`, 0, worker.ResultMissing, true, "no result line"},
 		{"막힘 보고", `echo 'STEWARD_RESULT: {"status":"blocked","reason":"input file missing"}'`, 0, worker.ResultBlocked, true, "worker reported blocked (exit 0): input file missing"},
 		{"비0 종료", `echo boom >&2; exit 3`, 3, worker.ResultMissing, true, "last run exited 3"},
@@ -190,6 +192,11 @@ echo 'STEWARD_RESULT: {"status":"done","reason":"구현","evidence":"go test ./.
 	if !strings.Contains(stderr, "steward: job 근거 대조: 변경 1파일(테스트 0) +3 −0 · 테스트 변경 없음 · 근거에 적힌 검증이 기록에 없음(확인 못 함)") {
 		t.Fatalf("stderr = %q", stderr)
 	}
+	// 불일치가 있으면 완료 보고·종료 0이어도 확인 필요로 올리고 이유를 보인다.
+	if _, att, msg := runResultStatus(t, now, "job"); !att ||
+		!strings.Contains(msg, "worker reported done but the evidence check found mismatches: 구현 · evidence: go test ./... ok · check: 1 files (0 test) +3 -0 · no test changes · evidence commands not in records (unverified)") {
+		t.Fatalf("attention = %v %q", att, msg)
+	}
 	raw, err := os.ReadFile(os.Getenv("STEWARD_STATE_DIR") + "/workers.json")
 	if err != nil || strings.Contains(string(raw), "app.go") {
 		t.Fatalf("기록에 파일 이름이 남으면 안 됨: %s %v", raw, err)
@@ -208,6 +215,13 @@ echo 'STEWARD_RESULT: {"status":"done","evidence":"go test ./... ok"}'`)
 	}
 	if !strings.Contains(stderr, "근거의 검증 기록 있음(go test) · 어긋난 항목 없음") {
 		t.Fatalf("stderr = %q", stderr)
+	}
+	if run, att, _ := runResultStatus(t, now, "job"); att || run == nil || run.EvidenceCheck == nil || !run.EvidenceCheck.CommandsRecorded {
+		t.Fatalf("확인됨이면 올리지 않고 --json에 대조 결과가 있어야 함: att=%v run=%+v", att, run)
+	}
+	code, out, _ := runAt(now, "worker", "list", "--json")
+	if code != exitOK || !strings.Contains(out, `"evidenceCheck"`) || !strings.Contains(out, `"commandsRecorded":true`) {
+		t.Fatalf("worker list --json:\n%s", out)
 	}
 
 	// 이전 실행 전에 남은 검증 기록은 이번 실행의 근거로 보지 않는다.
