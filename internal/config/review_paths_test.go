@@ -22,6 +22,9 @@ func TestReviewSensitivePathsConfig(t *testing.T) {
 		{"partial doublestar", `{"reviewSensitivePathsByRepo":[{"repo":"/src/*","paths":["a/**x"]}]}`, "**는"},
 		{"backslash", `{"reviewSensitivePathsByRepo":[{"repo":"/src/*","paths":["a\\\\b"]}]}`, "역슬래시"},
 		{"space", `{"reviewSensitivePathsByRepo":[{"repo":"/src/*","paths":[" a"]}]}`, "공백"},
+		{"escape", `{"reviewSensitivePathsByRepo":[{"repo":"/src/*","paths":["a\u001b[31m"]}]}`, "제어 문자"},
+		{"newline", `{"reviewSensitivePathsByRepo":[{"repo":"/src/*","paths":["a\nb"]}]}`, "제어 문자"},
+		{"c1", `{"reviewSensitivePathsByRepo":[{"repo":"/src/*","paths":["a\u009bb"]}]}`, "제어 문자"},
 		{"unknown key", `{"reviewSensitivePathsByRepo":[{"repo":"/src/*","paths":["a"],"mode":"replace"}]}`, "unknown field"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

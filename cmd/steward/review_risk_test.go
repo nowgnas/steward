@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -203,6 +204,17 @@ func TestReviewRiskUnreadableChangesFails(t *testing.T) {
 	}
 	if code, _, stderr := runAt(fixedNow, "review", "risk", "job"); code != exitError || !strings.Contains(stderr, "위험도를 계산할 수 없습니다") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+// 오류(git stderr·경로 포함)와 설정 패턴의 제어 문자는 출력 전에 지운다.
+func TestReviewRiskOutputStripsControl(t *testing.T) {
+	if got := riskErrorText(errors.New("읽지 못함: \x1b]0;x\x07git\nfatal:\tbad \u009bpath")); got != "읽지 못함: ]0;xgit fatal: bad path" {
+		t.Fatalf("riskErrorText = %q", got)
+	}
+	got := riskReasonDetail(review.RiskReason{Rule: review.RuleSensitiveRepo, Count: 1, Paths: []string{"a\x1b[2Jb"}, Patterns: []string{"x\x1b[31m*"}})
+	if strings.ContainsAny(got, "\x1b") || got != ": a[2Jb (설정 패턴: x[31m*)" {
+		t.Fatalf("riskReasonDetail = %q", got)
 	}
 }
 

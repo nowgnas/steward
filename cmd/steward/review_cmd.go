@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -248,7 +249,7 @@ func (a app) reviewFormat(args []string) int {
 		}
 		// 위험도는 참고 표시라 계산하지 못해도 리뷰 저장을 막지 않는다.
 		if r, err := assessSlugRisk(cfg, *slug); err != nil {
-			riskErr = err.Error()
+			riskErr = riskErrorText(err)
 		} else {
 			risk = &r
 		}
@@ -277,7 +278,7 @@ func (a app) reviewFormat(args []string) int {
 
 // riskMarkdown은 사람 리뷰 보고 끝에 붙일 변경 위험도 한 줄이다(review format --slug).
 func riskMarkdown(slug string, risk *review.Risk, riskErr string) string {
-	line := "확인 못 함: " + strings.Join(strings.Fields(status.StripControl(riskErr)), " ")
+	line := "확인 못 함: " + riskErr
 	if risk != nil {
 		line = status.StripControl(risk.Summary(false))
 	}
@@ -398,7 +399,7 @@ func (a app) reviewRisk(args []string) int {
 	}
 	risk, err := assessSlugRisk(cfg, slug)
 	if err != nil {
-		return a.fail(err)
+		return a.fail(errors.New(riskErrorText(err)))
 	}
 	if *asJSON {
 		return a.writeJSON(reviewRiskOutput{Version: route.OutputVersion, Slug: slug, Risk: risk})
@@ -444,9 +445,19 @@ func riskReasonDetail(r review.RiskReason) string {
 		s += fmt.Sprintf(" 외 %d개", more)
 	}
 	if len(r.Patterns) > 0 {
-		s += " (설정 패턴: " + strings.Join(r.Patterns, ", ") + ")"
+		patterns := make([]string, len(r.Patterns))
+		for i, p := range r.Patterns {
+			patterns[i] = status.StripControl(p)
+		}
+		s += " (설정 패턴: " + strings.Join(patterns, ", ") + ")"
 	}
 	return s
+}
+
+// riskErrorText는 위험도 계산 오류를 한 줄로 정리한다. 오류에 git stderr·worktree 경로가 섞여 터미널 제어 문자가
+// 들어올 수 있어 줄바꿈 등 공백은 한 칸으로 합치고 나머지 제어 문자는 지운다.
+func riskErrorText(err error) string {
+	return status.StripControl(strings.Join(strings.Fields(err.Error()), " "))
 }
 
 // riskTimeout은 review risk·review format이 변경을 읽는 데 쓰는 최대 시간이다.

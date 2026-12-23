@@ -5,6 +5,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // ReviewSensitiveRepo는 메인 저장소 경로(Repo)에 맞을 때 review risk가 민감 경로로 더 볼 경로 패턴(Paths)이다.
@@ -39,10 +40,13 @@ func (c Config) validateReviewSensitivePaths() error {
 	return nil
 }
 
-// ValidateSensitivePathPattern은 민감 경로 패턴 하나를 검사한다. 빈 값·앞뒤 공백·절대 경로·역슬래시·
+// ValidateSensitivePathPattern은 민감 경로 패턴 하나를 검사한다. 빈 값·제어 문자·앞뒤 공백·절대 경로·역슬래시·
 // 빈 요소·"."·".." 요소·잘못된 glob은 받지 않는다.
 func ValidateSensitivePathPattern(p string) error {
 	switch {
+	case strings.ContainsFunc(p, unicode.IsControl):
+		// 패턴은 review risk 출력에 그대로 나가므로 터미널 제어 시퀀스가 될 글자를 받지 않는다.
+		return fmt.Errorf("패턴에 제어 문자를 쓸 수 없습니다: %q", p)
 	case p == "" || strings.TrimSpace(p) != p:
 		return fmt.Errorf("패턴이 비었거나 앞뒤 공백이 있습니다: %q", p)
 	case strings.HasPrefix(p, "/"):
