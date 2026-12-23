@@ -150,3 +150,77 @@ func TestWorkerRunResultLegacyRecord(t *testing.T) {
 		t.Fatalf("기존 기록: run=%+v att=%v", run, att)
 	}
 }
+
+// TestWorkerRunEvidenceCheck는 헤드리스 실행이 끝나면 워커가 적은 근거를 worktree 변경·기록된 검증 실행과
+// 대조해 lastRun.evidenceCheck에 남기고, 종료 코드와 워커 상태는 바꾸지 않는지 본다.
+func TestWorkerRunEvidenceCheck(t *testing.T) {
+	wt, bin := workerEnv(t)
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "job", "--cli", "codex", "--worktree", wt); code != exitOK {
+		t.Fatalf("add: %s", stderr)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	lastRun := func() *state.WorkerRun {
+		t.Helper()
+		list, err := state.Open(os.Getenv("STEWARD_STATE_DIR")).ListWorkers()
+		if err != nil || len(list) != 1 || list[0].Status != worker.StatusRunning {
+			t.Fatalf("워커 기록 = %+v %v", list, err)
+		}
+		return list[0].LastRun
+	}
+	runWorker := func(now time.Time, body string) string {
+		t.Helper()
+		writeScript(t, bin, "codex", body)
+		code, _, stderr := runAt(now, "worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt text")
+		if code != exitOK {
+			t.Fatalf("exit = %d (%s)", code, stderr)
+		}
+		return stderr
+	}
+
+	// 코드만 바꾸고 테스트 파일은 바꾸지 않았는데 근거에 go test를 적음 → 테스트 변경 없음, 기록 없음(확인 못 함).
+	now := fixedNow.Add(time.Minute)
+	stderr := runWorker(now, `printf 'package app\n\nfunc A() {}\n' > app.go
+echo 'STEWARD_RESULT: {"status":"done","reason":"구현","evidence":"go test ./... ok"}'`)
+	c := lastRun().EvidenceCheck
+	if c == nil || !c.ChangesKnown || c.ChangedFiles != 1 || c.TestFilesChanged != 0 || c.Additions != 3 ||
+		strings.Join(c.Commands, ",") != "go test" || c.CommandsRecorded ||
+		strings.Join(c.Findings, ",") != worker.FindingNoTestChanges+","+worker.FindingEvidenceUnrecorded {
+		t.Fatalf("evidenceCheck = %+v", c)
+	}
+	if !strings.Contains(stderr, "steward: job 근거 대조: 변경 1파일(테스트 0) +3 −0 · 테스트 변경 없음 · 근거에 적힌 검증이 기록에 없음(확인 못 함)") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+	raw, err := os.ReadFile(os.Getenv("STEWARD_STATE_DIR") + "/workers.json")
+	if err != nil || strings.Contains(string(raw), "app.go") {
+		t.Fatalf("기록에 파일 이름이 남으면 안 됨: %s %v", raw, err)
+	}
+
+	// 이 실행 동안 관리 쪽 검증(worker intervene --kind test)이 기록되고 테스트 파일도 바뀜 → 어긋난 항목 없음.
+	now = fixedNow.Add(2 * time.Minute)
+	if code, _, stderr := runAt(now, "worker", "intervene", "job", "--kind", "test"); code != exitOK {
+		t.Fatalf("intervene: %s", stderr)
+	}
+	stderr = runWorker(now, `printf 'package app\n' > app_test.go
+echo 'STEWARD_RESULT: {"status":"done","evidence":"go test ./... ok"}'`)
+	c = lastRun().EvidenceCheck
+	if c == nil || c.ChangedFiles != 2 || c.TestFilesChanged != 1 || !c.CommandsRecorded || len(c.Findings) != 0 {
+		t.Fatalf("evidenceCheck = %+v", c)
+	}
+	if !strings.Contains(stderr, "근거의 검증 기록 있음(go test) · 어긋난 항목 없음") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+
+	// 이전 실행 전에 남은 검증 기록은 이번 실행의 근거로 보지 않는다.
+	stderr = runWorker(fixedNow.Add(3*time.Minute), `echo 'STEWARD_RESULT: {"status":"partial","evidence":"make test"}'`)
+	if c = lastRun().EvidenceCheck; c == nil || c.CommandsRecorded || strings.Join(c.Findings, ",") != worker.FindingEvidenceUnrecorded {
+		t.Fatalf("evidenceCheck = %+v", c)
+	}
+
+	// 막힘 보고·결과 줄 없음은 대조하지 않는다.
+	for _, body := range []string{`echo 'STEWARD_RESULT: {"status":"blocked","reason":"x"}'`, `exit 0`} {
+		stderr = runWorker(fixedNow.Add(4*time.Minute), body)
+		if r := lastRun(); r.EvidenceCheck != nil || strings.Contains(stderr, "근거 대조") {
+			t.Fatalf("%s: 대조하지 않아야 함: %+v %q", body, r.EvidenceCheck, stderr)
+		}
+	}
+}
