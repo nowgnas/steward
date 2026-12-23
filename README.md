@@ -219,7 +219,7 @@ steward status --repo ~/src/app --events 20
 화면 구성(화면 글자는 영어로 출력합니다):
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 아직 열린 리뷰 게이트 불통과·판단 불가(아래 "리뷰 게이트 Attention"), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`의 마지막 출력과 워커에 기록된 세션 id의 세션 기록 중 최근 활동이 `staleIdleMinutes` 넘게 없음. 멈춤 의심. 실행 중 상태 변경·세션 id 기록으로 바뀌는 워커 갱신 시각은 활동으로 보지 않음. 로그의 마지막 `worker start` 줄 뒤에 `종료 코드` 줄이 있거나 시작 줄이 워커 기록 생성보다 먼저면 같은 slug 이전 실행의 로그로 보고 판단하지 않음), 마지막 실행 결과 확인 필요(`run_result`: 헤드리스 실행이 완료 보고 없이 끝남. 결과 줄 없음·형식 오류·부분 완료·막힘 보고·완료 보고지만 비0 종료. 대화형 실행, 완료·막힘 상태 워커, 다시 실행 중인 워커, 실행 뒤 `worker update --status`로 사람이 상태를 정한 워커, 이 기능 전 기록(`lastRun` 없음)은 올리지 않음), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 아직 열린 리뷰 게이트 불통과·판단 불가(아래 "리뷰 게이트 Attention"), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`의 마지막 출력과 워커에 기록된 세션 id의 세션 기록 중 최근 활동이 `staleIdleMinutes` 넘게 없음. 멈춤 의심. 실행 중 상태 변경·세션 id 기록으로 바뀌는 워커 갱신 시각은 활동으로 보지 않음. 로그의 마지막 `worker start` 줄 뒤에 `종료 코드` 줄이 있거나 시작 줄이 워커 기록 생성보다 먼저면 같은 slug 이전 실행의 로그로 보고 판단하지 않음), 마지막 실행 결과 확인 필요(`run_result`: 헤드리스 실행이 완료 보고 없이 끝남. 결과 줄 없음·형식 오류·부분 완료·막힘 보고·완료 보고지만 비0 종료. 대화형 실행, 완료·막힘 상태 워커, 다시 실행 중인 워커, 실행 뒤 `worker update --status`로 사람이 상태를 정한 워커, 이 기능 전 기록(`lastRun` 없음)은 올리지 않음), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 인계 메모 충돌(`handoff`: 대체된 결정을 따르는 항목·겹친 slug·여러 작성자. 아래 "인계 메모 충돌 검사"), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
 3. **Workers(워커)** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
 4. **Sessions(세션 컨텍스트)** — 관리 세션과 완료되지 않은 워커의 컨텍스트 사용량. 열은 role(`manager`·`worker`), slug(관리 세션은 작업 폴더 이름), CLI, context, last active입니다. 아래 [세션 컨텍스트](#세션-컨텍스트-sessions) 참고
 5. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
@@ -665,6 +665,20 @@ claude --settings ~/.config/steward/claude-settings.json
 스킬은 `scripts/install.sh`가 `skills/cos/SKILL.md`를 Claude Code 스킬 폴더 `~/.claude/skills/cos/`에 설치합니다(스킬 이름 `cos`).
 
 관리 세션(cos)은 오래 살려 두지 않습니다. 대화 맥락에만 있던 진행 중 요청·결정·물을 것을 상태 폴더의 인계 메모 `notes/_session/handoff.md` 한 파일(60줄 이내, 최신 한 장만)에 남기고, 새 세션은 시작할 때 `steward status --json`과 이 메모를 읽어 이어받습니다. 워커 상태는 `steward status`가 기준이며, 메모는 보고 직전(메모를 먼저 저장하고 보고)·기록에 남지 않는 결정 직후·0단계에서 메모를 status에 맞게 바로잡을 때·세션 전환 직전에만 갱신합니다. 상태 폴더 하나에 메모를 쓰는 관리 세션은 하나뿐이며, 새 세션이 이어받으면 그 세션이 작성자가 됩니다. `_`로 시작하는 폴더는 slug가 될 수 없어 워커 메모로 묶이지 않습니다.
+
+### 인계 메모 충돌 검사
+
+```sh
+steward handoff check          # 충돌이 있으면 종료 코드 5
+steward handoff check --json   # version, path, exists, updatedAt, writer, findings[](kind, severity, item, line, message)
+```
+
+최신 결정이 범위·완료 기준·다음 할 일을 바꿨는데 예전 계획이 메모의 다른 곳에 남아 있으면 다음 세션이 잘못된 지시를 따를 수 있습니다. 그래서 메모 항목에 번호(`[R1]` 진행 중 요청, `[D1]` 결정, `[Q1]` 물을 것)를 붙이고, 새 결정이 이전 결정을 바꾸면 `대체: D1`을, 요청·질문·할 일에는 따르는 결정을 `근거: D2`로 적습니다(형식은 `skills/cos/SKILL.md`의 "인계 메모"). `handoff check`는 메모를 고치지 않고 본문도 출력하지 않은 채(번호·slug·줄 번호로만 가리킴) 아래를 찾습니다.
+
+- **충돌(종료 코드 5, `status` Attention `handoff`)**: 대체된 결정을 근거로 든 요청·질문·할 일·미검증 항목(`superseded_ref`, 대체 사슬의 최신 결정을 알려 줌), 같은 slug가 진행 중 요청에 둘 이상(`duplicate_slug`), 최근 30분 안에 활동한 관리 세션이 둘 이상(`multiple_writers`, 작성자는 하나여야 함)
+- **주의(종료 코드 0, `status` Attention 아래 한 줄)**: 머리글의 갱신 시각이 없거나 24시간 넘음(`no_header`·`stale`), 7일 넘은 승인 대기·질문(`old_question`, 다시 묻고 자동으로 재개하지 않음), 진행 중 요청의 slug에 워커 기록이 없거나 이미 완료(`missing_worker`·`done_worker`), 없는 결정 번호를 근거로 듦(`unknown_decision`), 번호 중복(`duplicate_id`), 대체한 이전 결정이 메모에 없음(`supersede_missing`), 메모를 끝까지 읽지 못함(`unreadable`, 뒤 항목은 검사하지 못함), 머리글 `작성:`의 세션이 최근 30분 안에 활동한 관리 세션에 없음(`writer_inactive`, 이어받았으면 `작성:`을 이 세션으로 바꿈)
+
+항목이 따르는 결정은 `근거:` 뒤의 번호만 봅니다(본문에서 이전 결정을 언급하거나 `D2` 같은 다른 표기가 있어도 근거로 보지 않음). 승인 대기·질문의 나이는 `요청일` 뒤 날짜로 판단합니다. 번호가 없는 예전 형식 메모도 그대로 읽습니다(번호가 필요한 검사만 건너뜀). 메모가 없으면 아무것도 지적하지 않고, `status`는 메모가 있을 때만 `handoff` 결과를 담습니다. 심볼릭 링크·1MB 넘는 메모는 읽지 않고 오류로 알립니다.
 
 ## 개발
 
