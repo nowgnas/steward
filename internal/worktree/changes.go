@@ -36,13 +36,11 @@ var (
 	maxUntrackedTotalBytes int64 = 16 << 20
 )
 
-// Changes는 기록된 worktree의 변경 파일을 기준 브랜치 대비로 읽는다. 커밋된 변경, 커밋하지 않은 추적 파일
+// Changes는 기록된 worktree의 변경 파일을 만들 때 기록한 기준 커밋 대비로 읽는다. 커밋된 변경, 커밋하지 않은 추적 파일
 // 변경(스테이징 여부 무관), 무시되지 않은 미추적 파일을 모두 담는다. 서브모듈은 보지 않는다.
 //
 // 워커가 저장소 설정을 바꿀 수 있으므로 git은 safegit 방식(외부 diff·textconv·filter·fsmonitor·훅·원격 전송
-// 끔)으로만 실행한다. 기준은 기록된 기준 브랜치(BaseRef, 없으면 Base)와 HEAD의 merge-base이고(워커가 기준을
-// 새로 받아 rebase했어도 다른 사람의 변경을 세지 않게), 그 값이 기록된 기준 커밋(BaseCommit)과 맞지 않으면
-// BaseCommit이다(changeBase).
+// 끔)으로만 실행한다. 기준은 기록된 기준 커밋(BaseCommit)이다(changeBase).
 func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 	if wt.Path == "" {
 		return nil, errors.New("worktree 경로가 기록에 없습니다")
@@ -82,87 +80,22 @@ func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 	return changes, nil
 }
 
-// changeBase는 변경을 비교할 기준 커밋을 정한다.
+// changeBase는 변경을 비교할 기준 커밋으로, worktree를 만들 때 상태 폴더에 기록한 기준 커밋(BaseCommit)을 쓴다.
 //
-// 기록된 기준 이름(BaseRef, Base)은 워커가 같은 이름의 태그·브랜치를 만들거나 기준 브랜치를 HEAD로 옮겨
-// merge-base를 HEAD로 만들 수 있으므로 그대로 믿지 않는다. 이름은 전체 ref(refs/heads/·refs/remotes/)로만
-// 풀고(태그는 보지 않음), 그 merge-base가 기록된 기준 커밋(BaseCommit)의 자손이 아니거나 기준이 워커 HEAD까지
-// 옮겨진 경우(merge-base가 HEAD이고 HEAD가 BaseCommit이 아님)는 BaseCommit을 쓴다.
+// 기준 브랜치 ref(BaseRef, Base)와의 merge-base는 쓰지 않는다. 워커가 같은 worktree에서 기준 ref를 옮길 수
+// 있어(HEAD나 코드만 바꾼 중간 커밋으로) 정상 rebase와 기준 이동을 ref만으로 가를 수 없기 때문이다. 대가로
+// 워커가 rebase하면 그 사이 기준 브랜치에 들어온 다른 사람의 변경까지 세지만, 이는 더 세는 방향이라 변경을
+// 숨기지 못한다. BaseCommit이 기록에 없거나 저장소에 없으면 기준 ref로 대신하지 않고 오류(변경 확인 못 함)다.
 func changeBase(ctx context.Context, wt state.Worktree) (string, error) {
-	recorded := ""
-	if wt.BaseCommit != "" && !strings.HasPrefix(wt.BaseCommit, "-") {
-		if out, err := safeGitRaw(ctx, wt.Path, "rev-parse", "--verify", "--quiet", wt.BaseCommit+"^{commit}"); err == nil {
-			recorded = strings.TrimSpace(out)
-		}
+	if wt.BaseCommit == "" || strings.HasPrefix(wt.BaseCommit, "-") {
+		return "", errors.New("기록에 기준 커밋이 없어 변경을 확인할 수 없습니다")
 	}
-	head := ""
-	if out, err := safeGitRaw(ctx, wt.Path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
-		head = strings.TrimSpace(out)
+	out, err := safeGitRaw(ctx, wt.Path, "rev-parse", "--verify", "--quiet", wt.BaseCommit+"^{commit}")
+	base := strings.TrimSpace(out)
+	if err != nil || base == "" {
+		return "", fmt.Errorf("기록된 기준 커밋(%s)을 저장소에서 찾지 못해 변경을 확인할 수 없습니다", wt.BaseCommit)
 	}
-	if head != "" {
-		for _, ref := range baseRefCandidates(wt.BaseRef, wt.Base) {
-			out, err := safeGitRaw(ctx, wt.Path, "show-ref", "--verify", "--hash", ref)
-			commit := strings.TrimSpace(out)
-			if err != nil || commit == "" {
-				continue
-			}
-			out, err = safeGitRaw(ctx, wt.Path, "merge-base", head, commit)
-			mb := strings.TrimSpace(out)
-			if err != nil || mb == "" {
-				continue
-			}
-			if recorded == "" {
-				return mb, nil
-			}
-			if mb == head && head != recorded {
-				continue // 기준이 워커 HEAD까지 옮겨짐(또는 HEAD가 기준에 이미 들어감): 변경이 0건으로 보이지 않게 한다.
-			}
-			if isAncestor(ctx, wt.Path, recorded, mb) {
-				return mb, nil
-			}
-		}
-	}
-	if recorded != "" {
-		return recorded, nil
-	}
-	return "", errors.New("기준 커밋을 찾지 못했습니다")
-}
-
-// baseRefCandidates는 기록된 기준 이름을 전체 ref 이름 후보로 바꾼다. 이미 전체 이름이면 그대로 쓰되 태그 등
-// 브랜치가 아닌 ref는 버린다. 짧은 이름은 "/"가 있으면 원격 추적 브랜치(origin/main)를 먼저 본다.
-func baseRefCandidates(names ...string) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(ref string) {
-		if !seen[ref] {
-			seen[ref] = true
-			out = append(out, ref)
-		}
-	}
-	for _, n := range names {
-		if n == "" || strings.HasPrefix(n, "-") {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(n, "refs/heads/"), strings.HasPrefix(n, "refs/remotes/"):
-			add(n)
-		case strings.HasPrefix(n, "refs/"):
-			// 태그·기타 ref는 기준으로 보지 않는다.
-		case strings.Contains(n, "/"):
-			add("refs/remotes/" + n)
-			add("refs/heads/" + n)
-		default:
-			add("refs/heads/" + n)
-			add("refs/remotes/" + n)
-		}
-	}
-	return out
-}
-
-// isAncestor는 a가 b의 조상(같음 포함)인지다. 판단하지 못하면 거짓이다.
-func isAncestor(ctx context.Context, dir, a, b string) bool {
-	_, err := safeGitRaw(ctx, dir, "merge-base", "--is-ancestor", a, b)
-	return err == nil
+	return base, nil
 }
 
 // parseNumstat은 `git diff --numstat -z --no-renames` 출력(추가\t삭제\t경로\0)을 읽는다.

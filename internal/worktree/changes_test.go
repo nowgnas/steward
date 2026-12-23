@@ -27,8 +27,8 @@ func changesByPath(t *testing.T, wt state.Worktree) map[string]FileChange {
 	return out
 }
 
-// TestChangesCommittedAndUncommitted는 기준 브랜치 대비 커밋된 변경, 커밋하지 않은 추적 파일 변경,
-// 미추적 파일을 모두 세고, 기준 브랜치에 나중에 들어온 커밋은 세지 않는지 본다.
+// TestChangesCommittedAndUncommitted는 기록된 기준 커밋 대비 커밋된 변경, 커밋하지 않은 추적 파일 변경,
+// 미추적 파일을 모두 세고, rebase하지 않은 동안 기준 브랜치에 나중에 들어온 커밋은 세지 않는지 본다.
 func TestChangesCommittedAndUncommitted(t *testing.T) {
 	repo := newRepo(t, "main")
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
@@ -73,20 +73,22 @@ func TestChangesCommittedAndUncommitted(t *testing.T) {
 		t.Fatalf("이진 = %+v", c)
 	}
 
-	// 워커가 기준 브랜치를 새로 받아 rebase해도 다른 사람의 변경(other.go)은 세지 않는다.
+	// 워커가 기준 브랜치를 새로 받아 rebase하면 기준이 기록된 커밋으로 고정이라 다른 사람의 변경(other.go)도
+	// 센다(더 세는 방향, 숨기지 못함).
 	if err := os.Remove(filepath.Join(res.Path, "ignored.log")); err != nil {
 		t.Fatal(err)
 	}
 	run(t, res.Path, "stash", "-u", "-q")
 	run(t, res.Path, "rebase", "-q", "main")
 	got = changesByPath(t, wt)
-	if _, ok := got["other.go"]; ok || len(got) != 1 {
+	if _, ok := got["other.go"]; !ok || len(got) != 2 {
 		t.Fatalf("rebase 뒤 변경 = %+v", got)
 	}
 }
 
-// TestChangesBaseCannotBeMovedByWorker는 워커가 기준 이름을 가리거나 기준 브랜치를 옮겨 변경을 0건으로
-// 보이게 할 수 없는지, 기준 이름이 사라져도 기록된 기준 커밋으로 세는지, 정상 rebase는 그대로인지 본다.
+// TestChangesBaseCannotBeMovedByWorker는 워커가 기준 이름을 가리거나 기준 브랜치를 옮겨(HEAD나 코드만 바꾼
+// 중간 커밋으로) 변경을 숨길 수 없는지, 기준 이름이 사라져도 기록된 기준 커밋으로 세는지, rebase 뒤에도
+// 워커의 변경을 모두 세는지 본다.
 func TestChangesBaseCannotBeMovedByWorker(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -106,6 +108,14 @@ func TestChangesBaseCannotBeMovedByWorker(t *testing.T) {
 		{"기준_브랜치를_HEAD로_옮기기", "main", func(t *testing.T, repo, wt string) {
 			run(t, wt, "update-ref", "refs/heads/main", "HEAD")
 		}, "app.go"},
+		{"기준_브랜치를_중간_커밋으로", "main", func(t *testing.T, repo, wt string) {
+			run(t, wt, "update-ref", "refs/heads/main", "HEAD") // C1(코드 변경)
+			commitIn(t, wt, "app_test.go", "package app\n")     // C2(테스트만)
+		}, "app.go,app_test.go"},
+		{"원격_추적_ref를_중간_커밋으로", "origin/main", func(t *testing.T, repo, wt string) {
+			run(t, wt, "update-ref", "refs/remotes/origin/main", "HEAD")
+			commitIn(t, wt, "app_test.go", "package app\n")
+		}, "app.go,app_test.go"},
 		{"기준_브랜치를_무관한_커밋으로", "main", func(t *testing.T, repo, wt string) {
 			tree := strings.TrimSpace(run(t, wt, "mktree"))
 			orphan := strings.TrimSpace(run(t, wt, "commit-tree", "-m", "orphan", tree))
@@ -114,10 +124,10 @@ func TestChangesBaseCannotBeMovedByWorker(t *testing.T) {
 		{"BaseRef_소실", "gone", func(t *testing.T, repo, wt string) {
 			run(t, repo, "branch", "-q", "-m", "main", "renamed")
 		}, "app.go"},
-		{"정상_rebase", "main", func(t *testing.T, repo, wt string) {
+		{"rebase_뒤", "main", func(t *testing.T, repo, wt string) {
 			commitIn(t, repo, "other.go", "package other\n")
 			run(t, wt, "rebase", "-q", "main")
-		}, "app.go"},
+		}, "app.go,other.go"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,11 +159,27 @@ func TestChangesBaseCannotBeMovedByWorker(t *testing.T) {
 	}
 }
 
-func TestBaseRefCandidates(t *testing.T) {
-	got := baseRefCandidates("origin/main", "main", "refs/tags/main", "refs/heads/dev", "-x", "")
-	want := "refs/remotes/origin/main,refs/heads/origin/main,refs/heads/main,refs/remotes/main,refs/heads/dev"
-	if strings.Join(got, ",") != want {
-		t.Fatalf("후보 = %q", got)
+// TestChangesWithoutBaseCommit은 기준 커밋이 기록에 없거나 저장소에 없으면 기준 ref로 대신하지 않고
+// 변경 확인 못 함(오류)인지 본다.
+func TestChangesWithoutBaseCommit(t *testing.T) {
+	repo := newRepo(t, "main")
+	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	res, err := m.Create(context.Background(), "job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, res.Path, "app.go", "package app\n")
+	for name, commit := range map[string]string{
+		"기록_없음":   "",
+		"저장소에_없음": strings.Repeat("1", len(res.BaseCommit)),
+		"옵션_모양":   "-x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			wt := state.Worktree{Path: res.Path, Base: "main", BaseRef: res.BaseRef, BaseCommit: commit}
+			if got, err := Changes(context.Background(), wt); err == nil {
+				t.Fatalf("기준 커밋 없이 변경을 읽음: %+v", got)
+			}
+		})
 	}
 }
 
