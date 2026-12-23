@@ -12,6 +12,7 @@ func TestVerificationWarnings(t *testing.T) {
 		{"allowed", "검증: `make e2e`", []string{"Bash(make e2e)"}, 0},
 		{"prefix", "검증: `go test -run TestX ./...`", []string{"Bash(go test:*)"}, 0},
 		{"prefix boundary", "검증: `make e2e-other`", []string{"Bash(make e2e:*)"}, 1},
+		{"safe test options", "`go test -count=1 -race ./...`", nil, 1},
 		{"commands", "`go test ./...` `gofmt -l .` `./gradlew test`", nil, 3},
 		{"deduplicate", "`make e2e` 그리고 `make e2e`", nil, 1},
 		{"unknown", "`npm test` `make` `go version`", nil, 0},
@@ -31,5 +32,21 @@ func TestVerificationWarnings(t *testing.T) {
 				t.Fatalf("warnings=%v want count=%d", got, tc.count)
 			}
 		})
+	}
+}
+
+func TestVerificationWarningsSkipUnsafeOptions(t *testing.T) {
+	for _, cmd := range []string{
+		"go test -exec=/bin/sh ./...", "go test --exec=/bin/sh ./...", "go test -exec /bin/sh ./...",
+		"go test -toolexec=/bin/sh ./...", "go test -vettool=/bin/sh ./...",
+		"go test -o /tmp/test ./...", "go test -o=/tmp/test ./...", "go test -o/tmp/test ./...",
+		"go test -args -exec /bin/sh", "go test -coverprofile=/tmp/result ./...",
+		"go test -test.cpuprofile=/tmp/result ./...", "gofmt -w /tmp/test.go",
+		"./gradlew test --output=/tmp/result", "./gradlew test --output /tmp/result",
+		"./gradlew test --init-script=/tmp/init.gradle", "./gradlew -I/tmp/init.gradle test",
+	} {
+		if got := VerificationWarnings("`"+cmd+"`", nil); len(got) != 0 {
+			t.Errorf("unsafe command %q recommended: %v", cmd, got)
+		}
 	}
 }

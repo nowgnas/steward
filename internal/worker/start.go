@@ -236,7 +236,10 @@ func ResolveWorkerAllowedTools(cli, mode string, cfg config.Config, repo string)
 		source = "설정(extend)"
 	}
 	if pattern != "" {
-		source = "저장소별(" + pattern + ")"
+		if policyMode == "" {
+			policyMode = "replace"
+		}
+		source = "저장소별(" + pattern + ", " + policyMode + ")"
 	}
 	if policyMode != "extend" {
 		return append([]string{}, tools...), source

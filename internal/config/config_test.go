@@ -819,3 +819,75 @@ func TestWorkerToolPolicies(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerRepoPatternValidation(t *testing.T) {
+	for _, pattern := range []string{"/src/repo/", "/src//repo", "/src/./repo", "/src/other/../repo"} {
+		t.Run(pattern, func(t *testing.T) {
+			setEnv(t, t.TempDir())
+			body, _ := json.Marshal(map[string]any{"workerAllowedToolsByRepo": []WorkerToolsRepo{{Repo: pattern, Claude: []string{"Read"}}}})
+			writeConfig(t, string(body))
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), "workerAllowedToolsByRepo[0].repo") || !strings.Contains(err.Error(), fmt.Sprintf("%q를 쓰세요", filepath.Clean(pattern))) {
+				t.Fatalf("pattern=%q err=%v", pattern, err)
+			}
+		})
+	}
+	for _, tools := range [][]string{nil, {}, {"Bash(ls)x"}} {
+		setEnv(t, t.TempDir())
+		body, _ := json.Marshal(map[string]any{"workerAllowedToolsByRepo": []WorkerToolsRepo{{Repo: "/src/repo", Claude: tools}}})
+		writeConfig(t, string(body))
+		_, err := Load()
+		if err == nil || !strings.Contains(err.Error(), "workerAllowedToolsByRepo[0].claude") || strings.Contains(err.Error(), "키를 빼세요") {
+			t.Fatalf("tools=%v err=%v", tools, err)
+		}
+	}
+}
+
+func TestWorkerToolsPolicyTie(t *testing.T) {
+	for _, patterns := range [][]string{
+		{"/src/?", "/src/a"}, {"/src/a", "/src/?"},
+		{"/src/?", "/src/*"}, {"/src/*", "/src/?"}, {"/src/a", "/src/a"},
+	} {
+		cfg := Config{WorkerAllowedToolsByRepo: []WorkerToolsRepo{
+			{Repo: patterns[0], Claude: []string{"Read"}},
+			{Repo: patterns[1], Claude: []string{"Edit"}},
+		}}
+		tools, _, pattern := cfg.WorkerToolsPolicy("/src/a")
+		want, key := "Read", "workerAllowedToolsByRepo[0].claude"
+		if patterns[0] == "/src/?" && patterns[1] == "/src/a" {
+			want, key = "Edit", "workerAllowedToolsByRepo[1].claude"
+		}
+		if tools[CLIClaude][0] != want || cfg.WorkerToolsKey(CLIClaude, "/src/a") != key {
+			t.Fatalf("patterns=%v selected=%s tools=%v", patterns, pattern, tools)
+		}
+	}
+}
+
+func TestWorkerRepoSymlinkWarning(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, alias := filepath.Join(root, "real"), filepath.Join(root, "alias")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "/*", "/project-*"} {
+		cfg := Config{WorkerAllowedTools: map[string][]string{CLIClaude: {"Read"}}, WorkerAllowedToolsByRepo: []WorkerToolsRepo{{Repo: alias + suffix, Claude: []string{"Edit"}}}}
+		warnings := cfg.WorkerRepoPatternWarnings()
+		if len(warnings) != 1 || !strings.Contains(warnings[0], "workerAllowedToolsByRepo[0].repo") || !strings.Contains(warnings[0], real) {
+			t.Fatalf("suffix=%q warnings=%v", suffix, warnings)
+		}
+		_, _, pattern := cfg.WorkerToolsPolicy(real + strings.ReplaceAll(suffix, "*", "a"))
+		if pattern != "" {
+			t.Fatalf("resolved alias must not be matched automatically: %s", pattern)
+		}
+	}
+	cfg := Config{WorkerAllowedToolsByRepo: []WorkerToolsRepo{{Repo: real + "/*"}}}
+	if got := cfg.WorkerRepoPatternWarnings(); len(got) != 0 {
+		t.Fatalf("canonical pattern: %v", got)
+	}
+}

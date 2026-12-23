@@ -903,9 +903,9 @@ func TestWorkerStartToolPolicies(t *testing.T) {
 		{"default", "", "", "", "기본값", true, true},
 		{"replace", "replace", "", "", "설정(replace)", false, true},
 		{"extend", "extend", "", "", "설정(extend)", true, true},
-		{"repo replace", "extend", "replace", repo, "저장소별(" + repo + ")", false, false},
-		{"repo extend", "replace", "extend", repo, "저장소별(" + repo + ")", true, false},
-		{"repo default replace", "extend", "", repo, "저장소별(" + repo + ")", false, false},
+		{"repo replace", "extend", "replace", repo, "저장소별(" + repo + ", replace)", false, false},
+		{"repo extend", "replace", "extend", repo, "저장소별(" + repo + ", extend)", true, false},
+		{"repo default replace", "extend", "", repo, "저장소별(" + repo + ", replace)", false, false},
 		{"fallback", "extend", "replace", repo + "-other", "설정(extend)", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -944,8 +944,13 @@ func TestWorkerStartToolPolicies(t *testing.T) {
 				if !strings.Contains(out, extra) {
 					t.Fatalf("missing configured tool %s: %s", extra, out)
 				}
-				if tc.pattern != "" && tc.name != "fallback" && strings.Contains(out, "Bash(make custom)") {
-					t.Fatalf("global policy leaked: %s", out)
+				if tc.pattern != "" && tc.name != "fallback" {
+					if strings.Contains(out, "Bash(make custom)") {
+						t.Fatalf("global policy leaked: %s", out)
+					}
+					if !strings.Contains(out, "경고: workerAllowedToolsByRepo[1].claude의") {
+						t.Fatalf("wrong warning location: %s", out)
+					}
 				}
 			}
 			toolsLine := strings.Split(strings.Split(out, "tools:     ")[1], "\n")[0]
@@ -955,6 +960,9 @@ func TestWorkerStartToolPolicies(t *testing.T) {
 			code, _, stderr = runStart(nil, "job2", "--prompt-file", prompt)
 			if code != exitOK || strings.Contains(stderr, "경고: 지시문의 검증 명령") != tc.warning {
 				t.Fatalf("execution: code=%d stderr=%s", code, stderr)
+			}
+			if tc.pattern != "" && tc.name != "fallback" && !strings.Contains(stderr, "경고: workerAllowedToolsByRepo[1].claude의") {
+				t.Fatalf("wrong execution warning location: %s", stderr)
 			}
 		})
 	}

@@ -31,7 +31,7 @@ func VerificationWarnings(prompt string, tools []string) []string {
 		}
 		for _, span := range inlineCodeSpans(line) {
 			cmd := strings.TrimSpace(span)
-			if !verificationCommand.MatchString(cmd) || seen[cmd] {
+			if !verificationCommand.MatchString(cmd) || unsafeVerificationOptions(cmd) || seen[cmd] {
 				continue
 			}
 			seen[cmd] = true
@@ -100,4 +100,35 @@ func inlineCodeSpans(line string) []string {
 		}
 	}
 	return spans
+}
+
+// 실행 파일·출력 경로·빌드 설정을 바꾸거나 테스트에 임의 인자를 넘기는 옵션은
+// 허용 목록에 추가하도록 유도하지 않는다. 축약형·결합형도 보수적으로 생략한다.
+func unsafeVerificationOptions(cmd string) bool {
+	for _, arg := range strings.Fields(cmd) {
+		option, _, _ := strings.Cut(arg, "=")
+		option = strings.Replace(option, "-test.", "-", 1)
+		if strings.HasPrefix(option, "--") && (strings.HasPrefix(cmd, "go test ") || strings.HasPrefix(cmd, "gofmt ")) {
+			option = "-" + strings.TrimLeft(option, "-")
+		}
+		switch option {
+		case "-exec", "-toolexec", "-vettool", "-o", "--output", "-args", "-C",
+			"-modfile", "-overlay", "-coverprofile", "-cpuprofile", "-memprofile",
+			"-blockprofile", "-mutexprofile", "-trace", "-testlogfile", "-gocoverdir", "-fuzz", "-w", "-c",
+			"--init-script", "--build-file", "--settings-file", "--project-dir",
+			"--gradle-user-home", "--project-cache-dir", "--include-build":
+			return true
+		}
+		if strings.HasPrefix(arg, "-o") || strings.HasPrefix(arg, "--output") {
+			return true
+		}
+		if strings.HasPrefix(cmd, "./gradlew ") {
+			for _, prefix := range []string{"-I", "-b", "-c", "-p", "-g", "-D", "-P"} {
+				if strings.HasPrefix(arg, prefix) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

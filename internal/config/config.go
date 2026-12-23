@@ -514,6 +514,9 @@ func LoadFile(path string) (Config, error) {
 	if err := cfg.normalize(path); err != nil {
 		return Config{}, fmt.Errorf("설정 값이 잘못되었습니다(%s): %w", path, err)
 	}
+	for _, warning := range cfg.WorkerRepoPatternWarnings() {
+		fmt.Fprintln(os.Stderr, "steward: 경고: "+warning)
+	}
 	return cfg, nil
 }
 
@@ -584,21 +587,24 @@ func (c *Config) normalize(configPath string) error {
 		return err
 	}
 
-	if err := validateWorkerToolsMode(c.WorkerAllowedToolsMode); err != nil {
+	if err := validateWorkerToolsMode("workerAllowedToolsMode", c.WorkerAllowedToolsMode); err != nil {
 		return err
 	}
 	for i, rule := range c.WorkerAllowedToolsByRepo {
 		if !filepath.IsAbs(rule.Repo) {
 			return fmt.Errorf("workerAllowedToolsByRepo[%d].repo는 절대 경로 또는 glob이어야 합니다", i)
 		}
+		if clean := filepath.Clean(rule.Repo); clean != rule.Repo {
+			return fmt.Errorf("workerAllowedToolsByRepo[%d].repo는 정리된 경로여야 합니다: %q 대신 %q를 쓰세요", i, rule.Repo, clean)
+		}
 		if _, err := filepath.Match(rule.Repo, ""); err != nil {
 			return fmt.Errorf("workerAllowedToolsByRepo[%d].repo: %w", i, err)
 		}
-		if err := validateWorkerToolsMode(rule.Mode); err != nil {
-			return fmt.Errorf("workerAllowedToolsByRepo[%d]: %w", i, err)
+		if err := validateWorkerToolsMode(fmt.Sprintf("workerAllowedToolsByRepo[%d].mode", i), rule.Mode); err != nil {
+			return err
 		}
-		if err := ValidateWorkerAllowedTools(map[string][]string{CLIClaude: rule.Claude}); err != nil {
-			return fmt.Errorf("workerAllowedToolsByRepo[%d]: %w", i, err)
+		if err := validateWorkerToolList(fmt.Sprintf("workerAllowedToolsByRepo[%d].claude", i), rule.Claude, false); err != nil {
+			return err
 		}
 	}
 
@@ -760,13 +766,23 @@ func ValidateWorkerAllowedTools(m map[string][]string) error {
 			}
 			return fmt.Errorf("workerAllowedTools: 모르는 CLI %q (가능한 값: %s)", cli, CLIClaude)
 		}
-		if len(tools) == 0 {
-			return fmt.Errorf("workerAllowedTools.%s가 비어 있습니다(기본값을 쓰려면 키를 빼세요)", cli)
+		if err := validateWorkerToolList("workerAllowedTools."+cli, tools, true); err != nil {
+			return err
 		}
-		for _, t := range tools {
-			if err := checkWorkerTool(t); err != nil {
-				return fmt.Errorf("workerAllowedTools.%s의 %q: %w", cli, t, err)
-			}
+	}
+	return nil
+}
+
+func validateWorkerToolList(key string, tools []string, global bool) error {
+	if len(tools) == 0 {
+		if global {
+			return fmt.Errorf("%s가 비어 있습니다(기본값을 쓰려면 키를 빼세요)", key)
+		}
+		return fmt.Errorf("%s가 비어 있습니다(도구를 하나 이상 적거나 저장소 규칙 항목을 제거하세요)", key)
+	}
+	for _, tool := range tools {
+		if err := checkWorkerTool(tool); err != nil {
+			return fmt.Errorf("%s의 %q: %w", key, tool, err)
 		}
 	}
 	return nil
@@ -847,10 +863,15 @@ var workerToolNetwork = map[string]bool{
 //
 // 첫 단어로만 판단하는 휴리스틱이라 모든 위험을 찾지는 못한다(예: 테스트 명령이 실행하는 코드).
 func WorkerAllowedToolsWarnings(cli string, tools []string) []string {
+	return WorkerAllowedToolsWarningsAt("workerAllowedTools."+cli, tools)
+}
+
+// WorkerAllowedToolsWarningsAt는 실제 설정 키를 경고에 표시한다.
+func WorkerAllowedToolsWarningsAt(key string, tools []string) []string {
 	var out []string
 	for _, t := range tools {
 		if reasons := workerToolRisks(t); len(reasons) > 0 {
-			out = append(out, fmt.Sprintf("workerAllowedTools.%s의 %q는 %s", cli, t, strings.Join(reasons, "; ")))
+			out = append(out, fmt.Sprintf("%s의 %q는 %s", key, t, strings.Join(reasons, "; ")))
 		}
 	}
 	return out
@@ -991,22 +1012,66 @@ type WorkerToolsRepo struct {
 	Claude []string `json:"claude"`
 }
 
-func validateWorkerToolsMode(mode string) error {
+func validateWorkerToolsMode(key, mode string) error {
 	if mode != "" && mode != "replace" && mode != "extend" {
-		return fmt.Errorf("workerAllowedToolsMode: 모르는 mode %q (replace 또는 extend)", mode)
+		return fmt.Errorf("%s: 모르는 mode %q (replace 또는 extend)", key, mode)
 	}
 	return nil
 }
 
 // WorkerToolsPolicy는 심볼릭 링크가 해제된 메인 저장소 경로로 가장 긴 패턴 하나를 고른다.
-// 같은 길이면 설정에서 먼저 나온 항목을 쓴다. 저장소 규칙의 mode 기본값도 replace다.
+// 같은 길이면 glob 없는 패턴, 그다음 설정에서 먼저 나온 항목을 쓴다. 저장소 규칙의 mode 기본값도 replace다.
 func (c Config) WorkerToolsPolicy(repo string) (tools map[string][]string, mode, pattern string) {
 	tools, mode = c.WorkerAllowedTools, c.WorkerAllowedToolsMode
 	for _, rule := range c.WorkerAllowedToolsByRepo {
 		matched, _ := filepath.Match(rule.Repo, repo)
-		if matched && (pattern == "" || len(rule.Repo) > len(pattern)) {
+		if matched && (pattern == "" || len(rule.Repo) > len(pattern) ||
+			(len(rule.Repo) == len(pattern) && !hasRepoGlob(rule.Repo) && hasRepoGlob(pattern))) {
 			tools, mode, pattern = map[string][]string{CLIClaude: rule.Claude}, rule.Mode, rule.Repo
 		}
 	}
 	return
+}
+
+func hasRepoGlob(pattern string) bool {
+	return strings.ContainsAny(pattern, "*?[\\")
+}
+
+// WorkerToolsKey는 선택된 규칙의 실제 설정 위치를 돌려준다.
+func (c Config) WorkerToolsKey(cli, repo string) string {
+	_, _, pattern := c.WorkerToolsPolicy(repo)
+	for i, rule := range c.WorkerAllowedToolsByRepo {
+		if rule.Repo == pattern {
+			return fmt.Sprintf("workerAllowedToolsByRepo[%d].%s", i, cli)
+		}
+	}
+	return "workerAllowedTools." + cli
+}
+
+// WorkerRepoPatternWarnings는 glob 이전의 완전한 경로 요소만 심볼릭 링크를 푼다.
+// 패턴을 자동 변경하면 설정의 적용 범위가 달라지므로 안내만 한다.
+func (c Config) WorkerRepoPatternWarnings() []string {
+	var warnings []string
+	for i, rule := range c.WorkerAllowedToolsByRepo {
+		prefix := rule.Repo
+		if n := strings.IndexAny(prefix, "*?[\\"); n >= 0 {
+			prefix = filepath.Dir(prefix[:n] + "_")
+		}
+		if resolved, err := filepath.EvalSymlinks(prefix); err == nil && resolved != prefix {
+			warnings = append(warnings, fmt.Sprintf("workerAllowedToolsByRepo[%d].repo의 경로 %q는 심볼릭 링크 해제 시 %q입니다. 실제 경로로 패턴을 수정하세요(자동으로 함께 매칭하지 않습니다)", i, prefix, resolved))
+		}
+	}
+	return warnings
+}
+
+// WorkerToolsCandidates는 저장소 조회 전 명령 형식 검사에만 쓰는 승인 후보의 합집합이다.
+// 실행 승인은 반드시 실제 저장소의 WorkerToolsPolicy로 다시 검사해야 한다.
+func (c Config) WorkerToolsCandidates(cli string) []string {
+	out := append([]string{}, c.WorkerAllowedTools[cli]...)
+	if cli == CLIClaude {
+		for _, rule := range c.WorkerAllowedToolsByRepo {
+			out = append(out, rule.Claude...)
+		}
+	}
+	return out
 }
