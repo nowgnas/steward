@@ -95,17 +95,17 @@ func TestReviewRiskSensitivePathsAreHigh(t *testing.T) {
 	writeFiles(t, wtPath, false, map[string]string{"go.mod": "module x\n"})
 
 	code, out, stderr := runAt(fixedNow, "review", "risk", "job")
-	if code != exitOK || !strings.HasPrefix(out, "변경 위험도: 높음 (점수 15) · job\n") ||
+	if code != exitOK || !strings.HasPrefix(out, "변경 위험도: 높음 (점수 17) · job\n") ||
 		!strings.Contains(out, "  - hook +5: internal/hook/guard.go\n") ||
 		!strings.Contains(out, "  - CI·인프라 +5: .github/workflows/ci.yml\n") ||
-		!strings.Contains(out, "  - 의존성 파일 +3: go.mod\n") ||
+		!strings.Contains(out, "  - 의존성 파일 +5: go.mod\n") ||
 		!strings.Contains(out, "  - 테스트 변경 없음 +2: 코드 파일 1개\n") {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
 	}
 	code, out, _ = runAt(fixedNow, "review", "risk", "job", "--json")
 	r := riskJSON(t, out)
 	want := []string{review.RuleSensitiveHook, review.RuleSensitiveCI, review.RuleSensitiveDeps, review.RuleNoTestChanges}
-	if code != exitOK || r.Level != review.RiskHigh || r.Score != 15 || !slices.Equal(riskRules(r.Risk), want) {
+	if code != exitOK || r.Level != review.RiskHigh || r.Score != 17 || !slices.Equal(riskRules(r.Risk), want) {
 		t.Fatalf("code=%d json=%+v", code, r)
 	}
 	if strings.Contains(out, content) {
@@ -210,7 +210,7 @@ func TestReviewFormatShowsRisk(t *testing.T) {
 	wtPath, _ := riskEnv(t)
 	writeFiles(t, wtPath, false, map[string]string{"go.mod": "module x\n", ".github/ci.yml": "x\n"})
 	in := "### 꼭 고칠 것\n- 없음\n### 개선할 것\n- 없음\n"
-	want := "\n## 변경 위험도\n\n- 높음 (점수 8): CI·인프라 1개, 의존성 파일 1개 (자세히: steward review risk job)\n"
+	want := "\n## 변경 위험도\n\n- 높음 (점수 10): CI·인프라 1개, 의존성 파일 1개 (자세히: steward review risk job)\n"
 	code, out, stderr := runStdinAt(fixedNow, in, "review", "format", "--slug", "job")
 	if code != exitOK || !strings.HasPrefix(out, "## 꼭 고칠 것") || !strings.HasSuffix(out, want) {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
@@ -223,7 +223,7 @@ func TestReviewFormatShowsRisk(t *testing.T) {
 	var res struct {
 		Risk *review.Risk `json:"risk"`
 	}
-	if err := json.Unmarshal([]byte(out), &res); code != exitOK || err != nil || res.Risk == nil || res.Risk.Level != review.RiskHigh || res.Risk.Score != 8 {
+	if err := json.Unmarshal([]byte(out), &res); code != exitOK || err != nil || res.Risk == nil || res.Risk.Level != review.RiskHigh || res.Risk.Score != 10 {
 		t.Fatalf("code=%d out=%s err=%v", code, out, err)
 	}
 	// --slug 없이는 위험도를 붙이지 않는다(기존 출력 그대로).

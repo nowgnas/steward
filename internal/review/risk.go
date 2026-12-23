@@ -82,7 +82,7 @@ type sensitiveRule struct {
 }
 
 // defaultSensitive는 기본 민감 경로다. 저장소별 설정(reviewSensitivePathsByRepo)은 이 목록에 더한다.
-// 의존성 파일은 버전 갱신이 흔해 보통 등급(3점)으로, 나머지는 한 파일만 걸려도 높음(5점)이 되게 둔다.
+// 분류마다 한 파일만 걸려도 높음(5점)이 되게 둔다. 의존성 파일도 공급망 경계라 같은 점수다.
 var defaultSensitive = []sensitiveRule{
 	{rule: RuleSensitiveAuth, points: 5, words: []string{
 		"auth", "authn", "authz", "authentication", "authenticate", "authenticator", "authorization", "authorize",
@@ -104,7 +104,7 @@ var defaultSensitive = []sensitiveRule{
 		"Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".drone.yml", "Dockerfile", "*.dockerfile",
 		"docker-compose*.yml", "docker-compose*.yaml", "*.tf",
 	}},
-	{rule: RuleSensitiveDeps, points: 3, globs: []string{
+	{rule: RuleSensitiveDeps, points: 5, globs: []string{
 		"go.mod", "go.sum", "go.work", "go.work.sum", "package.json", "package-lock.json", "npm-shrinkwrap.json",
 		"yarn.lock", "pnpm-lock.yaml", "bun.lockb", "Cargo.toml", "Cargo.lock", "requirements*.txt", "Pipfile",
 		"Pipfile.lock", "poetry.lock", "pyproject.toml", "uv.lock", "Gemfile", "Gemfile.lock", "composer.json",

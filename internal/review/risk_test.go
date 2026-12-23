@@ -53,18 +53,29 @@ func TestAssessRiskSensitivePathsAreHigh(t *testing.T) {
 	if want := []string{RuleSensitiveHook, RuleSensitiveCI, RuleSensitiveDeps}; !slices.Equal(reasonRules(r), want) {
 		t.Fatalf("근거 = %v, want %v", reasonRules(r), want)
 	}
-	if r.Score != 5+5+3 {
+	if r.Score != 5+5+5 {
 		t.Fatalf("점수 = %d", r.Score)
 	}
 	deps := r.Reasons[2]
 	if deps.Count != 2 || !slices.Equal(deps.Paths, []string{"go.mod", "go.sum"}) {
 		t.Fatalf("의존성 근거 = %+v", deps)
 	}
-	if got := r.Summary(true); got != "high (score 13): hook 2, CI/infra 1, dependencies 2" {
+	if got := r.Summary(true); got != "high (score 15): hook 2, CI/infra 1, dependencies 2" {
 		t.Fatalf("Summary(en) = %q", got)
 	}
-	if got := r.Summary(false); got != "높음 (점수 13): hook 2개, CI·인프라 1개, 의존성 파일 2개" {
+	if got := r.Summary(false); got != "높음 (점수 15): hook 2개, CI·인프라 1개, 의존성 파일 2개" {
 		t.Fatalf("Summary(ko) = %q", got)
+	}
+}
+
+// 이슈 #72 수용 기준: 의존성 파일(go.mod) 하나만 바뀌어도 높음이고 이유가 나온다.
+func TestAssessRiskGoModOnlyIsHigh(t *testing.T) {
+	r := AssessRisk([]worktree.FileChange{{Path: "go.mod", Additions: 1, Deletions: 1}}, nil)
+	if r.Level != RiskHigh || r.Score != RiskHighScore || !slices.Equal(reasonRules(r), []string{RuleSensitiveDeps}) {
+		t.Fatalf("go.mod만 바뀌면 높음이어야 함: %+v", r)
+	}
+	if got := r.Summary(false); got != "높음 (점수 5): 의존성 파일 1개" {
+		t.Fatalf("Summary = %q", got)
 	}
 }
 
