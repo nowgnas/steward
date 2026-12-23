@@ -244,3 +244,47 @@ func TestReviewFormatRiskUnknownStillSaves(t *testing.T) {
 		t.Fatalf("code=%d out=%s", code, out)
 	}
 }
+
+func TestStatusShowsRiskForHumanReview(t *testing.T) {
+	wtPath, rec := riskEnv(t)
+	writeFiles(t, wtPath, false, map[string]string{"ops/run.txt": "x\n"})
+	cfg, _ := json.Marshal(map[string]any{"reviewSensitivePathsByRepo": []map[string]any{{"repo": rec.RepoRoot, "paths": []string{"ops/**"}}}})
+	if err := os.WriteFile(os.Getenv("STEWARD_CONFIG"), cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"worker", "add", "job", "--cli", "claude", "--worktree", wtPath},
+		{"worker", "update", "job", "--status", "review"},
+	} {
+		if code, _, stderr := runAt(fixedNow, args...); code != exitOK {
+			t.Fatalf("%v: %d %s", args, code, stderr)
+		}
+	}
+	code, out, stderr := runAt(fixedNow, "status", "--json", "--repo", wtPath)
+	if code != exitOK {
+		t.Fatalf("status: %d %s", code, stderr)
+	}
+	var snap struct {
+		Attention []struct {
+			Kind, Slug, Risk, RiskReason string
+		} `json:"attention"`
+	}
+	if err := json.Unmarshal([]byte(out), &snap); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range snap.Attention {
+		if a.Kind == "review" && a.Slug == "job" {
+			found = true
+			if a.Risk != "high" || a.RiskReason != "high (score 5): repo sensitive paths 1" {
+				t.Fatalf("attention = %+v", a)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("사람 리뷰 대기 항목 없음: %s", out)
+	}
+	if code, out, _ := runAt(fixedNow, "status", "--no-color", "--width", "120", "--repo", wtPath); code != exitOK || !strings.Contains(out, "risk high (score 5): repo sensitive paths 1") {
+		t.Fatalf("status 화면: %d\n%s", code, out)
+	}
+}
