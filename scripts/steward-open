@@ -1,12 +1,12 @@
 #!/bin/zsh
 # steward-open: steward 관리 세션·대시보드·워커를 새 터미널 탭(창)으로 연다.
-#   steward-open [repo]                                  관리 세션(cos) + status --watch
-#   steward-open status [repo]                           대시보드만
-#   steward-open worker <slug> --prompt-file <slug>/task.md [--dry-run]
+#   steward-open [--terminal <이름>] [repo]                                  관리 세션(cos) + status --watch
+#   steward-open status [repo] [--terminal <이름>]                           대시보드만
+#   steward-open worker <slug> --prompt-file <slug>/task.md [--dry-run] [--terminal <이름>]
 #                                                        워커 기록의 CLI·모델·worktree로 새 탭에서 워커 실행
 #                                                        (steward worker start --mode terminal, 상대 경로는 notes 폴더 기준)
-# 터미널: steward 설정 terminal(기본 macOS Terminal.app, 프리셋 ghostty·rex 또는 명령 템플릿).
-#         STEWARD_TERMINAL=terminal|ghostty|rex 로 이번 실행만 프리셋을 바꿀 수 있다.
+# 터미널: steward 설정 terminal(기본 macOS Terminal.app, 프리셋 ghostty 또는 명령 템플릿).
+#         --terminal <이름> 또는 STEWARD_TERMINAL로 이번 실행만 선택(steward terminal list로 이름 확인).
 set -euo pipefail
 
 STEWARD_SETTINGS="$HOME/.config/steward/claude-settings.json"
@@ -17,12 +17,24 @@ die() { print -u2 "steward-open: $*"; exit 1; }
 # 인자마다 NUL로 끝내 돌려준다(steward는 실행하지 않음). 여기서 그 명령을 그대로 실행한다.
 open_tab() {
   local out
-  out="$(steward terminal launcher --title "$1" --dir "$2" -- "$3")" || die "터미널을 열 명령을 만들지 못했습니다(steward 설정 terminal 확인)"
+  out="$(steward terminal launcher "${terminal[@]}" --title "$1" --dir "$2" -- "$3")" || die "터미널을 열 명령을 만들지 못했습니다(steward 설정 terminal 확인)"
   local -a launcher=("${(@0)out}")
   launcher=("${(@)launcher[1,-2]}") # 마지막 NUL 뒤의 빈 항목
   (( ${#launcher} )) || die "터미널을 열 명령이 비었습니다"
   "${launcher[@]}" >/dev/null
 }
+
+# 위치와 관계없이 --terminal을 추출해 steward 하위 명령에 그대로 전달한다.
+terminal=()
+args=()
+while (( $# )); do
+  case "$1" in
+    --terminal) (( $# >= 2 )) && [[ -n "$2" ]] || die "--terminal에 이름이 필요합니다"; terminal=(--terminal "$2"); shift 2 ;;
+    --terminal=*) [[ -n "${1#--terminal=}" ]] || die "--terminal에 이름이 필요합니다"; terminal=(--terminal "${1#--terminal=}"); shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]}"
 
 cmd="${1:-}"
 case "$cmd" in
@@ -43,7 +55,7 @@ case "$cmd" in
     done
     [[ -n "$prompt_file" ]] || die "--prompt-file이 필요합니다(예: <slug>/task.md, 상대 경로는 notes 폴더 기준)"
     # CLI·모델·worktree 확인, 지시문 인용, 터미널 선택(설정 terminal·STEWARD_TERMINAL)은 steward가 맡는다.
-    exec steward worker start "$slug" --prompt-file "$prompt_file" --mode terminal "${dry_run[@]}"
+    exec steward worker start "$slug" --prompt-file "$prompt_file" --mode terminal "${terminal[@]}" "${dry_run[@]}"
     ;;
   status)
     repo="${2:-$PWD}"; repo="${repo:A}"

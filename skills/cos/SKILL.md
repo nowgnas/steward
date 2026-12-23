@@ -45,6 +45,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    4. `steward worker start <slug> --prompt-file <slug>/task.md --dry-run`으로 조립된 명령(CLI·모델·worktree)을 확인한다. 상대 경로는 상태 폴더 `notes/` 기준이며, 앞에 `notes/`를 붙여도 같다. 절대 경로도 받으며, `~/`로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다).
    5. `steward worker start <slug> --prompt-file <slug>/task.md`를 **Bash 백그라운드 실행(`run_in_background`)으로** 띄운다. 기본 `--mode headless`가 기본값이며, 끝날 때까지 기다리므로 포그라운드로 돌리지 않는다. 끝나면 알림이 오니 그때 결과를 확인한다. 출력은 상태 폴더 `logs/<slug>.log`에 남고 종료 코드는 워커의 값 그대로다.
    - 사람에게 지시문을 복사해 붙여 넣으라고 요구하지 않는다. 워커는 이 세션이 직접 띄운다.
+   - 사용자가 터미널을 지정하면 `--terminal <이름>`을 붙이고, 이름은 `steward terminal list`로 확인한다.
    - `--mode terminal`(설정 `terminal`의 터미널 새 탭에 대화형으로, 기본 macOS Terminal.app, 바로 돌아옴)은 사람이 지켜보거나 이어서 대화해야 한다고 요청한 작업에만 쓴다.
    - 지시문을 명령줄에 직접 넣지 않는다. hook이 줄바꿈과 명령 치환(`$(...)`, 백틱)을 막으므로 반드시 `notes/` 파일에 쓰고 `--prompt-file`로 넘긴다.
    - 워커 CLI를 직접 실행하지 않는다. 직접 인자를 정해야 할 때만 `steward worker run --cli <cli> --dir <worktree 경로> -- <cli> <인자...>`를 쓴다. 인자는 CLI별 허용 목록(README `worker run`의 "옵션 허용 목록")에 있는 옵션만 받는다. 권한·샌드박스·설정·프로필·플러그인·MCP를 바꾸는 옵션(`--yolo`, `-c/--config`, `-p/--profile`, `--settings`, `--plugin-dir`, `--mcp-config`, `--permission-mode bypassPermissions`, `--sandbox danger-full-access` 등)과 `--add-dir`, CLI 하위 명령(`mcp`·`login` 등)과 하위 명령 이름 모양의 한 단어 영문 지시문은 거부된다(두 단어 이상으로 쓴다). 설정 `workerWritableDirs`의 폴더는 steward가 허용한다(`worker run`은 `--writable-dirs`를 붙일 때만). codex의 git 쓰기 경로도 같은 방식이다(`--git-dirs`).

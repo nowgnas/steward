@@ -12,7 +12,6 @@ import (
 // 프리셋 터미널 앱 경로. 프리셋 terminal(Terminal.app)은 macOS에 늘 있어 확인하지 않는다.
 const (
 	GhosttyApp = "/Applications/Ghostty.app"
-	RexApp     = "/Applications/Rex Beta.app"
 )
 
 // TerminalCustomName은 설정 terminal.command(사용자 템플릿)를 고른 경우의 표시 이름이다.
@@ -29,48 +28,47 @@ type TerminalChoice struct {
 // MacOnly는 macOS에서만 쓸 수 있는 프리셋(osascript·open)인지 본다. 사용자 템플릿은 OS를 가리지 않는다.
 func (c TerminalChoice) MacOnly() bool { return c.Preset != "" }
 
-// ChooseTerminal은 env(STEWARD_TERMINAL, 프리셋 이름)와 설정 terminal로 터미널을 고른다.
-// env가 있으면 설정보다 우선한다. 둘 다 없으면 기본 프리셋(macOS Terminal.app)이다.
-// 고른 프리셋의 앱이 설치되지 않았으면 오류다(다른 앱으로 몰래 바꾸지 않는다).
-func ChooseTerminal(env string, t config.Terminal, exists func(string) bool) (TerminalChoice, error) {
-	preset := t.Preset
-	switch {
-	case env != "":
-		if !config.IsTerminalPreset(env) {
-			return TerminalChoice{}, fmt.Errorf("%w: STEWARD_TERMINAL=%q (가능한 값: %s)", ErrStartUnsupported, env,
-				strings.Join(config.TerminalPresets(), ", "))
+// ChooseTerminal은 옵션 > 환경 변수 > 설정 기본값 > Terminal.app 순서로 고른다.
+func ChooseTerminal(selected, env string, t config.Terminal, terminals map[string]config.Terminal, exists func(string) bool) (TerminalChoice, error) {
+	if selected == "" {
+		selected = env
+	}
+	if selected != "" {
+		t = config.Terminal{Preset: selected}
+	}
+	name := t.Preset
+	if name == "" && len(t.Command) == 0 {
+		name = config.DefaultTerminalPreset
+		t.Preset = name
+	}
+	if named, ok := terminals[name]; ok {
+		t = named
+	}
+	if len(t.Command) > 0 {
+		if name == "" {
+			name = TerminalCustomName
 		}
-		preset = env
-	case len(t.Command) > 0:
-		return TerminalChoice{Name: TerminalCustomName, Command: append([]string(nil), t.Command...)}, nil
+		return TerminalChoice{Name: name, Command: append([]string(nil), t.Command...)}, nil
 	}
-	if preset == "" {
-		preset = config.DefaultTerminalPreset
+	if !config.IsTerminalPreset(t.Preset) {
+		return TerminalChoice{}, fmt.Errorf("%w: 정의되지 않은 터미널: %q (steward terminal list로 확인하세요)", ErrStartUnsupported, name)
 	}
-	app := ""
-	switch preset {
-	case config.TerminalPresetGhostty:
-		app = GhosttyApp
-	case config.TerminalPresetRex:
-		app = RexApp
+	if t.Preset == config.TerminalPresetGhostty && !exists(GhosttyApp) {
+		return TerminalChoice{}, fmt.Errorf("터미널 앱이 없습니다: %s (설정 terminal이나 --terminal로 다른 터미널을 고르세요)", GhosttyApp)
 	}
-	if app != "" && !exists(app) {
-		return TerminalChoice{}, fmt.Errorf("터미널 앱이 없습니다: %s (설정 terminal이나 STEWARD_TERMINAL로 다른 터미널을 고르세요)", app)
-	}
-	return TerminalChoice{Name: preset, Preset: preset}, nil
+	return TerminalChoice{Name: name, Preset: t.Preset}, nil
 }
 
 // TerminalLauncher는 새 탭(창)에서 dir을 작업 폴더로 셸 명령 cmd를 실행하는 명령이다. name은 탭 제목이다.
 //
 //   - terminal(Terminal.app): AppleScript `do script`로 새 창에서 `cd <dir> && /bin/zsh -lic <cmd>`
 //   - ghostty: `open -na Ghostty.app --args ... -e /bin/zsh -lic <cmd>`
-//   - rex: AppleScript `new session ... running <cmd>`
 //   - 사용자 템플릿: 각 인자의 {dir}·{command}·{title}을 한 번에 바꾼다(값 안의 자리표시자는 다시 바꾸지 않음).
 //     셸을 거치지 않으므로 {command}를 셸로 넘기는 것은 템플릿이 정한다(예: "/bin/zsh", "-lic", "{command}").
 func TerminalLauncher(c TerminalChoice, name, dir, cmd string) []string {
 	if len(c.Command) > 0 {
 		r := strings.NewReplacer(config.TerminalPlaceholderDir, dir, config.TerminalPlaceholderCommand, cmd,
-			config.TerminalPlaceholderTitle, name)
+			config.TerminalPlaceholderTitle, name, config.TerminalPlaceholderCmd, cmd)
 		out := make([]string, len(c.Command))
 		for i, a := range c.Command {
 			out[i] = r.Replace(a)
@@ -78,12 +76,6 @@ func TerminalLauncher(c TerminalChoice, name, dir, cmd string) []string {
 		return out
 	}
 	switch c.Preset {
-	case config.TerminalPresetRex:
-		script := "tell application \"Rex Beta\"\n" +
-			"  activate\n" +
-			"  set s to new session named " + appleQuote(name) + " at " + appleQuote(dir) + " running " + appleQuote(cmd) + "\n" +
-			"end tell"
-		return []string{"osascript", "-e", script}
 	case config.TerminalPresetGhostty:
 		return []string{"open", "-na", GhosttyApp, "--args", "--title=" + name, "--working-directory=" + dir, "-e", "/bin/zsh", "-lic", cmd}
 	}

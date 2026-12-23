@@ -37,6 +37,8 @@ func TestStewardOpenWorker(t *testing.T) {
 		{[]string{"worker", "job", "--prompt-file", "/s/notes/a b.md"}, "[worker][start][job][--prompt-file][/s/notes/a b.md][--mode][terminal]\n"},
 		{[]string{"worker", "job", "--dry-run", "--prompt-file=/s/notes/x.md"}, "[worker][start][job][--prompt-file][/s/notes/x.md][--mode][terminal][--dry-run]\n"},
 		{[]string{"worker", "job", "--prompt-file", "job/task.md"}, "[worker][start][job][--prompt-file][job/task.md][--mode][terminal]\n"},
+		{[]string{"worker", "job", "--terminal", "mine", "--prompt-file", "job/task.md"}, "[worker][start][job][--prompt-file][job/task.md][--mode][terminal][--terminal][mine]\n"},
+		{[]string{"--terminal=mine", "worker", "job", "--prompt-file", "job/task.md"}, "[worker][start][job][--prompt-file][job/task.md][--mode][terminal][--terminal][mine]\n"},
 		{[]string{"worker", "job", "--prompt-file=notes/job/task.md"}, "[worker][start][job][--prompt-file][notes/job/task.md][--mode][terminal]\n"},
 		{[]string{"worker", "job", "--prompt-file", "~/notes/job/task.md"}, "[worker][start][job][--prompt-file][~/notes/job/task.md][--mode][terminal]\n"},
 	} {
@@ -49,6 +51,8 @@ func TestStewardOpenWorker(t *testing.T) {
 		{"worker", "job", "codex"},
 		{"worker", "Bad_Slug", "--prompt-file", "/x"},
 		{"worker", "job", "--prompt-file"},
+		{"worker", "job", "--prompt-file", "job/task.md", "--terminal"},
+		{"worker", "job", "--prompt-file", "job/task.md", "--terminal="},
 	} {
 		out, err := run(args...)
 		if err == nil || !strings.Contains(out, "steward-open:") || strings.Contains(out, "[start]") {
@@ -105,6 +109,15 @@ printf '%s\0' '`+term+`' "$4" "$6" "" "$8"`)
 		"[steward-status][" + repo + "][][steward status --watch]\n"
 	if string(data) != want {
 		t.Fatalf("실행한 명령:\n%s\nwant:\n%s", data, want)
+	}
+	// 관리 세션·대시보드 경로도 이름을 launcher에 인자로 넘긴다.
+	writeScript(t, bin, "steward", `[ "$1 $2 $3 $4 $5 $7 $9" = "terminal launcher --terminal mine --title --dir --" ] || { echo "bad: $*" >&2; exit 2; }
+printf '%s\0' '`+term+`' "$6" "$8" "" "${10}"`)
+	if out, err := run("status", repo, "--terminal", "mine"); err != nil {
+		t.Fatalf("터미널 이름 전달: %v %s", err, out)
+	}
+	if out, err := run("--terminal=mine", repo); err != nil {
+		t.Fatalf("관리 세션 터미널 이름 전달: %v %s", err, out)
 	}
 
 	// steward가 실패하면 아무것도 실행하지 않고 멈춘다.

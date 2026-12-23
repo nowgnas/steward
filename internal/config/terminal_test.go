@@ -35,14 +35,14 @@ func TestTerminalSettings(t *testing.T) {
 	}
 
 	bad := map[string]string{
-		`{"terminal": "iterm"}`:                                              "모르는 프리셋",
-		`{"terminal": "Ghostty"}`:                                            "모르는 프리셋",
+		`{"terminal": "iterm"}`:                                              "정의되지 않은 터미널",
+		`{"terminal": "Ghostty"}`:                                            "정의되지 않은 터미널",
 		`{"terminal": 3}`:                                                    "terminal은",
 		`{"terminal": ["kitty", "{command}"]}`:                               "terminal은",
 		`{"terminal": {"command": []}}`:                                      "비어 있습니다",
 		`{"terminal": {"command": ["kitty"]}}`:                               "{command}",
 		`{"terminal": {"command": ["kitty", "{dir}"]}}`:                      "{command}",
-		`{"terminal": {"command": ["kitty", "{cmd}", "{command}"]}}`:         "모르는 자리표시자",
+		`{"terminal": {"command": ["kitty", "{unknown}", "{command}"]}}`:     "모르는 자리표시자",
 		`{"terminal": {"command": ["", "{command}"]}}`:                       "실행 파일",
 		`{"terminal": {"command": ["-e", "{command}"]}}`:                     "'-'",
 		`{"terminal": {"command": ["{command}"]}}`:                           "자리표시자를 쓸 수 없습니다",
@@ -74,5 +74,50 @@ func TestTerminalJSONRoundTrip(t *testing.T) {
 	var null Terminal
 	if err := json.Unmarshal([]byte("null"), &null); err != nil || !null.IsZero() {
 		t.Errorf("null: %+v %v", null, err)
+	}
+}
+
+func TestNamedTerminals(t *testing.T) {
+	setEnv(t, t.TempDir())
+	writeConfig(t, `{"terminal":"mine","terminals":{"mine":{"command":["my-terminal","{dir}","{cmd}"]},"gh":"ghostty"}}`)
+	cfg, err := Load()
+	if err != nil || cfg.Terminal.Preset != "mine" || cfg.Terminals["gh"].Preset != "ghostty" {
+		t.Fatalf("이름 설정: %+v, %v", cfg, err)
+	}
+	for _, body := range []string{
+		`{"terminals":{"mine":"missing"}}`,
+		`{"terminals":{"mine":"mine"}}`,
+		`{"terminals":{"mine":null}}`,
+		`{"terminals":{"mine":{"command":["my-terminal","{typo}"]}}}`,
+		`{"terminals":{"terminal":"ghostty"}}`,
+		`{"terminals":{"":"terminal"}}`,
+	} {
+		writeConfig(t, body)
+		if _, err := Load(); err == nil {
+			t.Errorf("잘못된 terminals를 허용함: %s", body)
+		}
+	}
+}
+
+func TestRemovedTerminalWarning(t *testing.T) {
+	setEnv(t, t.TempDir())
+	for _, body := range []string{`{"terminal":"rex"}`, `{}`} {
+		writeConfig(t, body)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := ""
+		if cfg.Terminal.IsZero() {
+			env = "rex"
+		}
+		if warning := cfg.TerminalWarning(env); !strings.Contains(warning, "terminals") || !strings.Contains(warning, "command") {
+			t.Fatalf("이전 설정 안내 누락: %q", warning)
+		}
+	}
+	writeConfig(t, `{"terminal":"rex","terminals":{"rex":{"command":["my-terminal","{cmd}"]}}}`)
+	cfg, err := Load()
+	if err != nil || cfg.TerminalWarning("rex") != "" {
+		t.Fatalf("직접 정의하면 경고 없음: %v %q", err, cfg.TerminalWarning("rex"))
 	}
 }

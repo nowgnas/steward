@@ -184,7 +184,7 @@ func TestWorkerStartWritableDirsRejectsOverlap(t *testing.T) {
 }
 
 // TestWorkerRunWritableDirs는 worker run --writable-dirs가 실행 직전에 설정 workerWritableDirs를 풀어 덧붙이고,
-// 이전 이름 --forge-state도 같은 동작(안내 한 줄)이며, 사용자가 직접 넘긴 --add-dir는 여전히 거부하는지 확인한다.
+// 사용자가 직접 넘긴 --add-dir는 여전히 거부하는지 확인한다.
 func TestWorkerRunWritableDirs(t *testing.T) {
 	wt, bin := workerEnv(t)
 	extra := t.TempDir()
@@ -203,10 +203,10 @@ func TestWorkerRunWritableDirs(t *testing.T) {
 	if code != exitOK || out != want {
 		t.Fatalf("code=%d stderr=%q out=%q want %q", code, stderr, out, want)
 	}
-	// 이전 이름 --forge-state는 같은 동작에 안내 한 줄을 남긴다.
+	// 제거한 별칭은 사용법 오류다.
 	code, out, stderr = run("--forge-state", "--", "claude", "--model", "m", "지시문")
-	if code != exitOK || out != want || !strings.Contains(stderr, "--forge-state는 --writable-dirs로 바뀌었습니다") {
-		t.Fatalf("--forge-state: code=%d stderr=%q out=%q", code, stderr, out)
+	if code != exitUsage || out != "" {
+		t.Fatalf("제거한 별칭: code=%d stderr=%q out=%q", code, stderr, out)
 	}
 	// --writable-dirs가 없으면 덧붙이지 않는다.
 	if code, out, _ := run("--", "claude", "작업 지시"); code != exitOK || strings.Contains(out, "--add-dir") {
@@ -389,10 +389,8 @@ func TestWorkerStartDryRun(t *testing.T) {
 			"실행기:    osascript -e ",
 			`tell application "Terminal"`,
 		}},
-		{"codex terminal 설정 rex", "", `{"terminal": "rex"}`, all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-			"모드:      terminal (rex)",
-			"실행기:    osascript -e ",
-			"Rex Beta",
+		{"codex terminal 이름 선택", "ghostty", `{"terminal":"terminal","terminals":{"mine":{"command":["my-terminal","{cmd}"]}}}`, all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--terminal", "mine", "--dry-run"}, []string{
+			"모드:      terminal (mine)", "실행기:    my-terminal ",
 		}},
 		{"claude terminal STEWARD_TERMINAL=ghostty", "ghostty", `{"terminal": "rex"}`, onlyGhostty, []string{"job2", "--dry-run", "--prompt-file", prompt, "--mode", "terminal"}, []string{
 			"모드:      terminal (ghostty)",
