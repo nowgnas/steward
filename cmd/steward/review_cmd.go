@@ -13,6 +13,7 @@ import (
 	"github.com/nowgnas/steward/internal/review"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/status"
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
@@ -299,29 +300,38 @@ func (a app) reviewDismiss(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	events, err := state.Open(cfg.StateDir).ListEvents(0)
+	store := state.Open(cfg.StateDir)
+	events, err := store.ListEvents(0)
 	if err != nil {
 		return a.fail(err)
 	}
-	var last *state.Event
-	for i := range events {
-		switch events[i].Type {
-		case state.EventReviewPassed, state.EventReviewFailed, state.EventReviewUnknown:
-			if events[i].Slug == *slug {
-				last = &events[i]
-			}
-		}
+	workers, err := store.ListWorkers()
+	if err != nil {
+		return a.fail(err)
 	}
-	if last == nil || last.Type == state.EventReviewPassed {
+	gate, ok := status.GateFor(events, workers, *slug, a.clock())
+	if !ok {
 		return a.fail(fmt.Errorf("%s에 닫을 리뷰 게이트 불통과·판단 불가 판정이 없습니다(마지막 판정이 통과이거나 기록이 없음)", *slug))
 	}
-	a.recordEvent(cfg, state.Event{Type: state.EventReviewDismissed, Slug: *slug, Detail: why})
-	result := "failed"
-	if last.Type == state.EventReviewUnknown {
-		result = "unknown"
+	if !gate.Open() {
+		// 이미 닫힌 판정을 다시 닫으면 처음 남긴 사유나 닫힌 이유(worker_done 등)가 바뀌므로 받지 않는다.
+		closed := gate.Closed
+		if gate.Reason != "" {
+			closed += ": " + gate.Reason
+		}
+		return a.fail(fmt.Errorf("%s의 마지막 리뷰 게이트 판정은 이미 닫혀 있습니다(%s). 새 판정이 나오면 다시 닫을 수 있습니다", *slug, closed))
 	}
+	// 이 이벤트가 dismiss의 유일한 기록이므로 recordEvent(실패해도 경고만)가 아니라 실패하면 명령도 실패한다.
+	appendEvent := a.appendEvent
+	if appendEvent == nil {
+		appendEvent = store.AppendEvent
+	}
+	if err := appendEvent(state.Event{Type: state.EventReviewDismissed, At: a.clock(), Slug: *slug, Detail: why}); err != nil {
+		return a.fail(fmt.Errorf("dismiss를 기록하지 못했습니다(판정은 그대로 열려 있음): %w", err))
+	}
+	result := gate.Result
 	if *asJSON {
-		return a.writeJSON(reviewDismissOutput{Version: route.OutputVersion, Slug: *slug, Result: result, At: last.At, Reason: why})
+		return a.writeJSON(reviewDismissOutput{Version: route.OutputVersion, Slug: *slug, Result: result, At: gate.At, Reason: why})
 	}
 	fmt.Fprintf(a.stdout, "%s의 리뷰 게이트 %s 판정을 재리뷰하지 않기로 기록했습니다(통과로 바꾸지 않음): %s\n", *slug,
 		map[string]string{"failed": "불통과", "unknown": "판단 불가"}[result], why)

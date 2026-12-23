@@ -47,7 +47,8 @@ func (g ReviewGate) Open() bool { return g.Closed == GateOpen }
 //   - review dismiss(사람의 명시적 결정): dismissed
 //   - 판정 뒤 worker remove 이벤트가 있고, 지금 같은 slug 워커 기록이 그 뒤에 새로 만들어짐(slug 재사용): superseded
 //   - 판정 뒤 worker remove 이벤트가 있고 지금 워커 기록이 없음: worker_removed
-//   - 워커가 판정 뒤 done이 됨(판정 시각 이후 done으로 갱신): worker_done
+//   - 워커가 판정 뒤 done이 됨(판정 뒤 worker update로 done으로 바뀐 이벤트가 있고 지금도 done): worker_done.
+//     done인 채 메모 등으로 갱신 시각만 바뀐 것은 done 전환으로 보지 않는다.
 //
 // 그 밖에 워커 기록이 있으면(활성 작업) 시간이 지나도 열린 채로 둔다. 기록 생성 시각만으로 slug 재사용을
 // 판단하지 않는다(review check를 워커 등록 전에 했을 수 있어 활성 경고를 숨길 수 있음). 워커 기록도 정리
@@ -58,6 +59,7 @@ func reviewGates(events []state.Event, workers []Worker, now time.Time) []Review
 		verdict   *state.Event
 		dismissed *state.Event
 		removed   *state.Event
+		done      *state.Event // 판정 뒤 done으로 바뀐 worker_updated 이벤트
 	}
 	bySlug := map[string]*slugEvents{}
 	var order []string
@@ -79,10 +81,15 @@ func reviewGates(events []state.Event, workers []Worker, now time.Time) []Review
 		case state.EventReviewPassed, state.EventReviewFailed, state.EventReviewUnknown:
 			se := get(e.Slug)
 			// 새 판정이 나오면 그 전의 결정·정리는 이 판정과 상관없다.
-			se.verdict, se.dismissed, se.removed = e, nil, nil
+			se.verdict, se.dismissed, se.removed, se.done = e, nil, nil, nil
 		case state.EventReviewDismissed:
 			if se, ok := bySlug[e.Slug]; ok && se.verdict != nil {
 				se.dismissed = e
+			}
+		case state.EventWorkerUpdated:
+			// Detail은 상태가 실제로 바뀐 경우에만 채워진다("Running → Done"). 같은 상태로의 갱신은 전환이 아니다.
+			if se, ok := bySlug[e.Slug]; ok && se.verdict != nil && e.Status == worker.StatusDone && e.Detail != "" {
+				se.done = e
 			}
 		case state.EventWorkerRemoved:
 			if se, ok := bySlug[e.Slug]; ok && se.verdict != nil {
@@ -117,8 +124,8 @@ func reviewGates(events []state.Event, workers []Worker, now time.Time) []Review
 			g.Reason = se.dismissed.Detail
 		case hasWorker && se.removed != nil && !w.CreatedAt.Before(se.removed.At):
 			closeAt(GateSuperseded, w.CreatedAt)
-		case hasWorker && w.Status == worker.StatusDone && !w.UpdatedAt.Before(v.At):
-			closeAt(GateWorkerDone, w.UpdatedAt)
+		case hasWorker && w.Status == worker.StatusDone && se.done != nil:
+			closeAt(GateWorkerDone, se.done.At)
 		case hasWorker:
 			// 활성 작업(또는 판정 뒤 done이 아닌 워커): 열린 채로 둔다.
 		case se.removed != nil:
@@ -129,4 +136,19 @@ func reviewGates(events []state.Event, workers []Worker, now time.Time) []Review
 		out = append(out, g)
 	}
 	return out
+}
+
+// GateFor는 slug 하나의 리뷰 게이트 현재 상태를 status와 같은 규칙으로 돌려준다(review dismiss가 쓴다).
+// 마지막 판정이 통과이거나 판정이 없으면 ok=false다.
+func GateFor(events []state.Event, workers []state.Worker, slug string, now time.Time) (ReviewGate, bool) {
+	ws := make([]Worker, 0, len(workers))
+	for _, w := range workers {
+		ws = append(ws, Worker{Slug: w.Slug, Status: w.Status, CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt})
+	}
+	for _, g := range reviewGates(events, ws, now) {
+		if g.Slug == slug {
+			return g, true
+		}
+	}
+	return ReviewGate{}, false
 }

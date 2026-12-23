@@ -26,6 +26,9 @@ func ago(d time.Duration) time.Time { return now.Add(-d) }
 func TestReviewGates(t *testing.T) {
 	const slug = "job"
 	ev := func(d time.Duration, typ string) state.Event { return state.Event{At: ago(d), Type: typ, Slug: slug} }
+	toDone := func(d time.Duration) state.Event {
+		return state.Event{At: ago(d), Type: state.EventWorkerUpdated, Slug: slug, Status: "done", Detail: "Human review → Done"}
+	}
 	cases := []gateCase{
 		{
 			name:   "활성 워커의 불통과는 하루가 지나도 열림",
@@ -47,20 +50,34 @@ func TestReviewGates(t *testing.T) {
 		},
 		{
 			name:   "판정 뒤 done이 된 워커는 닫힘(통과로 바뀌지 않음)",
-			events: []state.Event{ev(3*time.Hour, state.EventReviewFailed)},
+			events: []state.Event{ev(3*time.Hour, state.EventReviewFailed), toDone(time.Hour)},
 			worker: &Worker{Slug: slug, Status: "done", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(time.Hour)},
 			closed: GateWorkerDone, result: GateFailed,
 		},
 		{
 			name:   "done 뒤에 다시 한 review check가 불통과면 열림",
-			events: []state.Event{ev(time.Hour, state.EventReviewFailed)},
+			events: []state.Event{toDone(3 * time.Hour), ev(time.Hour, state.EventReviewFailed)},
 			worker: &Worker{Slug: slug, Status: "done", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(3 * time.Hour)},
+			closed: GateOpen, result: GateFailed,
+		},
+		{
+			name: "done인 채 판정 뒤 갱신 시각만 바뀌면(같은 상태 update) done 전환이 아니라 열림",
+			events: []state.Event{toDone(3 * time.Hour), ev(2*time.Hour, state.EventReviewFailed),
+				{At: ago(time.Hour), Type: state.EventWorkerUpdated, Slug: slug, Status: "done"}},
+			worker: &Worker{Slug: slug, Status: "done", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(time.Hour)},
+			closed: GateOpen, result: GateFailed,
+		},
+		{
+			name: "판정 뒤 done이 됐다가 다시 진행으로 돌리면 열림",
+			events: []state.Event{ev(3*time.Hour, state.EventReviewFailed), toDone(2 * time.Hour),
+				{At: ago(time.Hour), Type: state.EventWorkerUpdated, Slug: slug, Status: "running", Detail: "Done → Running"}},
+			worker: &Worker{Slug: slug, Status: "running", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(time.Hour)},
 			closed: GateOpen, result: GateFailed,
 		},
 		{
 			name: "submodule-filter: 불통과 → done → 기록 삭제",
 			events: []state.Event{ev(6*time.Hour, state.EventWorkerAdded), ev(5*time.Hour, state.EventReviewFailed),
-				{At: ago(4 * time.Hour), Type: state.EventWorkerUpdated, Slug: slug, Status: "done"}, ev(time.Hour, state.EventWorkerRemoved)},
+				toDone(4 * time.Hour), ev(time.Hour, state.EventWorkerRemoved)},
 			closed: GateWorkerRemoved, result: GateFailed,
 		},
 		{
@@ -157,6 +174,7 @@ func TestReviewGateAttentionViews(t *testing.T) {
 	for _, e := range []state.Event{
 		{At: ago(30 * time.Hour), Type: state.EventReviewFailed, Slug: "active"},
 		{At: ago(2 * time.Hour), Type: state.EventReviewFailed, Slug: "shipped"},
+		{At: ago(time.Hour), Type: state.EventWorkerUpdated, Slug: "shipped", Status: "done", Detail: "Running → Done"},
 		{At: ago(3 * time.Hour), Type: state.EventReviewUnknown, Slug: "gone"},
 		{At: ago(2 * time.Hour), Type: state.EventWorkerRemoved, Slug: "gone"},
 	} {

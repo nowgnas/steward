@@ -233,12 +233,13 @@ Attention은 지금 조치할 일만 보여 줍니다. slug별 마지막 `review
 | --- | --- | --- |
 | 같은 slug에 통과 판정 | 빠짐 | (목록에 없음) |
 | 워커 기록이 있고 done이 아님(활성 작업) | 올림(시간이 지나도 유지) | `""` |
-| 워커가 판정 뒤 done이 됨 | 빠짐 | `worker_done` |
+| 판정 뒤 `worker update --status done`으로 done이 됐고 지금도 done | 빠짐 | `worker_done` |
 | `worker remove`로 기록을 지움 | 빠짐 | `worker_removed` |
 | 지운 뒤 같은 slug로 새 워커를 만듦 | 빠짐(이전 작업의 판정을 새 작업에 붙이지 않음) | `superseded` |
 | 사람이 `steward review dismiss --slug <slug> --reason <사유>`로 재리뷰하지 않기로 정함 | 빠짐 | `dismissed`(사유는 `reason`) |
 | 워커 기록도 정리 이벤트도 없음(등록 없이 `review check`만 쓴 경우·예전 데이터) | 판정 뒤 24시간 동안만 올림 | `""`, 지나면 `expired` |
 
+- done 전환은 상태가 실제로 바뀐 `worker_updated` 이벤트로 봅니다. 이미 done인 워커를 같은 상태로 갱신(메모 등)해 갱신 시각만 바뀐 것은 done 전환이 아닙니다.
 - 판정 뒤 같은 slug에 새 불통과·판단 불가가 나오면 그 판정을 새로 봅니다(그 전의 dismiss·done은 적용하지 않음). done 뒤에 다시 한 `review check`가 불통과면 다시 올립니다.
 - 워커 기록 생성 시각만으로는 slug 재사용으로 보지 않습니다(워커 등록 전에 `review check`를 했을 수 있어 활성 경고를 숨기게 되므로). 재사용은 판정 뒤 `worker remove` 이벤트와 그 뒤에 만든 기록으로만 봅니다.
 - 24시간 안에 닫힌 판정은 Attention 아래에 `Review gates closed without passing: <slug> (failed, worker done) · …` 한 줄로 보입니다. Attention 수(`status --compact`의 `attention N`, `--json`, `--watch`)에는 들지 않습니다.
@@ -466,7 +467,7 @@ steward review dismiss --slug fix-login --reason "사용자가 직접 리뷰하�
 - **통과 조건:** 리뷰 모델이 기록된 **모든** 구현 모델과 다른 계열(`vendor`)이고, 구현 모델 중 가장 높은 등급(`tier`) 이상일 때만 통과합니다.
 - **불통과:** 같은 계열이거나 등급이 낮으면 종료 코드 5입니다. 이런 확실한 위반이 있으면 등급표에 없는 모델이 섞여 있어도 5입니다.
 - **판단 불가:** 위반은 없지만 리뷰 모델이나 구현 모델이 등급표에 없으면 종료 코드 4입니다.
-- **dismiss:** 마지막 판정이 불통과·판단 불가일 때만 쓸 수 있고, 사람이 재리뷰하지 않기로 정한 것을 사유(100자 이하, 경로·비밀은 넣지 마세요)와 함께 `review_dismissed` 이벤트로 남깁니다. 판정을 통과로 바꾸지 않습니다. `status` Attention에서는 빠지고 `--json`의 `reviewGates`에 `dismissed`로 남습니다.
+- **dismiss:** 마지막 판정이 불통과·판단 불가이고 아직 열려 있을 때만 쓸 수 있습니다(이미 dismiss했거나 done·삭제로 닫힌 판정은 실행 오류 1, 처음 사유가 바뀌지 않음). 기록에 실패하면 실행 오류(1)이고 판정은 열린 채입니다. dismiss는 사람이 재리뷰하지 않기로 정한 것을 사유(100자 이하, 경로·비밀은 넣지 마세요)와 함께 `review_dismissed` 이벤트로 남깁니다. 판정을 통과로 바꾸지 않습니다. `status` Attention에서는 빠지고 `--json`의 `reviewGates`에 `dismissed`로 남습니다.
 - **기록:** 기록할 때 alias를 정식 이름으로 바꿉니다. 같은 CLI·모델은 한 번만 남습니다. `--new`는 이전 기록을 보관(`archived`)하고 새로 시작합니다. 같은 slug를 다른 작업에 다시 쓸 때 씁니다. 기록이 없는 slug를 `check`하면 실행 오류(1)입니다.
 - **기본 등급표(초안):**
 

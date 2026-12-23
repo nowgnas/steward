@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -84,6 +86,13 @@ func TestReviewDismiss(t *testing.T) {
 	if len(att) != 0 || closed["job"] != "dismissed|사용자가 리뷰를 직접 하기로 함" {
 		t.Fatalf("dismiss 뒤: attention=%v gates=%v", att, closed)
 	}
+	// 이미 닫힌 판정은 다시 닫지 않는다(처음 사유가 바뀌지 않음).
+	if code, _, stderr := runAt(later.Add(time.Minute), "review", "dismiss", "--slug", "job", "--reason", "다른 사유"); code != exitError || !strings.Contains(stderr, "이미 닫혀") {
+		t.Fatalf("두 번째 dismiss: %d %q", code, stderr)
+	}
+	if _, closed := statusGates(t, later.Add(time.Minute)); closed["job"] != "dismissed|사용자가 리뷰를 직접 하기로 함" {
+		t.Fatalf("사유가 바뀜: %v", closed)
+	}
 	// 새 불통과는 다시 Attention에 오른다.
 	if code, _, _ := runAt(later.Add(2*time.Minute), "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet"); code != exitCheckFail {
 		t.Fatal("두 번째 check")
@@ -142,5 +151,40 @@ func TestWorkerDoneRemoveKeepsWorktree(t *testing.T) {
 	}
 	if out, err := exec.Command("git", "-C", wt, "status", "--porcelain").Output(); err != nil || !strings.Contains(string(out), "uncommitted.txt") {
 		t.Fatalf("worktree가 남아야 함: %v %q", err, out)
+	}
+}
+
+// TestReviewDismissAppendFailure는 dismiss 이벤트를 기록하지 못하면 명령이 실패하고 성공 출력을 내지 않는지 본다.
+func TestReviewDismissAppendFailure(t *testing.T) {
+	workerEnv(t)
+	runAt(fixedNow, "worker", "add", "job", "--cli", "claude")
+	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus")
+	runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet")
+	for _, asJSON := range []bool{false, true} {
+		var stdout, stderr bytes.Buffer
+		a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, now: func() time.Time { return fixedNow.Add(time.Minute) },
+			appendEvent: func(state.Event) error { return errors.New("disk full") }}
+		args := []string{"review", "dismiss", "--slug", "job", "--reason", "x"}
+		if asJSON {
+			args = append(args, "--json")
+		}
+		if code := a.run(args); code != exitError || stdout.Len() != 0 || !strings.Contains(stderr.String(), "disk full") {
+			t.Fatalf("json=%v: code=%d stdout=%q stderr=%q", asJSON, code, stdout.String(), stderr.String())
+		}
+	}
+	if att, _ := statusGates(t, fixedNow.Add(2*time.Minute)); strings.Join(att, ",") != "job" {
+		t.Fatalf("기록 실패면 열린 채여야 함: %v", att)
+	}
+}
+
+// TestReviewDismissRejectsClosedByDone은 판정 뒤 done으로 닫힌 판정을 dismiss로 덮어쓰지 않는지 본다.
+func TestReviewDismissRejectsClosedByDone(t *testing.T) {
+	workerEnv(t)
+	runAt(fixedNow, "worker", "add", "job", "--cli", "claude")
+	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus")
+	runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet")
+	runAt(fixedNow.Add(time.Minute), "worker", "update", "job", "--status", "done")
+	if code, _, stderr := runAt(fixedNow.Add(2*time.Minute), "review", "dismiss", "--slug", "job", "--reason", "x"); code != exitError || !strings.Contains(stderr, "worker_done") {
+		t.Fatalf("done으로 닫힌 판정 dismiss: %d %q", code, stderr)
 	}
 }

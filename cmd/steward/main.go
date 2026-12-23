@@ -132,6 +132,8 @@ type app struct {
 	termHeight func() int
 	// openIDE는 status --watch의 o 메뉴가 worktree를 IDE로 여는 함수다(nil이면 status.IDELauncher{}.Open).
 	openIDE func(ide status.IDE, path string) error
+	// appendEvent는 실패하면 명령도 실패해야 하는 이벤트(review dismiss)를 기록한다(nil이면 상태 폴더에 기록).
+	appendEvent func(state.Event) error
 }
 
 func (a app) clock() time.Time {
