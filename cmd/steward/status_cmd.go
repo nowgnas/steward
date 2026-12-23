@@ -30,6 +30,7 @@ func (a app) runStatus(args []string) int {
 	repo := fs.String("repo", "", "")
 	events := fs.Int("events", 10, "")
 	widthArg := fs.Int("width", 0, "")
+	all := fs.Bool("all", false, "")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
 		return a.usage("%s", flagError(err))
@@ -48,6 +49,9 @@ func (a app) runStatus(args []string) int {
 	}
 	if *events < 0 {
 		return a.usage("--events는 0 이상이어야 합니다: %d", *events)
+	}
+	if *all && !*watch {
+		return a.usage("--all은 --watch와 함께 씁니다")
 	}
 	interval := defaultWatchInterval
 	if *intervalArg != "" {
@@ -111,10 +115,27 @@ func (a app) runStatus(args []string) int {
 	// SIGINT·SIGTERM은 프로세스를 바로 끝내지 않고 ctx를 취소해 Watch가 터미널을 되돌린 뒤 끝나게 한다.
 	ctx, stop := signal.NotifyContext(a.context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	opts := status.RenderOptions{Color: color, Watch: true, Interval: interval}
-	err = status.Watch(ctx, a.stdout, interval, tty, func() string {
+	wo := status.WatchOptions{Interval: interval, TTY: tty, ShowDone: *all}
+	// stdout과 stdin이 모두 터미널이면 키 스크롤·Done 접기를 켠다. 아니면 지금처럼 프레임 전체를 그린다.
+	wo.Keys, wo.Raw = a.watchKeys(tty)
+	if wo.Keys != nil {
+		wo.Height = func() int {
+			if a.termHeight != nil {
+				return a.termHeight()
+			}
+			f, _ := a.stdout.(*os.File)
+			return status.TerminalHeight(f)
+		}
+		resize := make(chan os.Signal, 1)
+		signal.Notify(resize, syscall.SIGWINCH)
+		defer signal.Stop(resize)
+		wo.Resize = resize
+	}
+	opts := status.RenderOptions{Color: color, Watch: true, Interval: interval, Keys: wo.Keys != nil}
+	err = status.WatchView(ctx, a.stdout, wo, func(v status.View) string {
 		var b strings.Builder
 		opts.Width = width()
+		opts.HideDone = wo.Keys != nil && !v.ShowDone
 		_ = status.Render(&b, collect(ctx), opts) // strings.Builder 쓰기는 실패하지 않는다
 		return b.String()
 	})
@@ -129,6 +150,22 @@ func (a app) context() context.Context {
 		return a.ctx
 	}
 	return context.Background()
+}
+
+// watchKeys는 status --watch가 키 입력을 받을 수 있으면 입력과 한 글자 모드 전환 함수를 돌려준다.
+// stdout이 터미널(tty)이고 stdin도 터미널일 때만 받는다. 테스트는 a.watchInput으로 입력을 넣는다(모드 전환 없음).
+func (a app) watchKeys(tty bool) (io.Reader, func() (func() error, error)) {
+	if !tty {
+		return nil, nil
+	}
+	if a.watchInput != nil {
+		return a.watchInput, nil
+	}
+	f, ok := a.stdin.(*os.File)
+	if !ok || !worker.IsTerminal(f) {
+		return nil, nil
+	}
+	return f, func() (func() error, error) { return status.RawInput(int(f.Fd())) }
 }
 
 func (a app) isTerminal(w io.Writer) bool {

@@ -74,10 +74,12 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--repo <경로>] [--base <브랜치>] [--json]
   steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
-  steward status [--watch|-w [--interval <기간>]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
+  steward status [--watch|-w [--interval <기간>] [--all]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
   steward repos [--limit <N>] [--json]
                                             확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
                                             --watch: 실시간 대시보드(기본 2s, Ctrl+C로 종료), --compact: 한 줄 요약
+                                            --watch 키(터미널): j/k·↓/↑ 한 줄, space/b 한 화면, g/G 처음/끝, d Done 펼치기, q 종료
+                                            --all: Done 워커를 펼친 채 시작
   steward git [-C <경로>]... <status|diff|log|show|ls-files|rev-parse> [인자...]
                                             저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·
                                             gpg.program·pager·훅·원격 helper)을 끈 채로 git 조회를 실행
@@ -117,6 +119,10 @@ type app struct {
 	goos string
 	// sessionPoll·sessionWait은 codex 세션 id를 찾는 간격과 terminal 탭을 연 뒤 기다리는 최대 시간이다(0이면 기본값).
 	sessionPoll, sessionWait time.Duration
+	// watchInput은 status --watch의 키 입력이다(nil이면 stdin이 터미널일 때 stdin).
+	watchInput io.Reader
+	// termHeight는 status --watch가 쓰는 터미널 행 수다(nil이면 stdout 터미널에서 읽음).
+	termHeight func() int
 }
 
 func (a app) clock() time.Time {
