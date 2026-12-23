@@ -52,7 +52,7 @@ func writeTestConfig(t *testing.T, body string) string {
 
 // TestWorkerStartWritableDirs는 설정 workerWritableDirs의 경로(path·command)를 --add-dir로 덧붙여
 // dry-run에 보이고 headless 실행 명령에도 들어가며, 명령이 실패하면 경고 한 줄만 남기고 그대로 띄우는지 확인한다.
-// 설정이 없으면 아무 명령도 실행하지 않는다(forge 같은 특정 도구를 steward가 스스로 부르지 않음).
+// 설정이 없으면 아무 명령도 실행하지 않는다(tasktool 같은 특정 도구를 steward가 스스로 부르지 않음).
 func TestWorkerStartWritableDirs(t *testing.T) {
 	wt, bin, prompt := startEnv(t)
 	t.Setenv("STEWARD_TERMINAL", "")
@@ -72,8 +72,8 @@ func TestWorkerStartWritableDirs(t *testing.T) {
 	if code != exitOK || stderr != "" || len(ranIn) != 0 || !strings.Contains(out, "쓰기:      없음") {
 		t.Fatalf("설정 없음: code=%d stderr=%q ran=%q\n%s", code, stderr, ranIn, out)
 	}
-	if strings.Contains(out, "forge") {
-		t.Fatalf("forge가 출력에 남음:\n%s", out)
+	if strings.Contains(out, "tasktool") {
+		t.Fatalf("tasktool이 출력에 남음:\n%s", out)
 	}
 
 	writeTestConfig(t, `{"workerWritableDirs": [{"command": ["mytool", "state", "path"]}, {"path": "`+fixedDir+`"}]}`)
@@ -185,7 +185,7 @@ func TestWorkerStartWritableDirsRejectsOverlap(t *testing.T) {
 }
 
 // TestWorkerRunWritableDirs는 worker run --writable-dirs가 실행 직전에 설정 workerWritableDirs를 풀어 덧붙이고,
-// 이전 이름 --forge-state도 같은 동작(안내 한 줄)이며, 사용자가 직접 넘긴 --add-dir는 여전히 거부하는지 확인한다.
+// 사용자가 직접 넘긴 --add-dir는 여전히 거부하는지 확인한다.
 func TestWorkerRunWritableDirs(t *testing.T) {
 	wt, bin := workerEnv(t)
 	extra := t.TempDir()
@@ -204,10 +204,10 @@ func TestWorkerRunWritableDirs(t *testing.T) {
 	if code != exitOK || out != want {
 		t.Fatalf("code=%d stderr=%q out=%q want %q", code, stderr, out, want)
 	}
-	// 이전 이름 --forge-state는 같은 동작에 안내 한 줄을 남긴다.
+	// 제거한 별칭은 사용법 오류다.
 	code, out, stderr = run("--forge-state", "--", "claude", "--model", "m", "지시문")
-	if code != exitOK || out != want || !strings.Contains(stderr, "--forge-state는 --writable-dirs로 바뀌었습니다") {
-		t.Fatalf("--forge-state: code=%d stderr=%q out=%q", code, stderr, out)
+	if code != exitUsage || out != "" {
+		t.Fatalf("제거한 별칭: code=%d stderr=%q out=%q", code, stderr, out)
 	}
 	// --writable-dirs가 없으면 덧붙이지 않는다.
 	if code, out, _ := run("--", "claude", "작업 지시"); code != exitOK || strings.Contains(out, "--add-dir") {
@@ -390,10 +390,8 @@ func TestWorkerStartDryRun(t *testing.T) {
 			"실행기:    osascript -e ",
 			`tell application "Terminal"`,
 		}},
-		{"codex terminal 설정 rex", "", `{"terminal": "rex"}`, all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-			"모드:      terminal (rex)",
-			"실행기:    osascript -e ",
-			"Rex Beta",
+		{"codex terminal 이름 선택", "ghostty", `{"terminal":"terminal","terminals":{"mine":{"command":["my-terminal","{cmd}"]}}}`, all, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--terminal", "mine", "--dry-run"}, []string{
+			"모드:      terminal (mine)", "실행기:    my-terminal ",
 		}},
 		{"claude terminal STEWARD_TERMINAL=ghostty", "ghostty", `{"terminal": "rex"}`, onlyGhostty, []string{"job2", "--dry-run", "--prompt-file", prompt, "--mode", "terminal"}, []string{
 			"모드:      terminal (ghostty)",

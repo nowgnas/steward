@@ -14,7 +14,6 @@ import (
 const (
 	TerminalPresetApp     = "terminal" // macOS 기본 Terminal.app(기본값)
 	TerminalPresetGhostty = "ghostty"  // Ghostty
-	TerminalPresetRex     = "rex"      // Rex Beta
 )
 
 // DefaultTerminalPreset은 설정 terminal이 없을 때 쓰는 프리셋이다.
@@ -22,7 +21,7 @@ const DefaultTerminalPreset = TerminalPresetApp
 
 // TerminalPresets는 알려진 프리셋 이름이다(안내·검사용, 이 순서로 보여 준다).
 func TerminalPresets() []string {
-	return []string{TerminalPresetApp, TerminalPresetGhostty, TerminalPresetRex}
+	return []string{TerminalPresetApp, TerminalPresetGhostty}
 }
 
 // IsTerminalPreset은 name이 알려진 프리셋인지 본다.
@@ -38,12 +37,13 @@ func IsTerminalPreset(name string) bool {
 // 터미널 명령 템플릿의 자리표시자.
 const (
 	TerminalPlaceholderDir     = "{dir}"     // 작업 폴더(worktree·저장소)
+	TerminalPlaceholderCmd     = "{cmd}"     // {command}의 짧은 이름
 	TerminalPlaceholderCommand = "{command}" // 새 탭에서 실행할 셸 명령 한 줄
 	TerminalPlaceholderTitle   = "{title}"   // 탭·창 제목
 )
 
 // Terminal은 worker start --mode terminal과 steward-open이 새 탭(창)을 여는 방법이다.
-// JSON으로는 프리셋 이름 문자열("terminal"·"ghostty"·"rex")이나 명령 템플릿 {"command": [...]}를 받는다.
+// JSON으로는 프리셋 이름 문자열(내장 프리셋 또는 terminals의 이름)이나 명령 템플릿 {"command": [...]}를 받는다.
 // 둘 다 비면 기본 프리셋이다.
 type Terminal struct {
 	// Preset은 프리셋 이름이다.
@@ -101,9 +101,6 @@ func (t Terminal) validate() error {
 		return errors.New("terminal에는 프리셋 이름과 command 중 하나만 적어야 합니다")
 	}
 	if t.Preset != "" {
-		if !IsTerminalPreset(t.Preset) {
-			return fmt.Errorf("terminal: 모르는 프리셋 %q (가능한 값: %s, 또는 {\"command\": [...]})", t.Preset, strings.Join(TerminalPresets(), ", "))
-		}
 		return nil
 	}
 	if t.Command == nil {
@@ -131,10 +128,10 @@ func (t Terminal) validate() error {
 		for _, ph := range terminalPlaceholder.FindAllString(a, -1) {
 			switch ph {
 			case TerminalPlaceholderDir, TerminalPlaceholderTitle:
-			case TerminalPlaceholderCommand:
+			case TerminalPlaceholderCommand, TerminalPlaceholderCmd:
 				hasCommand = true
 			default:
-				return fmt.Errorf("terminal.command[%d]에 모르는 자리표시자 %s가 있습니다(가능한 값: {dir}, {command}, {title})", i, ph)
+				return fmt.Errorf("terminal.command[%d]에 모르는 자리표시자 %s가 있습니다(가능한 값: {dir}, {command}, {cmd}, {title})", i, ph)
 			}
 		}
 	}
@@ -142,4 +139,44 @@ func (t Terminal) validate() error {
 		return errors.New("terminal.command에 실행할 명령 자리표시자 {command}가 없습니다")
 	}
 	return nil
+}
+
+// validateTerminals는 이름별 정의와 기본 터미널 참조를 확인한다.
+func (c Config) validateTerminals() error {
+	for name, t := range c.Terminals {
+		if strings.TrimSpace(name) != name || name == "" || strings.ContainsAny(name, " \t\n\r\x00") || IsTerminalPreset(name) {
+			return fmt.Errorf("terminals: 사용할 수 없는 이름 %q", name)
+		}
+		if err := t.validate(); err != nil {
+			return fmt.Errorf("terminals[%q]: %w", name, err)
+		}
+		if t.IsZero() || (t.Preset != "" && !IsTerminalPreset(t.Preset)) {
+			return fmt.Errorf("terminals[%q]: 프리셋 이름(%s) 또는 명령 템플릿이 필요합니다", name, strings.Join(TerminalPresets(), ", "))
+		}
+	}
+	if err := c.Terminal.validate(); err != nil {
+		return err
+	}
+	name := c.Terminal.Preset
+	if name != "" && !IsTerminalPreset(name) && !legacyTerminal(name) {
+		if _, ok := c.Terminals[name]; !ok {
+			return fmt.Errorf("정의되지 않은 터미널: %q", name)
+		}
+	}
+	return nil
+}
+
+// legacyTerminal은 제거된 프리셋의 이전 설정 안내에만 쓴다.
+func legacyTerminal(name string) bool { return name == "rex" }
+
+// TerminalWarning은 다른 명령을 막지 않고 제거된 프리셋의 설정 이전을 안내한다.
+func (c Config) TerminalWarning(env string) string {
+	for _, name := range []string{c.Terminal.Preset, env} {
+		if legacyTerminal(name) {
+			if _, ok := c.Terminals[name]; !ok {
+				return fmt.Sprintf("이전 터미널 %q 프리셋은 제거되었습니다. 사용하려면 terminals에 같은 이름의 명령 템플릿 {\"command\": [...]}을 정의하세요", name)
+			}
+		}
+	}
+	return ""
 }

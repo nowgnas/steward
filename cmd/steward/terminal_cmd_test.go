@@ -26,6 +26,111 @@ func splitNUL(s string) []string {
 	return strings.Split(strings.TrimSuffix(s, "\x00"), "\x00")
 }
 
+func TestTerminalNamesAndList(t *testing.T) {
+	isolate(t)
+	t.Setenv("STEWARD_TERMINAL", "")
+	writeTestConfig(t, `{"terminal":"mine","terminals":{"mine":{"command":["my-terminal","{dir}","{cmd}"]},"gh":"ghostty"}}`)
+	look := func(name string) (string, error) { return "/usr/bin/" + name, nil }
+	for _, tc := range []struct{ env, flag, executable string }{
+		{"", "", "/usr/bin/my-terminal"},
+		{"gh", "", "/usr/bin/open"},
+		{"gh", "mine", "/usr/bin/my-terminal"},
+	} {
+		t.Setenv("STEWARD_TERMINAL", tc.env)
+		args := []string{"--dir", "/repo", "--", "echo hello"}
+		if tc.flag != "" {
+			args = append([]string{"--terminal", tc.flag}, args...)
+		}
+		code, out, stderr := runTerminalApp("darwin", func(string) bool { return true }, look, args...)
+		argv := splitNUL(out)
+		if code != exitOK || len(argv) == 0 || argv[0] != tc.executable {
+			t.Fatalf("%+v: code=%d out=%q stderr=%q", tc, code, out, stderr)
+		}
+	}
+	code, out, stderr := runApp("", "terminal", "list")
+	if code != exitOK || !strings.Contains(out, "설정 기본값: mine") || !strings.Contains(out, "환경 변수 기본값: gh") || !strings.Contains(out, "terminal (내장 프리셋)") || !strings.Contains(out, "ghostty (내장 프리셋)") || !strings.Contains(out, "gh (ghostty)") || !strings.Contains(out, "mine (command)") {
+		t.Fatalf("목록: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	if code, out, stderr := runTerminalApp("darwin", func(string) bool { return true }, look, "--terminal", "missing", "--dir", "/repo", "--", "x"); code != exitUsage || out != "" || !strings.Contains(stderr, "정의되지 않은 터미널") {
+		t.Fatalf("모르는 이름: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+}
+
+func TestRemovedTerminalDoesNotBlockStatus(t *testing.T) {
+	isolate(t)
+	for _, tc := range []struct{ body, env string }{
+		{`{"terminal":"rex"}`, ""},
+		{`{}`, "rex"},
+	} {
+		writeTestConfig(t, tc.body)
+		t.Setenv("STEWARD_TERMINAL", tc.env)
+		code, out, stderr := runApp("", "status", "--json")
+		if code != exitOK || !strings.HasPrefix(out, "{") || !strings.Contains(stderr, "경고") || !strings.Contains(stderr, "terminals") {
+			t.Fatalf("status: code=%d out=%q stderr=%q", code, out, stderr)
+		}
+		code, out, stderr = runTerminalApp("darwin", func(string) bool { return true }, nil, "--dir", "/repo", "--", "x")
+		if code != exitUsage || out != "" || !strings.Contains(stderr, "정의되지 않은 터미널") || !strings.Contains(stderr, "경고") {
+			t.Fatalf("이전 프리셋 실행: code=%d out=%q stderr=%q", code, out, stderr)
+		}
+	}
+}
+
+func TestRemovedTerminalWarningSkipsHookAndVersion(t *testing.T) {
+	isolate(t)
+	for _, tc := range []struct{ body, env string }{
+		{`{"terminal":"rex"}`, ""},
+		{`{}`, "rex"},
+	} {
+		writeTestConfig(t, tc.body)
+		t.Setenv("STEWARD_TERMINAL", tc.env)
+		for _, args := range [][]string{
+			{"hook", "pre-tool-use"},
+			{"hook", "session-touch"},
+			{"version"},
+			{"--version"},
+		} {
+			code, out, stderr := runApp(`{"tool_name":"Read","tool_input":{"file_path":"/x"}}`, args...)
+			if code != exitOK || stderr != "" {
+				t.Fatalf("%q: code=%d out=%q stderr=%q", args, code, out, stderr)
+			}
+		}
+	}
+}
+
+func TestTerminalListUndefinedDefault(t *testing.T) {
+	isolate(t)
+	t.Setenv("STEWARD_TERMINAL", "")
+	for _, tc := range []struct{ body, want string }{
+		{`{"terminal":"rex"}`, "rex (정의되지 않음)"},
+		{`{"terminal":"rex","terminals":{"rex":{"command":["my-terminal","{cmd}"]}}}`, "rex"},
+		{`{"terminal":{"command":["my-terminal","{cmd}"]}}`, "command"},
+		{`{}`, "terminal"},
+	} {
+		writeTestConfig(t, tc.body)
+		code, out, stderr := runApp("", "terminal", "list")
+		if code != exitOK || !strings.HasPrefix(out, "설정 기본값: "+tc.want+"\n") {
+			t.Fatalf("%s: code=%d out=%q stderr=%q", tc.body, code, out, stderr)
+		}
+	}
+}
+
+func TestEmptyTerminalFlagRejectsFallback(t *testing.T) {
+	isolate(t)
+	writeTestConfig(t, `{"terminal":"mine","terminals":{"mine":{"command":["my-terminal","{cmd}"]}}}`)
+	t.Setenv("STEWARD_TERMINAL", "mine")
+	for _, flag := range [][]string{{"--terminal="}, {"--terminal", ""}} {
+		for _, args := range [][]string{
+			append([]string{"worker", "start", "x", "--prompt-file", "x/task.md", "--mode", "terminal"}, flag...),
+			append(append([]string{"terminal", "launcher"}, flag...), "--dir", "/repo", "--", "x"),
+		} {
+			code, out, stderr := runApp("", args...)
+			if code != exitUsage || out != "" || !strings.Contains(stderr, "--terminal에 이름이 필요합니다") {
+				t.Fatalf("%q: code=%d out=%q stderr=%q", args, code, out, stderr)
+			}
+		}
+	}
+}
+
 // TestTerminalLauncherCommand는 terminal launcher가 설정 terminal(프리셋·템플릿·STEWARD_TERMINAL)로 조립한
 // 명령을 인자마다 NUL로 끝내 출력하고, 실행 파일을 PATH에서 찾아 절대 경로로 바꾸는지 확인한다.
 func TestTerminalLauncherCommand(t *testing.T) {

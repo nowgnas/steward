@@ -228,7 +228,7 @@ func TestWorkerAllowedTools(t *testing.T) {
 		})
 	}
 	// 괄호가 한 덩어리로 맞으면(안쪽 괄호 포함) 형식 오류가 아니다.
-	good := []string{"Read", "mcp__forge__gate_run", "Bash(make test)", "Bash(echo (x))", "Bash(git commit -m:*)"}
+	good := []string{"Read", "mcp__tasktool__gate_run", "Bash(make test)", "Bash(echo (x))", "Bash(git commit -m:*)"}
 	if err := ValidateWorkerAllowedTools(map[string][]string{"claude": good}); err != nil {
 		t.Fatalf("맞는 괄호 형식이 오류: %v", err)
 	}
@@ -668,28 +668,28 @@ func TestContextSettings(t *testing.T) {
 func TestManagerCommandsSettings(t *testing.T) {
 	home := t.TempDir()
 	setEnv(t, home)
-	writeConfig(t, `{"managerCommands": [{"command": "forge", "subcommands": ["status", "confirm-plan"]}, {"command": "my.tool_2", "subcommands": ["v1.list"]}]}`)
+	writeConfig(t, `{"managerCommands": [{"command": "tasktool", "subcommands": ["status", "confirm-plan"]}, {"command": "my.tool_2", "subcommands": ["v1.list"]}]}`)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.ManagerCommands) != 2 || cfg.ManagerCommands[0].Command != "forge" || cfg.ManagerCommands[0].Subcommands[1] != "confirm-plan" {
+	if len(cfg.ManagerCommands) != 2 || cfg.ManagerCommands[0].Command != "tasktool" || cfg.ManagerCommands[0].Subcommands[1] != "confirm-plan" {
 		t.Fatalf("설정 = %+v", cfg.ManagerCommands)
 	}
 	bad := []string{
 		`{"managerCommands": [{"command": "", "subcommands": ["x"]}]}`,
-		`{"managerCommands": [{"command": "/usr/bin/forge", "subcommands": ["x"]}]}`,
+		`{"managerCommands": [{"command": "/usr/bin/tasktool", "subcommands": ["x"]}]}`,
 		`{"managerCommands": [{"command": "-x", "subcommands": ["x"]}]}`,
 		`{"managerCommands": [{"command": "a b", "subcommands": ["x"]}]}`,
 		`{"managerCommands": [{"command": "for*", "subcommands": ["x"]}]}`,
-		`{"managerCommands": [{"command": "forge"}]}`,
-		`{"managerCommands": [{"command": "forge", "subcommands": []}]}`,
-		`{"managerCommands": [{"command": "forge", "subcommands": ["-x"]}]}`,
-		`{"managerCommands": [{"command": "forge", "subcommands": [""]}]}`,
-		`{"managerCommands": [{"command": "forge", "subcommands": ["a b"]}]}`,
-		`{"managerCommands": [{"command": "forge", "subcommands": ["x", "x"]}]}`,
-		`{"managerCommands": [{"command": "forge", "subcommands": ["x"]}, {"command": "forge", "subcommands": ["y"]}]}`,
-		`{"managerCommands": [{"command": "forge", "subcommands": ["x"], "args": ["y"]}]}`,
+		`{"managerCommands": [{"command": "tasktool"}]}`,
+		`{"managerCommands": [{"command": "tasktool", "subcommands": []}]}`,
+		`{"managerCommands": [{"command": "tasktool", "subcommands": ["-x"]}]}`,
+		`{"managerCommands": [{"command": "tasktool", "subcommands": [""]}]}`,
+		`{"managerCommands": [{"command": "tasktool", "subcommands": ["a b"]}]}`,
+		`{"managerCommands": [{"command": "tasktool", "subcommands": ["x", "x"]}]}`,
+		`{"managerCommands": [{"command": "tasktool", "subcommands": ["x"]}, {"command": "tasktool", "subcommands": ["y"]}]}`,
+		`{"managerCommands": [{"command": "tasktool", "subcommands": ["x"], "args": ["y"]}]}`,
 	}
 	for name := range ManagerCommandDenied {
 		bad = append(bad, `{"managerCommands": [{"command": "`+name+`", "subcommands": ["x"]}]}`)
@@ -707,13 +707,13 @@ func TestManagerCommandsSettings(t *testing.T) {
 func TestWorkerWritableDirsSettings(t *testing.T) {
 	home := t.TempDir()
 	setEnv(t, home)
-	cfgPath := writeConfig(t, `{"workerWritableDirs": [{"path": "~/shared/notes"}, {"command": ["forge", "state", "path"]}]}`)
+	cfgPath := writeConfig(t, `{"workerWritableDirs": [{"path": "~/shared/notes"}, {"command": ["tasktool", "state", "path"]}]}`)
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cfg.WorkerWritableDirs) != 2 || cfg.WorkerWritableDirs[0].Path != filepath.Join(home, "shared", "notes") ||
-		strings.Join(cfg.WorkerWritableDirs[1].Command, " ") != "forge state path" {
+		strings.Join(cfg.WorkerWritableDirs[1].Command, " ") != "tasktool state path" {
 		t.Fatalf("설정 = %+v", cfg.WorkerWritableDirs)
 	}
 	configDir := filepath.Dir(cfgPath)
@@ -730,7 +730,7 @@ func TestWorkerWritableDirsSettings(t *testing.T) {
 
 	bad := []string{
 		`{"workerWritableDirs": [{}]}`,
-		`{"workerWritableDirs": [{"path": "~/x", "command": ["forge"]}]}`,
+		`{"workerWritableDirs": [{"path": "~/x", "command": ["tasktool"]}]}`,
 		`{"workerWritableDirs": [{"path": "relative/x"}]}`,
 		`{"workerWritableDirs": [{"path": "/"}]}`,
 		`{"workerWritableDirs": [{"path": "~"}]}`,
@@ -739,9 +739,9 @@ func TestWorkerWritableDirsSettings(t *testing.T) {
 		`{"workerWritableDirs": [{"path": "` + filepath.Dir(stateDir) + `"}]}`,
 		`{"workerWritableDirs": [{"command": []}]}`,
 		`{"workerWritableDirs": [{"command": [""]}]}`,
-		`{"workerWritableDirs": [{"command": ["/usr/bin/forge", "state", "path"]}]}`,
+		`{"workerWritableDirs": [{"command": ["/usr/bin/tasktool", "state", "path"]}]}`,
 		`{"workerWritableDirs": [{"command": ["-x"]}]}`,
-		`{"workerWritableDirs": [{"command": ["forge", "a\nb"]}]}`,
+		`{"workerWritableDirs": [{"command": ["tasktool", "a\nb"]}]}`,
 	}
 	for _, body := range bad {
 		writeConfig(t, body)

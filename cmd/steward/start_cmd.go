@@ -19,7 +19,7 @@ import (
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
-const workerStartUsage = "사용법: steward worker start <slug> --prompt-file <slug>/task.md [--mode headless|terminal] [--base-from remote|local] [--dry-run] (상대 경로는 notes 폴더 기준)"
+const workerStartUsage = "사용법: steward worker start <slug> --prompt-file <slug>/task.md [--mode headless|terminal] [--terminal <이름>] [--base-from remote|local] [--dry-run] (상대 경로는 notes 폴더 기준)"
 
 // promptsDirName은 terminal 탭이 읽을 지시문 사본 폴더다(상태 폴더 아래, 관리 세션은 쓸 수 없는 곳).
 // headless 워커 출력 로그 경로는 status도 읽으므로 config.WorkerLogPath에 둔다.
@@ -62,6 +62,7 @@ func (a app) workerStart(args []string) int {
 	fs := newFlagSet("worker start")
 	promptFile := fs.String("prompt-file", "", "")
 	mode := fs.String("mode", worker.ModeHeadless, "")
+	terminal := fs.String("terminal", "", "")
 	baseFrom := fs.String("base-from", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
 	rest, err := parseInterspersed(fs, args)
@@ -74,23 +75,32 @@ func (a app) workerStart(args []string) int {
 	if *mode != worker.ModeHeadless && *mode != worker.ModeTerminal {
 		return a.usage("--mode는 %s 또는 %s입니다: %q", worker.ModeHeadless, worker.ModeTerminal, *mode)
 	}
-	baseFromSet := false
+	if *terminal != "" && *mode != worker.ModeTerminal {
+		return a.usage("--terminal은 --mode terminal에서만 쓸 수 있습니다")
+	}
+	baseFromSet, terminalSet := false, false
 	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "terminal" {
+			terminalSet = true
+		}
 		if f.Name == "base-from" {
 			baseFromSet = true
 		}
 	})
+	if terminalSet && *terminal == "" {
+		return a.usage("--terminal에 이름이 필요합니다")
+	}
 	if baseFromSet && *baseFrom != "remote" && *baseFrom != "local" {
 		return a.usage("--base-from은 remote 또는 local이어야 합니다: %q", *baseFrom)
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
 	if baseFromSet {
 		cfg.WorktreeBase = *baseFrom
 	}
-	p, err := a.planStart(cfg, rest[0], *promptFile, *mode, *dryRun)
+	p, err := a.planStart(cfg, rest[0], *promptFile, *mode, *dryRun, *terminal)
 	if err != nil {
 		if errors.Is(err, worker.ErrPromptOutsideNotes) || errors.Is(err, worker.ErrBadPrompt) || errors.Is(err, worker.ErrStartUnsupported) || errors.Is(err, worker.ErrCommandNotAllowed) {
 			return a.usage("%v", err)
@@ -115,7 +125,7 @@ func (a app) workerStart(args []string) int {
 }
 
 // planStart는 워커 기록·지시문·worktree를 확인하고 실행할 명령을 조립한다. 아무것도 실행하지 않는다.
-func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun bool) (startPlan, error) {
+func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun bool, terminal string) (startPlan, error) {
 	list, err := state.Open(cfg.StateDir).ListWorkers()
 	if err != nil {
 		return startPlan{}, err
@@ -209,7 +219,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if exists == nil {
 		exists = func(path string) bool { _, err := os.Stat(path); return err == nil }
 	}
-	if p.term, err = worker.ChooseTerminal(os.Getenv("STEWARD_TERMINAL"), cfg.Terminal, exists); err != nil {
+	if p.term, err = worker.ChooseTerminal(terminal, os.Getenv("STEWARD_TERMINAL"), cfg.Terminal, cfg.Terminals, exists); err != nil {
 		return startPlan{}, err
 	}
 	exe, err := os.Executable()

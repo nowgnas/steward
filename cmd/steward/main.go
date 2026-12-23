@@ -47,7 +47,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward worker run --cli <claude|codex|agy|cursor> [--dir <worktree>] [--writable-dirs] [--git-dirs] [--stdin] -- <명령...>
                                             기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
                                             (종료 코드는 워커 명령의 값을 그대로 돌려줌. 모델 미지원 오류는 한도와 구분해 알림)
-  steward worker start <slug> --prompt-file <slug>/task.md [--mode headless|terminal] [--base-from remote|local] [--dry-run]
+  steward worker start <slug> --prompt-file <slug>/task.md [--mode headless|terminal] [--terminal <이름>] [--base-from remote|local] [--dry-run]
                                             상대 경로는 상태 폴더 notes/ 기준(앞의 notes/ 하나는 생략 가능).
                                             절대 경로도 받으며, ~/로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다).
                                             워커 기록의 CLI·모델·worktree로 지시문 파일을 넘겨 워커를 띄움
@@ -86,7 +86,8 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·
                                             gpg.program·pager·훅·원격 helper)을 끈 채로 git 조회를 실행
                                             (종료 코드는 git의 값. 되돌리는 옵션·--output·status -v는 사용법 오류)
-  steward terminal launcher [--title <제목>] --dir <절대 경로> -- <셸 명령>
+  steward terminal list                    사용 가능한 터미널 이름과 기본값 표시
+  steward terminal launcher [--terminal <이름>] [--title <제목>] --dir <절대 경로> -- <셸 명령>
                                             설정 terminal로 새 탭을 열 명령을 인자마다 NUL로 끝내 출력(실행하지 않음.
                                             steward-open이 씀)
   steward version
@@ -173,6 +174,17 @@ func (a app) run(args []string) int {
 		return exitOK
 	}
 	return a.usage("알 수 없는 명령입니다: %s", args[0])
+}
+
+// loadConfig는 명령이 읽은 설정으로 이전 터미널 설정을 안내한다. hook은 config.Load를 직접 쓴다.
+func (a app) loadConfig() (config.Config, error) {
+	cfg, err := config.Load()
+	if err == nil {
+		if warning := cfg.TerminalWarning(os.Getenv("STEWARD_TERMINAL")); warning != "" {
+			fmt.Fprintln(a.stderr, "steward: 경고: "+warning)
+		}
+	}
+	return cfg, err
 }
 
 func (a app) usage(format string, args ...any) int {
@@ -306,7 +318,7 @@ func (a app) runRoute(args []string) int {
 // routeLive는 쿨다운 기록을 읽어 쿨다운 중인 CLI를 건너뛴 추천을 출력한다.
 // 모든 후보가 쿨다운이면 결과를 출력하고 종료 코드 3을 돌려준다.
 func (a app) routeLive(task, impl string, asJSON bool) int {
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -382,7 +394,7 @@ func (a app) runRouteReport(args []string) int {
 		}
 	}
 
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -464,7 +476,7 @@ func (a app) runWorktree(args []string) int {
 		return a.usage("%v: %q", worktree.ErrInvalidSlug, rest[0])
 	}
 
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -649,8 +661,6 @@ func (a app) runWorkerRun(args []string) int {
 	// --writable-dirs: 설정 workerWritableDirs를 worktree에서 풀어 쓰기 허용 경로로 덧붙인다(worker start terminal이 씀).
 	// 경로는 받지 않고 steward가 설정에서 직접 찾는다(임의 경로 허용 아님).
 	writableDirs := fs.Bool("writable-dirs", false, "")
-	// --forge-state는 --writable-dirs의 이전 이름이다. 이미 열린 탭·스크립트가 깨지지 않게 같은 동작으로 받는다.
-	forgeState := fs.Bool("forge-state", false, "")
 	// --git-dirs: codex면 worktree의 git 쓰기 경로(gitdir·objects·refs·logs)를 찾아 덧붙인다(worker start terminal이 씀).
 	// 역시 경로는 받지 않고 steward가 직접 찾는다.
 	gitDirs := fs.Bool("git-dirs", false, "")
@@ -666,7 +676,7 @@ func (a app) runWorkerRun(args []string) int {
 		return a.usage("실행할 명령이 없습니다: steward worker run --cli %s -- <명령...>", *cli)
 	}
 
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
@@ -678,10 +688,7 @@ func (a app) runWorkerRun(args []string) int {
 	} else if !filepath.IsAbs(wd) {
 		return a.usage("--dir은 절대 경로여야 합니다: %q", wd)
 	}
-	if *forgeState {
-		fmt.Fprintln(a.stderr, "steward: --forge-state는 --writable-dirs로 바뀌었습니다. forge 상태 폴더는 설정 workerWritableDirs에 적어야 덧붙입니다")
-	}
-	return a.execWorker(cfg, workerExec{cli: *cli, dir: wd, argv: argv, findWritableDirs: *writableDirs || *forgeState,
+	return a.execWorker(cfg, workerExec{cli: *cli, dir: wd, argv: argv, findWritableDirs: *writableDirs,
 		findGitDirs: *gitDirs, stdin: a.stdin, discardUnsafeStdin: !*passStdin, stdout: a.stdout, stderr: a.stderr})
 }
 

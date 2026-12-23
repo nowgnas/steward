@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worker"
@@ -47,7 +46,7 @@ func (a app) runRepos(args []string) int {
 	if *limit < 1 {
 		return a.usage("--limit은 1 이상이어야 합니다: %d", *limit)
 	}
-	cfg, err := config.Load()
+	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
