@@ -2,12 +2,12 @@ package status
 
 import (
 	"context"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/nowgnas/steward/internal/review"
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/worktree"
 )
 
 // RiskUnknown은 Attention.Risk에 쓰는 "변경을 읽지 못함" 값이다(review 등급 low·medium·high 외).
@@ -123,38 +123,13 @@ func (s *Snapshot) attachRisk(ctx context.Context, in Input, store *state.Store)
 	wg.Wait()
 }
 
-// riskWorktree는 워커의 worktree 경로(기록이 있으면)와 같은 기록을, 없으면 slug가 같은 기록이 하나뿐일 때 그것을 고른다.
+// riskWorktree는 review 명령과 같은 기준(worktree.RecordForSlug)으로 slug의 worktree 기록을 고른다: 워커의 worktree
+// 경로(기록이 있으면)와 같은 기록, 없으면 slug가 같은 기록이 하나뿐일 때 그것.
 func (s *Snapshot) riskWorktree(slug string, records []state.Worktree) (state.Worktree, bool) {
-	path := ""
+	workers := make([]state.Worker, 0, len(s.Workers))
 	for _, w := range s.Workers {
-		if w.Slug == slug {
-			path = w.Worktree
-			break
-		}
+		workers = append(workers, state.Worker{Slug: w.Slug, Worktree: w.Worktree})
 	}
-	var matches []state.Worktree
-	for _, r := range records {
-		if path != "" {
-			if samePath(r.Path, path) {
-				matches = append(matches, r)
-			}
-			continue
-		}
-		if r.Slug == slug {
-			matches = append(matches, r)
-		}
-	}
-	if len(matches) != 1 {
-		return state.Worktree{}, false
-	}
-	return matches[0], true
-}
-
-func samePath(a, b string) bool {
-	ra, err1 := filepath.EvalSymlinks(a)
-	rb, err2 := filepath.EvalSymlinks(b)
-	if err1 != nil || err2 != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
-	}
-	return ra == rb
+	wt, err := worktree.RecordForSlug(slug, workers, records)
+	return wt, err == nil
 }

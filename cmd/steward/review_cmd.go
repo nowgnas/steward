@@ -463,9 +463,20 @@ func riskErrorText(err error) string {
 // riskTimeout은 review risk·review format이 변경을 읽는 데 쓰는 최대 시간이다.
 const riskTimeout = 60 * time.Second
 
-// assessSlugRisk는 slug의 worktree 기록을 찾아 저장소별 민감 경로 설정과 함께 위험도를 계산한다.
+// assessSlugRisk는 slug의 worktree 기록을 찾아 저장소별 민감 경로 설정과 함께 위험도를 계산한다. 기록은 status와
+// 같은 기준(worktree.RecordForSlug: 워커 기록의 worktree 경로 우선)으로 고른다.
 func assessSlugRisk(cfg config.Config, slug string) (review.Risk, error) {
-	wt, err := findWorktree(state.Open(cfg.StateDir), slug, "")
+	store := state.Open(cfg.StateDir)
+	// 읽기 전용 명령이라 잠금 파일을 만들지 않는 PeekWorkers로 읽는다.
+	workers, err := store.PeekWorkers()
+	if err != nil {
+		return review.Risk{}, err
+	}
+	records, err := store.ListWorktrees()
+	if err != nil {
+		return review.Risk{}, err
+	}
+	wt, err := worktree.RecordForSlug(slug, workers, records)
 	if err != nil {
 		return review.Risk{}, err
 	}

@@ -413,3 +413,34 @@ func TestReviewRiskRejectsTamperedGitDir(t *testing.T) {
 		t.Fatalf("되돌린 뒤: %d %s", code, stderr)
 	}
 }
+
+// 같은 slug의 worktree 기록이 여럿이면 워커 기록의 worktree 경로로 고르고, 그래도 정해지지 않으면 없는 플래그를
+// 안내하지 않고 기록이 여러 개라고 알린다.
+func TestReviewRiskDuplicateSlugRecords(t *testing.T) {
+	wtPath, rec := riskEnv(t)
+	writeFiles(t, wtPath, false, map[string]string{"go.mod": "module x\n"})
+	st := state.Open(os.Getenv("STEWARD_STATE_DIR"))
+	dup := rec
+	dup.RepoRoot, dup.Path = filepath.Join(t.TempDir(), "elsewhere"), filepath.Join(t.TempDir(), "elsewhere-wt")
+	if err := st.PutWorktree(dup); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runAt(fixedNow, "review", "risk", "job")
+	if code != exitError || !strings.Contains(stderr, "같은 slug(job)의 worktree 기록이 여러 개") || strings.Contains(stderr, "--worktree") {
+		t.Fatalf("여러 기록: code=%d stderr=%q", code, stderr)
+	}
+	in := "## 꼭 고칠 것\n- 없음\n## 개선할 것\n- 없음\n"
+	if code, out, _ := runStdinAt(fixedNow, in, "review", "format", "--slug", "job"); code != exitOK || !strings.Contains(out, "확인 못 함: 같은 slug(job)의 worktree 기록이 여러 개") {
+		t.Fatalf("review format 여러 기록: code=%d out=%q", code, out)
+	}
+	err := st.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
+		return []state.Worker{{Slug: "job", CLI: "claude", Status: "review", Worktree: wtPath, CreatedAt: fixedNow, UpdatedAt: fixedNow}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr := runAt(fixedNow, "review", "risk", "job", "--json")
+	if code != exitOK || riskJSON(t, out).Level != review.RiskHigh {
+		t.Fatalf("워커 기록의 worktree로 고름: code=%d out=%s stderr=%s", code, out, stderr)
+	}
+}
