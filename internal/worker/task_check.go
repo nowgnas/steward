@@ -70,6 +70,10 @@ var (
 	labelLine   = regexp.MustCompile(`^\s*([^:#][^:]*?)\s*:\s*(.*)$`)
 )
 
+var optionalSectionBoundaryLabels = []string{
+	"참고", "refs", "references", "see also",
+}
+
 func taskSectionFilled(prompt, want string) bool {
 	content := taskSectionBodies(prompt)[want]
 	return strings.TrimSpace(content) != ""
@@ -115,12 +119,26 @@ func taskSectionBodies(prompt string) map[string]string {
 			}
 			continue
 		}
-		if key, inline, ok := taskSectionHeader(line); ok {
+		if atxHeading.MatchString(line) {
+			flush()
+			if key, ok := taskSectionKeyFlexible(normalizeTaskSectionTitle(atxHeading.FindStringSubmatch(line)[2])); ok {
+				current = key
+			} else {
+				current = ""
+			}
+			continue
+		}
+		if key, inline, ok := taskSectionHeaderExact(line); ok {
 			flush()
 			current = key
 			if strings.TrimSpace(inline) != "" {
 				buf = append(buf, inline)
 			}
+			continue
+		}
+		if taskOptionalBoundaryLabel(line) {
+			flush()
+			current = ""
 			continue
 		}
 		if current != "" {
@@ -131,49 +149,70 @@ func taskSectionBodies(prompt string) map[string]string {
 	return bodies
 }
 
-func taskSectionHeader(line string) (key, inline string, ok bool) {
-	if m := atxHeading.FindStringSubmatch(line); m != nil {
-		if key, ok := taskSectionKey(normalizeTaskSectionTitle(m[2])); ok {
-			return key, "", true
-		}
-		return "", "", false
-	}
+func taskSectionHeaderExact(line string) (key, inline string, ok bool) {
 	if m := boldHeading.FindStringSubmatch(line); m != nil {
-		if key, ok := taskSectionKey(normalizeTaskSectionTitle(m[1])); ok {
+		if key, ok := taskSectionKeyExact(normalizeTaskSectionTitle(m[1])); ok {
 			return key, m[2], true
 		}
 	}
 	if m := listItem.FindStringSubmatch(line); m != nil {
-		if key, inline, ok := taskLabelSection(m[1]); ok {
+		if key, inline, ok := taskLabelSectionExact(m[1]); ok {
 			return key, inline, true
 		}
 	}
 	if m := labelLine.FindStringSubmatch(line); m != nil {
-		if key, ok := taskSectionKey(normalizeTaskSectionTitle(m[1])); ok {
+		if key, ok := taskSectionKeyExact(normalizeTaskSectionTitle(m[1])); ok {
 			return key, m[2], true
 		}
 	}
 	return "", "", false
 }
 
-func taskLabelSection(text string) (key, inline string, ok bool) {
+func taskLabelSectionExact(text string) (key, inline string, ok bool) {
 	text = strings.TrimSpace(text)
 	if m := boldHeading.FindStringSubmatch(text); m != nil {
-		if key, ok := taskSectionKey(normalizeTaskSectionTitle(m[1])); ok {
+		if key, ok := taskSectionKeyExact(normalizeTaskSectionTitle(m[1])); ok {
 			return key, m[2], true
 		}
 	}
 	if i := strings.Index(text, ":"); i >= 0 {
 		label := strings.TrimSpace(text[:i])
 		rest := strings.TrimSpace(text[i+1:])
-		if key, ok := taskSectionKey(normalizeTaskSectionTitle(label)); ok {
+		if key, ok := taskSectionKeyExact(normalizeTaskSectionTitle(label)); ok {
 			return key, rest, true
 		}
 	}
-	if key, ok := taskSectionKey(normalizeTaskSectionTitle(text)); ok {
+	if key, ok := taskSectionKeyExact(normalizeTaskSectionTitle(text)); ok {
 		return key, "", true
 	}
 	return "", "", false
+}
+
+func taskOptionalBoundaryLabel(line string) bool {
+	if m := labelLine.FindStringSubmatch(line); m != nil {
+		if optionalBoundaryLabel(normalizeTaskSectionTitle(m[1])) {
+			return true
+		}
+	}
+	if m := listItem.FindStringSubmatch(line); m != nil {
+		text := strings.TrimSpace(m[1])
+		if i := strings.Index(text, ":"); i >= 0 {
+			label := strings.TrimSpace(text[:i])
+			if optionalBoundaryLabel(normalizeTaskSectionTitle(label)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func optionalBoundaryLabel(norm string) bool {
+	for _, opt := range optionalSectionBoundaryLabels {
+		if norm == strings.ToLower(opt) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeTaskSectionTitle(title string) string {
@@ -183,9 +222,20 @@ func normalizeTaskSectionTitle(title string) string {
 	return strings.ToLower(title)
 }
 
-func taskSectionKey(norm string) (string, bool) {
-	for key, syns := range taskSectionSynonyms {
-		for _, syn := range syns {
+func taskSectionKeyExact(norm string) (string, bool) {
+	for _, key := range requiredTaskSections {
+		for _, syn := range taskSectionSynonyms[key] {
+			if norm == strings.ToLower(syn) {
+				return key, true
+			}
+		}
+	}
+	return "", false
+}
+
+func taskSectionKeyFlexible(norm string) (string, bool) {
+	for _, key := range requiredTaskSections {
+		for _, syn := range taskSectionSynonyms[key] {
 			if sectionTitleMatches(norm, syn) {
 				return key, true
 			}
