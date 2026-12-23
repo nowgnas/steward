@@ -68,7 +68,7 @@ func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 	for _, c := range changes {
 		seen[c.Path] = true
 	}
-	out, err = safeGitRaw(ctx, wt.Path, "ls-files", "--others", "--exclude-standard", "-z")
+	out, err = safeGitRaw(ctx, wt.Path, untrackedArgs(ctx, wt.Path)...)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +81,37 @@ func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 		changes = append(changes, untrackedChange(wt.Path, p, &budget))
 	}
 	return changes, nil
+}
+
+// untrackedArgs는 무시되지 않은 미추적 파일을 나열하는 git 인자다. --exclude-standard는 쓰지 않는다:
+// 그 무시 목록 중 .git/info/exclude와 저장소 설정의 core.excludesFile은 워커가 diff에 나오지 않게 바꿔
+// 미추적 파일을 숨길 수 있기 때문이다. 각 폴더의 .gitignore와 사용자 전역 설정(core.excludesFile, 없으면
+// $XDG_CONFIG_HOME/git/ignore)의 무시 파일만 따른다.
+func untrackedArgs(ctx context.Context, dir string) []string {
+	args := []string{"ls-files", "--others", "--exclude-per-directory=.gitignore"}
+	if p := globalExcludesFile(ctx, dir); p != "" {
+		args = append(args, "--exclude-from="+p)
+	}
+	return append(args, "-z")
+}
+
+// globalExcludesFile은 사용자 전역 git 설정의 무시 파일 경로다. 없거나 일반 파일이 아니면 빈 문자열이다.
+func globalExcludesFile(ctx context.Context, dir string) string {
+	p := ""
+	if out, err := safeGitRaw(ctx, dir, "config", "--global", "--path", "--get", "core.excludesFile"); err == nil {
+		p = strings.TrimSpace(out)
+	} else if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		p = filepath.Join(xdg, "git", "ignore")
+	} else if home, err := os.UserHomeDir(); err == nil {
+		p = filepath.Join(home, ".config", "git", "ignore")
+	}
+	if !filepath.IsAbs(p) {
+		return ""
+	}
+	if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	return p
 }
 
 // changeBase는 변경을 비교할 기준 커밋으로, worktree를 만들 때 상태 폴더에 기록한 기준 커밋(BaseCommit)을 쓴다.

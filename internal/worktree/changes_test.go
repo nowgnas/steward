@@ -232,6 +232,39 @@ func TestHiddenTrackedCount(t *testing.T) {
 	}
 }
 
+// TestChangesUntrackedExcludes는 워커가 바꿀 수 있는 무시 목록(.git/info/exclude, 저장소 설정의
+// core.excludesFile)으로 미추적 파일을 숨길 수 없고, .gitignore와 사용자 전역 무시 파일은 따르는지 본다.
+func TestChangesUntrackedExcludes(t *testing.T) {
+	repo := newRepo(t, "main")
+	global := filepath.Join(t.TempDir(), "global-ignore")
+	writeFile(t, global, "*.swp\n")
+	writeFile(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[core]\n\texcludesFile = "+global+"\n")
+	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	res, err := m.Create(context.Background(), "job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := strings.TrimSpace(run(t, res.Path, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+	writeFile(t, filepath.Join(common, "info", "exclude"), "app.go\n")
+	local := filepath.Join(t.TempDir(), "local-ignore")
+	writeFile(t, local, "app_test.go\n")
+	run(t, res.Path, "config", "core.excludesFile", local)
+	writeFile(t, filepath.Join(res.Path, "app.go"), "package app\n")
+	writeFile(t, filepath.Join(res.Path, "app_test.go"), "package app\n")
+	writeFile(t, filepath.Join(res.Path, "edit.swp"), "x\n")
+	writeFile(t, filepath.Join(res.Path, "sub", ".gitignore"), "build.log\n")
+	writeFile(t, filepath.Join(res.Path, "sub", "build.log"), "x\n")
+	got := changesByPath(t, state.Worktree{Path: res.Path, Base: res.Base, BaseRef: res.BaseRef, BaseCommit: res.BaseCommit})
+	var names []string
+	for p := range got {
+		names = append(names, p)
+	}
+	sort.Strings(names)
+	if strings.Join(names, ",") != "app.go,app_test.go,sub/.gitignore" {
+		t.Fatalf("변경 파일 = %q", names)
+	}
+}
+
 func TestParseNumstat(t *testing.T) {
 	got, err := parseNumstat("3\t1\ta.go\x00-\t-\tlogo.png\x000\t0\twith\ttab.txt\x002\t0\tline\nbreak.txt\x00\x00")
 	if err != nil {
