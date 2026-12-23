@@ -1,28 +1,49 @@
 name: ci
 
+# 검사 범위와 트리거는 docs/ci.md에 정리돼 있다. 요약:
+#   - PR: Linux(Go stable) 전체 검사(gofmt·vet·race 테스트·e2e) + macOS(Go stable) 테스트·e2e
+#   - main push: 위 두 작업 + Linux(go.mod 최소 Go)의 테스트와 4개 대상 크로스컴파일.
+#     GitHub에서 PR을 병합한 커밋("Merge pull request #…")은 PR에서 macOS를 이미 돌렸으므로 macOS를 건너뛴다.
+#   - 수동 실행(workflow_dispatch): 예전과 같은 전체 OS·Go 조합 4개(모두 race).
+#   - 문서만 바꾼 변경(README.md, docs/**, bench/README.md)은 돌리지 않는다.
 on:
   pull_request:
+    paths-ignore:
+      - README.md
+      - docs/**
+      - bench/README.md
   push:
     branches: [main]
+    paths-ignore:
+      - README.md
+      - docs/**
+      - bench/README.md
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# 같은 PR에 새 커밋을 올리면 대기 중이거나 진행 중인 이전 실행을 취소한다.
+# main push와 수동 실행은 실행마다 그룹이 달라(run_id) 서로 취소하지 않는다. 같은 그룹이면
+# cancel-in-progress가 false여도 대기 중인 이전 실행은 새 실행이 취소하기 때문이다.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
-    name: test (${{ matrix.os }}, go ${{ matrix.go }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        # go.mod의 최소 버전과 최신 안정 버전을 함께 확인한다.
-        go: ["1.23.x", "stable"]
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: linux (go stable, race)
+    # 테스트가 멈춰도 기본 제한(6시간)까지 차감되지 않게 한다. 평소 실행 시간의 3배 이상이다.
+    timeout-minutes: 15
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go }}
+          go-version: stable
+          # go.sum이 없어(외부 모듈 없음) 기본 캐시 키를 못 만든다. go.mod로 빌드 캐시를 쓴다.
+          cache-dependency-path: go.mod
       - name: gofmt
         run: make fmt-check
       - name: 외부 모듈 없음
@@ -30,7 +51,74 @@ jobs:
           if grep -q '^require' go.mod; then echo "go.mod에 require가 있습니다"; exit 1; fi
       - name: vet
         run: go vet ./...
+      - name: test (race)
+        run: go test -count=1 -race ./...
+      - name: e2e (장애 주입, 가짜 CLI)
+        run: make e2e
+
+  macos:
+    name: macos (go stable)
+    # 테스트가 멈춰도 기본 제한(6시간)까지 차감되지 않게 한다. 평소 실행 시간의 3배 이상이다.
+    timeout-minutes: 15
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'Merge pull request #'))
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: go.mod
+      # race는 Linux 작업에서 본다. macOS는 OS별 동작(경로·터미널·프로세스)을 확인하는 데 집중해 시간을 줄인다.
       - name: test
+        run: go test -count=1 ./...
+      - name: e2e (장애 주입, 가짜 CLI)
+        run: make e2e
+
+  go-min:
+    name: linux (go 1.23.x) + dist
+    # 테스트가 멈춰도 기본 제한(6시간)까지 차감되지 않게 한다. 평소 실행 시간의 3배 이상이다.
+    timeout-minutes: 15
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # go.mod의 최소 버전.
+          go-version: "1.23.x"
+          cache-dependency-path: go.mod
+      - name: test
+        run: go test -count=1 ./...
+      - name: dist (4개 대상 크로스컴파일)
+        run: make dist
+
+  full:
+    name: full (${{ matrix.os }}, go ${{ matrix.go }})
+    # 테스트가 멈춰도 기본 제한(6시간)까지 차감되지 않게 한다. 평소 실행 시간의 3배 이상이다.
+    timeout-minutes: 20
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        go: ["1.23.x", "stable"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: go.mod
+      - name: gofmt
+        run: make fmt-check
+      - name: 외부 모듈 없음
+        run: |
+          if grep -q '^require' go.mod; then echo "go.mod에 require가 있습니다"; exit 1; fi
+      - name: vet
+        run: go vet ./...
+      - name: test (race)
         run: go test -count=1 -race ./...
       - name: e2e (장애 주입, 가짜 CLI)
         run: make e2e
