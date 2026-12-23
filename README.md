@@ -86,6 +86,7 @@ cd steward
 | --- | --- | --- |
 | `stateDir` | 위 규칙 | 상태 폴더. 관리 세션은 이 안의 `notes/`에만 쓸 수 있고 나머지(`worktrees.json` 등)는 `steward` 명령만 씁니다 |
 | `worktreeDir` | `../<repo>-wt` | worktree 상위 폴더 |
+| `wtCleanDisposable` | 없음 | `wt clean`이 다시 만들 수 있는 ignored 항목(그대로 지움)으로 볼 이름·glob 목록. 기본 목록에 더합니다. 예: `["build", "dist"]`. 경로 구분자·빈 값·`*`처럼 모든 항목에 맞는 패턴은 설정 오류 |
 | `worktreeBase` | `"remote"` | 생성 기준: `remote`(origin 최신 fetch) 또는 `local`(기존 로컬 우선). 다른 값은 설정 오류 |
 | `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4). `steward worker add`가 진행·에이전트 리뷰·사람 리뷰·막힘 개수로 적용합니다 |
 | `allowedTools` | 없음 | 관리 세션 hook이 추가로 허용할 도구 이름(워커 CLI에 넘기는 `workerAllowedTools`와 별개) |
@@ -577,6 +578,8 @@ steward wt list                          # 경로·브랜치·머지 여부·변
 steward wt clean                         # dry-run(기본): 지울 목록과 사유만 출력
 steward wt clean --apply                 # 조건을 모두 만족한 것만 삭제
 steward wt clean --include-fresh --apply # 커밋 없이 끝난 작업(리포트만 만든 작업 등)의 worktree도 삭제
+steward wt clean --keep-artifacts --apply  # ignored 보고서·로그를 상태 폴더 artifacts/<slug>/<시각>/에 복사한 뒤 삭제
+steward wt clean --discard-ignored --apply # ignored 항목을 복사 없이 모두 삭제(검토를 마쳤을 때)
 ```
 
 공통 옵션: `--repo <경로>`(기본 현재 폴더), `--base <브랜치>`(기본 `origin/HEAD` → `main` → `master`), `--json`.
@@ -599,7 +602,14 @@ steward wt clean --include-fresh --apply # 커밋 없이 끝난 작업(리포트
 - 삭제는 `git worktree remove`(`--force` 없음)와 `git branch -d`(`-D` 아님)만 씁니다.
 - 폴더가 사라진 `steward/` 고아 worktree는 `git worktree prune` 대상으로 표시하고 `--apply`에서 prune합니다. `git worktree prune`은 저장소 전체에 적용되므로 `steward/`가 아닌 고아가 있으면 prune하지 않습니다.
 - 메인 worktree의 HEAD에 머지되지 않은 브랜치는 `git branch -d`가 거부하므로 dry-run에서도 건너뜀으로 표시합니다.
-- 머지된 worktree의 ignored 파일(`.gitignore` 대상)은 `git worktree remove`가 함께 지우므로 dry-run 사유에 개수를 표시합니다.
+- **ignored 파일(`.gitignore` 대상):** `git worktree remove`가 함께 지우므로, 정리 전에 항목을 나열하고(폴더 전체가 ignored면 폴더 하나로) 세 가지로 나눕니다. 파일 내용은 읽거나 출력하지 않고 이름·크기만 봅니다. `--json`의 `items[].ignored`(`path`, `kind`)와 `wt list --json`의 `ignoredEntries`에도 나옵니다.
+  - `disposable`(다시 만들 수 있음): `node_modules`·`.gradle`·`__pycache__`·`.venv`·`.cache`·`.idea`·`bin` 등 의존성·캐시 폴더와 `*.pyc`·`*.class`·`*.o`·`*.test`·`.DS_Store` 등. 설정 `wtCleanDisposable`로 더할 수 있습니다. 그대로 지우고 사유에 나열합니다.
+  - `sensitive`(비밀 후보): `.env`·`.env.*`·`*.env`·`*.pem`·`*.key`·`*.p12`·`id_rsa*`·`*credential*`·`*secret*`·`.npmrc`·`.netrc`·`*.tfstate` 등 이름으로 판단합니다(산출물 폴더 안도 이름만 훑음). 복사하지 않고, `--discard-ignored`일 때만 지웁니다.
+  - `artifact`(보존이 필요할 수 있음): 그 밖의 모든 것(예: `e2e/reports/`, `build/`, `coverage.out`). 기본으로는 **그 worktree를 건너뛰고** 사유에 항목과 다음 할 일을 적습니다.
+  - `--keep-artifacts`: 산출물을 상태 폴더 `artifacts/<slug>/<UTC 시각>/` 아래 같은 상대 경로로 복사(파일 0600·폴더 0700, 이미 있는 폴더는 덮어쓰지 않고 `-2`처럼 새 이름)한 뒤 지웁니다. 심볼릭 링크는 따라가지 않고 링크로 다시 만들고, 비밀 후보는 복사하지 않습니다(비밀 후보가 있으면 `--discard-ignored`도 함께 줘야 지움). 특수 파일(FIFO 등)·읽을 수 없는 항목·한도(5000개, 256 MiB) 초과면 복사하지 않고 건너뜁니다. 복사 중 실패하면 만든 복사본을 지우고 worktree도 지우지 않습니다. 결과의 `kept`(텍스트는 `보존:` 줄)에 복사 위치를 적습니다.
+  - `--discard-ignored`: 산출물·비밀 후보를 복사 없이 지웁니다(이전 동작). ignored 목록을 읽지 못한 worktree도 이때만 지웁니다.
+  - `--apply`는 지우기 직전에 ignored 항목을 다시 보고 같은 기준으로 판단합니다. 판단 뒤 새 산출물이 생겼으면 지우지 않습니다.
+  - 미커밋 변경·잠금·완료가 아닌 워커 기록이 있는 worktree는 이 옵션들과 관계없이 건너뛰고 복사도 하지 않습니다.
 - squash·rebase 머지는 브랜치 커밋이 기본 브랜치에 없어 항상 미머지로 보입니다(지우지 않는 쪽).
 
 ### hook

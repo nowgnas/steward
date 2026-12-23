@@ -580,26 +580,21 @@ func TestCleanKeepsForeignOrphan(t *testing.T) {
 }
 
 func TestCleanReportsIgnoredFiles(t *testing.T) {
-	repo := newRepo(t, "main")
-	writeFile(t, filepath.Join(repo, ".gitignore"), "*.local\n")
-	run(t, repo, "add", ".")
-	run(t, repo, "commit", "-q", "-m", "ignore")
-	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	ctx := context.Background()
-	res, err := m.Create(ctx, "with-ignored")
+	// 다시 만들 수 있는 ignored 항목(빌드·캐시)만 있으면 그대로 지우고 사유에 나열한다.
+	m, _, res := mergedWithIgnored(t, "with-ignored", map[string]string{"bin/steward": "x", "app.test": "x"})
+	rep, err := m.Clean(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	commitIn(t, res.Path, "w.txt", "w\n")
-	writeFile(t, filepath.Join(res.Path, "secret.local"), "x\n")
-	run(t, repo, "merge", "-q", "--no-ff", "-m", "merge", "steward/with-ignored")
-
-	rep, err := m.Clean(ctx, false)
-	if err != nil {
-		t.Fatal(err)
+	if len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove || !strings.Contains(rep.Items[0].Reason, "2 build/cache item(s) will be deleted (app.test, bin/)") {
+		t.Fatalf("다시 만들 수 있는 ignored 항목만 있으면 삭제 대상: %+v", rep.Items)
 	}
-	if len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove || !strings.Contains(rep.Items[0].Reason, "1 ignored file(s)") {
-		t.Fatalf("ignored 파일 수가 사유에 있어야 함: %+v", rep.Items)
+	rep, err = m.Clean(context.Background(), true)
+	if err != nil || rep.Failed != 0 || !rep.Items[0].Done || rep.Items[0].Kept != "" {
+		t.Fatalf("apply: %+v %v", rep, err)
+	}
+	if _, err := os.Stat(res); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("worktree가 남아 있음")
 	}
 }
 
@@ -746,7 +741,7 @@ func TestRemoveRechecksBeforeDelete(t *testing.T) {
 
 			mutate(t, res.Path) // 판단과 삭제 사이에 워커가 작업함
 
-			if err := m.remove(ctx, &it); err == nil {
+			if err := m.remove(ctx, &it, CleanOptions{}); err == nil {
 				t.Fatal("판단 이후 바뀐 worktree는 삭제를 거부해야 함")
 			}
 			if _, err := os.Stat(filepath.Join(res.Path, "r.txt")); err != nil {
@@ -1161,7 +1156,7 @@ func TestRemoveDoesNotRunPlantedPrograms(t *testing.T) {
 
 	staleMtime(filepath.Join(wt, "README.md"))
 	it := rep.Items[0]
-	err = m.remove(ctx, &it)
+	err = m.remove(ctx, &it, CleanOptions{})
 	assertNotFired(t, marker, "remove (recheck + git worktree remove)")
 	if err != nil || !it.EventDone {
 		t.Fatalf("remove must reach git worktree remove and succeed: %v (EventDone=%v)", err, it.EventDone)
@@ -1230,7 +1225,7 @@ func TestRecheckCatchesNewSubmoduleCheckout(t *testing.T) {
 	// 판단 이후 워커가 서브모듈을 체크아웃하면 삭제 직전 확인에서 멈춘다.
 	run(t, wt, "clone", "-q", subSrc, "sub")
 	it := rep.Items[0]
-	if err := m.remove(ctx, &it); err == nil || !strings.Contains(err.Error(), "서브모듈") {
+	if err := m.remove(ctx, &it, CleanOptions{}); err == nil || !strings.Contains(err.Error(), "서브모듈") {
 		t.Fatalf("remove must stop on a new submodule checkout: %v", err)
 	}
 	if _, err := os.Stat(wt); err != nil {
