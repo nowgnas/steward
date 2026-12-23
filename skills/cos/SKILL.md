@@ -145,4 +145,4 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 - 메인 체크아웃에서 워커를 띄우는 것
 - 상위 티어 모델 사용(사용자가 요청할 때만)
 
-- 워커가 못 해서 관리 쪽이 대신 테스트·커밋·수정을 했으면 `steward worker intervene <slug> --kind <test|commit|fix|rerun|other>`로 남긴다. 대신 검증했으면 `--kind test --note "go test ./..."`처럼 실행한 검증 명령을 메모에 적는다(근거 대조는 메모의 명령 이름만 확인됨으로 본다. 경로·비밀은 넣지 않는다).
+- 워커가 못 해서 관리 쪽이 대신 테스트·커밋·수정을 했으면 `steward worker intervene <slug> --kind <test|commit|fix|rerun|other>`로 남긴다. 대신 검증했으면 `--kind test --note "go test"`처럼 실행한 검증 명령 이름을 메모에 적는다(근거 대조는 메모에 적힌 명령만 확인됨으로 본다. 경로·비밀·명령 원문은 넣지 않는다).
