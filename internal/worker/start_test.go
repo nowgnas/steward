@@ -8,7 +8,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nowgnas/steward/internal/config"
 )
@@ -676,7 +678,7 @@ func realGitDirs(t *testing.T) GitDirsFunc {
 func TestGitWritableDirs(t *testing.T) {
 	repo, wt := gitRepoWithWorktree(t)
 	common := filepath.Join(repo, ".git")
-	got, err := GitWritableDirs(wt, realGitDirs(t))
+	got, err := GitWritableDirs(wt, repo, realGitDirs(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,7 +701,7 @@ func TestGitWritableDirs(t *testing.T) {
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got2, err := GitWritableDirs(sub, realGitDirs(t)); err != nil || !reflect.DeepEqual(got2, want) {
+	if got2, err := GitWritableDirs(sub, repo, realGitDirs(t)); err != nil || !reflect.DeepEqual(got2, want) {
 		t.Fatalf("하위 폴더: %q %v", got2, err)
 	}
 
@@ -707,12 +709,12 @@ func TestGitWritableDirs(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(common, "logs")); err != nil {
 		t.Fatal(err)
 	}
-	if got3, err := GitWritableDirs(wt, realGitDirs(t)); err != nil || !reflect.DeepEqual(got3, want[:3]) {
+	if got3, err := GitWritableDirs(wt, repo, realGitDirs(t)); err != nil || !reflect.DeepEqual(got3, want[:3]) {
 		t.Fatalf("logs 없음: %q %v", got3, err)
 	}
 
 	// 메인 체크아웃은 .git이 worktree 안이라 이미 쓸 수 있으므로 넣지 않는다(경고 없음).
-	if got, err := GitWritableDirs(repo, realGitDirs(t)); err != nil || got != nil {
+	if got, err := GitWritableDirs(repo, repo, realGitDirs(t)); err != nil || got != nil {
 		t.Fatalf("메인 체크아웃: %q %v", got, err)
 	}
 
@@ -723,13 +725,199 @@ func TestGitWritableDirs(t *testing.T) {
 		"없는 gitdir":   func(string) (string, string, error) { return filepath.Join(common, "nope"), common, nil },
 		"worktree 포함": func(string) (string, string, error) { return "/", "/", nil },
 	} {
-		if got, err := GitWritableDirs(wt, run); err == nil || got != nil {
+		if got, err := GitWritableDirs(wt, repo, run); err == nil || got != nil {
 			t.Errorf("%s: got %q err %v", name, got, err)
 		}
 	}
 	// git 밖 폴더에서는 실제 git이 실패한다.
-	if got, err := GitWritableDirs(t.TempDir(), realGitDirs(t)); err == nil || got != nil {
+	if got, err := GitWritableDirs(t.TempDir(), repo, realGitDirs(t)); err == nil || got != nil {
 		t.Errorf("git 밖: got %q err %v", got, err)
+	}
+}
+
+// TestGitWritableDirsForged는 워커가 worktree의 .git 파일이나 gitdir 안의 commondir·gitdir을 고쳐
+// 엉뚱한 폴더(다른 저장소, 홈 아래 폴더 등)를 쓰기 허용 경로로 받게 하는 경우를 거부하는지 확인한다(#38).
+func TestGitWritableDirsForged(t *testing.T) {
+	repo, wt := gitRepoWithWorktree(t)
+	common := filepath.Join(repo, ".git")
+	wtGitDir := filepath.Join(common, "worktrees", "job")
+	base := filepath.Dir(repo)
+	write := func(p, s string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(p string) string {
+		t.Helper()
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	reject := func(name, wantErr string) {
+		t.Helper()
+		got, err := GitWritableDirs(wt, repo, realGitDirs(t))
+		if err == nil || got != nil || !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("%s: got %q err %v", name, got, err)
+		}
+	}
+
+	// 다른 저장소와 그 worktree: .git 파일을 그쪽 gitdir로 바꾸면 공통 디렉터리가 다르다.
+	other, otherWt := filepath.Join(base, "other"), filepath.Join(base, "wt", "other-job")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", other},
+		{"-C", other, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"-C", other, "worktree", "add", "-q", "-b", "other-job", otherWt},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	dotGit := filepath.Join(wt, ".git")
+	orig := read(dotGit)
+	write(dotGit, "gitdir: "+filepath.Join(other, ".git", "worktrees", "other-job")+"\n")
+	reject("다른 저장소 gitdir", "공통 git 디렉터리")
+	write(dotGit, orig)
+
+	// 이슈 원문 사례: .git 파일을 `gitdir: <main>/.git`으로 바꾸면 메인 .git(config·hooks 포함)이 열리면 안 된다.
+	write(dotGit, "gitdir: "+common+"\n")
+	reject("메인 .git gitdir", "worktrees 아래가 아닙니다")
+	write(dotGit, orig)
+
+	// 같은 저장소의 다른 worktree gitdir을 빌려 쓰면 gitdir 파일이 이 worktree를 가리키지 않는다.
+	sibling := filepath.Join(base, "wt", "sibling")
+	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", "sibling", sibling).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v %s", err, out)
+	}
+	write(dotGit, "gitdir: "+filepath.Join(common, "worktrees", "sibling")+"\n")
+	reject("다른 worktree gitdir", "이 worktree")
+	write(dotGit, orig)
+
+	// worktrees 밖의 가짜 gitdir(commondir로 진짜 저장소를 가리킴)은 쓰기 허용하지 않는다.
+	fake := filepath.Join(base, "secret")
+	if err := os.MkdirAll(fake, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"HEAD", "commondir", "gitdir"} {
+		write(filepath.Join(fake, f), read(filepath.Join(wtGitDir, f)))
+	}
+	write(filepath.Join(fake, "commondir"), common+"\n")
+	write(dotGit, "gitdir: "+fake+"\n")
+	reject("worktrees 밖 gitdir", "worktrees 아래가 아닙니다")
+	write(dotGit, orig)
+
+	// gitdir 안의 commondir을 다른 저장소로 바꾸면 공통 디렉터리가 달라진다.
+	commondir := filepath.Join(wtGitDir, "commondir")
+	origCommon := read(commondir)
+	write(commondir, filepath.Join(other, ".git")+"\n")
+	reject("commondir 변조", "공통 git 디렉터리")
+	write(commondir, origCommon)
+
+	// commondir·gitdir을 FIFO·큰 파일·여러 줄로 바꿔도 멈추지 않고 거부한다. 실제 git은 FIFO에서 멈출 수 있어
+	// 변조 전에 받은 rev-parse 결과를 그대로 돌려주는 run으로 steward 쪽 확인만 본다.
+	gd, cd, err := realGitDirs(t)(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed := func(string) (string, string, error) { return gd, cd, nil }
+	reject = func(name, wantErr string) {
+		t.Helper()
+		got, err := GitWritableDirs(wt, repo, fixed)
+		if err == nil || got != nil || !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("%s: got %q err %v", name, got, err)
+		}
+	}
+	for _, meta := range []string{"commondir", "gitdir"} {
+		p := filepath.Join(wtGitDir, meta)
+		origMeta := read(p)
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rejectWithin(t, meta+" FIFO", func() error {
+			got, err := GitWritableDirs(wt, repo, fixed)
+			if err == nil && got != nil {
+				return nil
+			}
+			return err
+		})
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		write(p, strings.TrimSpace(origMeta)+"\n"+strings.Repeat(" ", 4<<10))
+		reject(meta+" 4KiB 초과", meta)
+		write(p, strings.TrimSpace(origMeta)+"\n"+strings.TrimSpace(origMeta)+"\n")
+		reject(meta+" 여러 줄", meta)
+		write(p, origMeta)
+	}
+
+	// 기록된 메인 저장소가 다르면(다른 저장소 기록) 거부한다.
+	if got, err := GitWritableDirs(wt, other, realGitDirs(t)); err == nil || got != nil {
+		t.Fatalf("다른 기록 저장소: got %q err %v", got, err)
+	}
+	// 기록 저장소를 모르면 거부한다.
+	if got, err := GitWritableDirs(wt, "", realGitDirs(t)); err == nil || got != nil {
+		t.Fatalf("기록 저장소 없음: got %q err %v", got, err)
+	}
+	// 되돌리면 다시 정상이다.
+	if got, err := GitWritableDirs(wt, repo, realGitDirs(t)); err != nil || len(got) == 0 {
+		t.Fatalf("복구 후: got %q err %v", got, err)
+	}
+}
+
+// rejectWithin은 fn이 5초 안에 오류를 돌려주는지 본다(FIFO에서 멈추지 않는지).
+func rejectWithin(t *testing.T, name string, fn func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("%s: 거부해야 함", name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: 5초 안에 끝나지 않음", name)
+	}
+}
+
+// TestReadMetaFile은 git 메타데이터 파일을 작은 일반 파일의 한 줄일 때만 읽는지 확인한다(#38).
+func TestReadMetaFile(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := readMetaFile(write(t, filepath.Join(dir, "ok"), "  /a/b/.git \n")); err != nil || got != "/a/b/.git" {
+		t.Fatalf("정상: got %q err %v", got, err)
+	}
+	// 정확히 4KiB인 한 줄은 읽는다.
+	exact := "/" + strings.Repeat("a", 4<<10-1)
+	if got, err := readMetaFile(write(t, filepath.Join(dir, "exact"), exact)); err != nil || got != exact {
+		t.Fatalf("4KiB: len %d err %v", len(got), err)
+	}
+	fifo := filepath.Join(dir, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rejectWithin(t, "FIFO", func() error { _, err := readMetaFile(fifo); return err })
+	for _, tc := range []struct{ name, content string }{
+		{"4KiB 초과", exact + "a"},
+		{"4KiB 초과 공백", "/a\n" + strings.Repeat(" ", 4<<10)},
+		{"여러 줄", "/a\n/b\n"},
+		{"CR", "/a\r/b"},
+		{"NUL", "/a\x00b"},
+		{"빈 파일", ""},
+		{"공백만", " \n\t"},
+	} {
+		if got, err := readMetaFile(write(t, filepath.Join(dir, "case"), tc.content)); err == nil {
+			t.Errorf("%s: 거부해야 함, got %q", tc.name, got)
+		}
+	}
+	if _, err := readMetaFile(dir); err == nil {
+		t.Error("디렉터리: 거부해야 함")
+	}
+	if _, err := readMetaFile(filepath.Join(dir, "missing")); err == nil {
+		t.Error("없는 파일: 거부해야 함")
 	}
 }
 

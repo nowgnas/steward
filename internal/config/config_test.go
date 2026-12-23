@@ -700,6 +700,28 @@ func TestManagerCommandsSettings(t *testing.T) {
 			t.Errorf("%s는 설정 오류여야 함", body)
 		}
 	}
+	if w := cfg.ManagerCommandWarnings(); len(w) != 0 {
+		t.Errorf("일반 도구는 경고 없음: %q", w)
+	}
+}
+
+// TestManagerCommandRunnerWarnings는 인터프리터·실행기를 managerCommands·allowedBashPrefixes에 넣으면
+// 설정 오류 없이 경고만 하는지 확인한다(#38, 기존 설정 호환).
+func TestManagerCommandRunnerWarnings(t *testing.T) {
+	setEnv(t, t.TempDir())
+	writeConfig(t, `{"managerCommands": [{"command": "python3", "subcommands": ["manage.py"]}, {"command": "npm", "subcommands": ["run"]},
+		{"command": "tasktool", "subcommands": ["status"]}], "allowedBashPrefixes": ["make test", "go test", "ls -la"]}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("경고만 하고 설정은 받아야 함: %v", err)
+	}
+	w := cfg.ManagerCommandWarnings()
+	joined := strings.Join(w, "\n")
+	if len(w) != 4 || !strings.Contains(joined, "managerCommands의 python3") || !strings.Contains(joined, "managerCommands의 npm") ||
+		!strings.Contains(joined, `"make test"`) || !strings.Contains(joined, `"go test"`) || strings.Contains(joined, "tasktool") ||
+		strings.Contains(joined, "ls -la") {
+		t.Fatalf("경고 = %q", w)
+	}
 }
 
 // TestWorkerWritableDirsSettings는 workerWritableDirs 형식 검증과, 고정 경로가 상태·설정 폴더와 겹치면
@@ -728,12 +750,71 @@ func TestWorkerWritableDirsSettings(t *testing.T) {
 		t.Errorf("겹치지 않는 경로: %v", err)
 	}
 
+	// #38: 넓거나 hook 설정을 포함하는 민감한 경로는 실행 중에 찾은 경로라도 받지 않는다.
+	repoRoot := filepath.Join(home, "work", "repo")
+	projRoot := filepath.Join(home, "work", "proj")
+	for _, d := range []string{filepath.Join(repoRoot, ".git", "hooks"), filepath.Join(projRoot, ".claude")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 홈의 상위, 루트 바로 아래, 홈의 CLI·git·셸 설정과 실행 파일 폴더, 저장소·프로젝트 루트와 그 hook 설정 폴더.
+	for _, p := range []string{
+		filepath.Dir(home),
+		"/tmp",
+		"/usr",
+		filepath.Join(home, ".claude"),
+		filepath.Join(home, ".claude", "projects"),
+		filepath.Join(home, ".codex"),
+		filepath.Join(home, ".config", "git"),
+		filepath.Join(home, ".ssh"),
+		filepath.Join(home, ".local", "bin"),
+		repoRoot,
+		filepath.Join(repoRoot, ".git"),
+		filepath.Join(repoRoot, ".git", "hooks"),
+		projRoot,
+		filepath.Join(projRoot, ".claude"),
+		filepath.Join(home, "work", "x", ".husky"),
+	} {
+		if err := cfg.CheckWorkerWritableDir(p); err == nil {
+			t.Errorf("%s: 민감한 경로는 오류여야 함", p)
+		}
+	}
+	// 루트 바로 아래 공유 폴더의 실제 경로(macOS /tmp → /private/tmp, /var → /private/var)와 임시 폴더도
+	// 이름이 루트 바로 아래가 아니어도 같은 폴더이므로 거부한다.
+	for _, p := range []string{"/tmp", "/var", "/etc", os.TempDir()} {
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			continue
+		}
+		if err := cfg.CheckWorkerWritableDir(real); err == nil {
+			t.Errorf("%s(%s의 실제 경로): 공유 폴더는 오류여야 함", real, p)
+		}
+	}
+	if real, _ := filepath.EvalSymlinks("/tmp"); real == "/private/tmp" {
+		if err := cfg.CheckWorkerWritableDir("/private/tmp"); err == nil {
+			t.Errorf("/private/tmp: 공유 폴더는 오류여야 함")
+		}
+		if err := cfg.CheckWorkerWritableDir("/private/tmp/tool-out"); err != nil {
+			t.Errorf("/private/tmp 아래 폴더는 받아야 함: %v", err)
+		}
+	}
+	for _, p := range []string{filepath.Join(home, "work"), filepath.Join(home, "work", "repo-cache"),
+		filepath.Join(home, ".cache", "tool"), filepath.Join(home, ".local", "state", "forge", "x")} {
+		if err := cfg.CheckWorkerWritableDir(p); err != nil {
+			t.Errorf("%s: 일반 경로는 받아야 함: %v", p, err)
+		}
+	}
+
 	bad := []string{
 		`{"workerWritableDirs": [{}]}`,
 		`{"workerWritableDirs": [{"path": "~/x", "command": ["tasktool"]}]}`,
 		`{"workerWritableDirs": [{"path": "relative/x"}]}`,
 		`{"workerWritableDirs": [{"path": "/"}]}`,
 		`{"workerWritableDirs": [{"path": "~"}]}`,
+		`{"workerWritableDirs": [{"path": "~/.claude"}]}`,
+		`{"workerWritableDirs": [{"path": "/tmp"}]}`,
+		`{"workerWritableDirs": [{"path": "` + repoRoot + `"}]}`,
 		`{"workerWritableDirs": [{"path": "` + stateDir + `"}]}`,
 		`{"workerWritableDirs": [{"path": "` + filepath.Join(stateDir, "notes", "x") + `"}]}`,
 		`{"workerWritableDirs": [{"path": "` + filepath.Dir(stateDir) + `"}]}`,

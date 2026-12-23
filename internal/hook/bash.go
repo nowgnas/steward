@@ -2,6 +2,7 @@ package hook
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -363,7 +364,9 @@ func (p bashPolicy) allowSegment(words []string) bool {
 	if builtinAllowed(cmd, args) {
 		return true
 	}
-	if subs, ok := p.managers[cmd]; ok {
+	// find·rg·fd처럼 hook이 위험한 옵션(-delete, --pre, -x 등)을 따로 막는 명령은 managerCommands에 넣어도
+	// 그 기본 거부를 넘지 못한다. 넓히려면 사람이 allowedBashPrefixes에 명시적으로 적는다.
+	if subs, ok := p.managers[cmd]; ok && !optionRestrictedCommands[cmd] {
 		if allowManagerCommand(subs, args) {
 			return true
 		}
@@ -396,6 +399,12 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 		if p.cwd != "" && (!filepath.IsAbs(p.cwd) || underAny(p.cwd, p.writeRoots)) {
 			return false
 		}
+		// file URL(file:notes, file:%2F...)을 먼저 로컬 경로로 풀어 둔다. 풀기 전 모양으로는 '/'가 없어
+		// 경로로 보이지 않거나 상대 이름이 맨 이름 검사에서 빠진다.
+		args, ok := resolveFileURLArgs(args)
+		if !ok {
+			return false
+		}
 		for _, pv := range pathArgValues(args) {
 			v := pv.value
 			if unsafePathArg(v) {
@@ -415,8 +424,150 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 				return false
 			}
 		}
+		if p.bareNameHitsRoot(args) {
+			return false
+		}
 	}
 	return true
+}
+
+// fileURLPath는 file: URL(file:///p, file://localhost/p, file:p)이면 가리키는 로컬 경로를, 아니면 v를 그대로
+// 돌려준다. git clone·fetch 같은 도구는 file URL을 로컬 경로로 읽으므로 경로와 같은 검사를 받아야 한다.
+// 다른 호스트를 가리키거나, 퍼센트 인코딩을 풀 수 없거나, query·fragment가 있으면 판단할 수 없어 ok=false다.
+func fileURLPath(v string) (string, bool) {
+	if len(v) < 5 || !strings.EqualFold(v[:5], "file:") {
+		return v, true
+	}
+	rest := v[5:]
+	// query(?)·fragment(#)는 소비자마다 떼는 방식이 다르다. 표준 파서는 떼고 경로만 쓰지만(file:notes/x#/../../y →
+	// notes/x) 경로째 검사하면 ..가 앞부분을 지워 보호 경로를 놓친다. 어느 해석이 맞는지 알 수 없으므로 퍼센트
+	// 인코딩을 푼 뒤의 것까지 포함해 보수적으로 거부한다.
+	if strings.ContainsAny(rest, "?#") {
+		return "", false
+	}
+	if strings.HasPrefix(rest, "//") {
+		host, path, _ := strings.Cut(rest[2:], "/")
+		if host != "" && !strings.EqualFold(host, "localhost") {
+			return "", false
+		}
+		rest = "/" + path
+	}
+	decoded, err := url.PathUnescape(rest)
+	if err != nil || decoded == "" || strings.ContainsAny(decoded, "\x00\n\r?#") {
+		return "", false
+	}
+	return decoded, true
+}
+
+// resolveFileURLArgs는 인자 안의 file: URL을 fileURLPath로 푼 인자 목록을 돌려준다. URL 위치는 인자 맨 앞,
+// k=v의 = 바로 뒤, 짧은 옵션 묶음(-qcfile:...)의 옵션 글자 뒤다. 풀 수 없는 URL이 있으면 ok=false다.
+func resolveFileURLArgs(args []string) ([]string, bool) {
+	out := make([]string, len(args))
+	for i, a := range args {
+		at := fileURLIndex(a)
+		if at < 0 {
+			out[i] = a
+			continue
+		}
+		v, ok := fileURLPath(a[at:])
+		if !ok {
+			return nil, false
+		}
+		out[i] = a[:at] + v
+	}
+	return out, true
+}
+
+// fileURLIndex는 a에서 file: URL이 시작하는 위치를, 없으면 -1을 돌려준다.
+// "file:"은 ASCII라 원문 바이트를 ASCII 대소문자만 무시하고 비교한다. strings.ToLower는 바이트 길이를 바꾸는
+// 글자(Ⱥ→ⱥ 등)가 있으면 위치가 원문과 어긋나므로 쓰지 않는다.
+func fileURLIndex(a string) int {
+	const scheme = "file:"
+	shortOpt := strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--")
+	for at := 0; at+len(scheme) <= len(a); at++ {
+		if !asciiEqualFold(a[at:at+len(scheme)], scheme) {
+			continue
+		}
+		prefix := a[:at]
+		if prefix == "" || strings.HasSuffix(prefix, "=") || (shortOpt && at >= 2 && !strings.Contains(prefix, "=")) {
+			return at
+		}
+	}
+	return -1
+}
+
+// asciiEqualFold는 같은 길이의 s와 t를 ASCII 대소문자만 무시하고 바이트 단위로 비교한다.
+func asciiEqualFold(s, t string) bool {
+	if len(s) != len(t) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c, d := s[i], t[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if 'A' <= d && d <= 'Z' {
+			d += 'a' - 'A'
+		}
+		if c != d {
+			return false
+		}
+	}
+	return true
+}
+
+// bareNameHitsRoot는 '/' 없는 맨 이름 인자가 cwd 기준으로 쓰기 루트를 가리키는지 본다. cwd가 쓰기 루트의
+// 상위 폴더면(예: cwd=상태 폴더, 인자 notes) 이름 하나로 쓰기 루트를 가리킬 수 있다. 위치 인자, k=v의 v,
+// 짧은 옵션 묶음(-rnotes)의 뒷부분을 후보로 보고, glob 글자가 있으면 셸이 확장할 cwd의 이름들을 본다.
+// cwd를 모르면 이전처럼 보지 않는다(경로처럼 보이는 인자는 safeLocations가 따로 막는다).
+func (p bashPolicy) bareNameHitsRoot(args []string) bool {
+	if !filepath.IsAbs(p.cwd) {
+		return false
+	}
+	for _, a := range args {
+		for _, name := range bareNameCandidates(a) {
+			if !strings.ContainsAny(name, "*?[") {
+				if underAny(filepath.Join(p.cwd, name), p.writeRoots) {
+					return true
+				}
+				continue
+			}
+			matches, err := filepath.Glob(filepath.Join(p.cwd, name))
+			if err != nil {
+				return true
+			}
+			for _, m := range matches {
+				if underAny(m, p.writeRoots) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// bareNameCandidates는 인자 a에서 cwd 기준 이름으로 쓰일 수 있는 '/' 없는 값을 고른다.
+func bareNameCandidates(a string) []string {
+	var out []string
+	add := func(s string) {
+		if s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\x00") && !strings.HasPrefix(s, "~") {
+			out = append(out, s)
+		}
+	}
+	name, v, hasValue := strings.Cut(a, "=")
+	switch {
+	case !strings.HasPrefix(a, "-"):
+		add(a)
+	case !strings.HasPrefix(a, "--"):
+		// 짧은 옵션 묶음: 어느 글자부터 값인지 모르므로 뒷부분을 모두 후보로 본다(-xrnotes → rnotes, notes, …).
+		for j := 2; j < len(name); j++ {
+			add(name[j:])
+		}
+	}
+	if hasValue {
+		add(v)
+	}
+	return out
 }
 
 // gitLocationsSafe는 git이 동작할 저장소(cwd와 -C 대상을 git처럼 이어 붙인 것)가 쓰기 루트 밖인지 본다.
@@ -487,9 +638,14 @@ func pathArgValues(args []string) []pathArgValue {
 			}
 			continue
 		}
-		// 붙여 쓴 짧은 옵션(-r/notes/x, -C../x)의 경로 부분도 본다.
-		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && !hasValue && len(a) > 2 && pathLikeArg(a[2:]) {
-			out = append(out, pathArgValue{a[2:], true})
+		// 붙여 쓴 짧은 옵션(-r/notes/x, -C../x)의 경로 부분도 본다. 불리언 옵션과 묶으면(-qr/notes, -xC../x)
+		// 어느 글자부터 값인지 알 수 없으므로 경로처럼 보이는 뒷부분을 모두 후보로 본다.
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
+			for j := 2; j < len(a); j++ {
+				if pathLikeArg(a[j:]) {
+					out = append(out, pathArgValue{a[j:], true})
+				}
+			}
 		}
 		if !strings.HasPrefix(a, "-") && pathLikeArg(a) {
 			out = append(out, pathArgValue{a, false})
@@ -560,6 +716,12 @@ func hasWordPrefix(words, prefix []string) bool {
 		}
 	}
 	return true
+}
+
+// optionRestrictedCommands는 builtinAllowed가 위험한 옵션만 골라 막는 명령이다. managerCommands로 이 거부를
+// 넘을 수 없다(예: managerCommands에 find를 넣어도 find . -delete는 막힌다).
+var optionRestrictedCommands = map[string]bool{
+	"find": true, "rg": true, "fd": true, "tree": true, "file": true, "date": true,
 }
 
 func builtinAllowed(cmd string, args []string) bool {

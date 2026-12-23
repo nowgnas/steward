@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -407,7 +408,12 @@ var gitCommonSubdirs = []string{"objects", "refs", "logs"}
 // worktree 전용 gitdir(index·HEAD 등)과 공통 디렉터리의 objects·refs·logs(있는 것만).
 // gitdir이 worktree 안이면(메인 체크아웃 등) 이미 쓸 수 있으므로 nil을 돌려준다.
 // 쓸 수 없으면 nil과 이유를 돌려준다(워커 실행은 막지 않음).
-func GitWritableDirs(dir string, run GitDirsFunc) ([]string, error) {
+//
+// worktree의 .git 파일과 gitdir 안의 commondir은 워커가 고칠 수 있다(gitdir은 지난 실행에서 쓰기 허용됨).
+// 그래서 git이 알려 준 경로를 그대로 믿지 않고, 공통 디렉터리가 기록된 메인 저장소의 .git(repoRoot/.git)이고
+// gitdir이 그 아래 worktrees/<이름>이며, gitdir의 commondir·gitdir 파일도 같은 저장소·이 worktree를
+// 가리키는지 확인한다. 다르면 ~/.ssh나 다른 저장소의 refs처럼 엉뚱한 곳이 쓰기 허용될 수 있어 넣지 않는다.
+func GitWritableDirs(dir, repoRoot string, run GitDirsFunc) ([]string, error) {
 	gitDir, commonDir, err := run(dir)
 	if err != nil {
 		return nil, err
@@ -429,6 +435,9 @@ func GitWritableDirs(dir string, run GitDirsFunc) ([]string, error) {
 	if fi, err := os.Stat(gitDir); err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("gitdir이 없습니다: %s", gitDir)
 	}
+	if err := checkWorktreeGitDirs(dir, repoRoot, gitDir, commonDir); err != nil {
+		return nil, err
+	}
 	dirs := []string{gitDir}
 	for _, sub := range gitCommonSubdirs {
 		p := filepath.Join(commonDir, sub)
@@ -438,6 +447,71 @@ func GitWritableDirs(dir string, run GitDirsFunc) ([]string, error) {
 		dirs = append(dirs, p)
 	}
 	return dirs, nil
+}
+
+// checkWorktreeGitDirs는 git이 알려 준 gitdir·공통 디렉터리가 기록된 메인 저장소의 linked worktree 구조인지 본다.
+// 비교는 심볼릭 링크를 푼 경로로 한다.
+func checkWorktreeGitDirs(dir, repoRoot, gitDir, commonDir string) error {
+	if repoRoot == "" || !filepath.IsAbs(repoRoot) {
+		return fmt.Errorf("기록된 메인 저장소 경로가 없습니다: %q", repoRoot)
+	}
+	wantCommon := realOr(filepath.Join(repoRoot, ".git"))
+	if realOr(commonDir) != wantCommon {
+		return fmt.Errorf("공통 git 디렉터리(%s)가 기록된 메인 저장소의 .git(%s)이 아닙니다", commonDir, wantCommon)
+	}
+	realGitDir := realOr(gitDir)
+	if filepath.Dir(realGitDir) != filepath.Join(wantCommon, "worktrees") {
+		return fmt.Errorf("gitdir(%s)이 메인 저장소의 worktrees 아래가 아닙니다", gitDir)
+	}
+	// gitdir/commondir은 git이 공통 디렉터리를 찾는 파일이다. rev-parse 결과와 같아야 한다.
+	common, err := readMetaFile(filepath.Join(realGitDir, "commondir"))
+	if err != nil {
+		return fmt.Errorf("gitdir의 commondir을 읽을 수 없습니다: %w", err)
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(realGitDir, common)
+	}
+	if realOr(common) != wantCommon {
+		return fmt.Errorf("gitdir의 commondir(%s)이 메인 저장소의 .git이 아닙니다", common)
+	}
+	// gitdir/gitdir은 이 worktree의 .git 파일을 가리킨다. 다른 worktree의 gitdir을 빌려 쓰지 못하게 한다.
+	back, err := readMetaFile(filepath.Join(realGitDir, "gitdir"))
+	if err != nil {
+		return fmt.Errorf("gitdir의 gitdir 파일을 읽을 수 없습니다: %w", err)
+	}
+	if !filepath.IsAbs(back) {
+		back = filepath.Join(realGitDir, back)
+	}
+	if filepath.Base(back) != ".git" || !under(realOr(filepath.Dir(back)), realOr(dir)) {
+		return fmt.Errorf("gitdir(%s)이 이 worktree(%s)의 것이 아닙니다", gitDir, dir)
+	}
+	return nil
+}
+
+// readMetaFile은 git 메타데이터 파일(한 줄 경로)을 일반 파일일 때만 4KiB까지 읽어 앞뒤 공백을 뗀 값을 돌려준다.
+// O_NONBLOCK으로 열고 연 파일을 다시 확인해, 워커가 FIFO로 바꿔 두어도 멈추지 않는다.
+func readMetaFile(p string) (string, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > 4<<10 {
+		return "", fmt.Errorf("%s는 작은 일반 파일이 아닙니다", filepath.Base(p))
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 4<<10))
+	if err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(string(data))
+	if v == "" || strings.ContainsAny(v, "\x00\n\r") {
+		return "", fmt.Errorf("%s 내용이 한 줄 경로가 아닙니다", filepath.Base(p))
+	}
+	return v, nil
 }
 
 // AddWritableDirs는 argv에 dirs를 `--add-dir <경로>`로 차례대로 넣은 새 명령과 바뀐 지시문 위치를 돌려준다.

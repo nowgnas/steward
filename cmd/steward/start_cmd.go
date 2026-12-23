@@ -206,7 +206,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	// 설정 workerWritableDirs의 경로를 쓰기 허용 경로로 덧붙인다(dry-run에도 보임. command는 dry-run에서도 실행).
 	p.writableDirs = a.findWritableDirs(cfg, p.w.CLI, p.w.Worktree, rec, untrustedRoots(cfg, rec))
 	// codex는 worktree 밖 git 메타데이터(gitdir·objects·refs·logs)도 쓰기 허용해야 커밋할 수 있다.
-	p.gitDirs = a.findGitDirs(p.w.CLI, p.w.Worktree, untrustedRoots(cfg, rec))
+	p.gitDirs = a.findGitDirs(p.w.CLI, p.w.Worktree, rec.RepoRoot, untrustedRoots(cfg, rec))
 
 	if mode == worker.ModeHeadless {
 		p.logPath = config.WorkerLogPath(cfg.StateDir, slug)
@@ -287,7 +287,8 @@ func (a app) findWritableDirs(cfg config.Config, cli, dir string, rec state.Work
 
 // findGitDirs는 dir(worktree)에서 codex가 git 커밋에 쓰는 worktree 밖 경로를 찾는다. codex가 아니면 찾지 않는다.
 // git이 없거나 실패하면 stderr에 경고 한 줄만 남기고 nil을 돌려준다(워커는 그대로 띄움).
-func (a app) findGitDirs(cli, dir string, untrusted []string) []string {
+// repoRoot는 기록된 메인 저장소로, gitdir·공통 디렉터리가 그 저장소의 것인지 확인하는 데 쓴다.
+func (a app) findGitDirs(cli, dir, repoRoot string, untrusted []string) []string {
 	if !worker.SupportsGitDirs(cli) {
 		return nil
 	}
@@ -301,7 +302,7 @@ func (a app) findGitDirs(cli, dir string, untrusted []string) []string {
 			return worker.RunGitDirs(exe, dir)
 		}
 	}
-	dirs, err := worker.GitWritableDirs(dir, run)
+	dirs, err := worker.GitWritableDirs(dir, repoRoot, run)
 	if err != nil {
 		fmt.Fprintf(a.stderr, "steward: git 쓰기 경로를 허용하지 않습니다: %v\n", err)
 		return nil

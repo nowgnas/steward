@@ -752,7 +752,7 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 	}
 	gitDirs := x.gitDirs
 	if x.findGitDirs {
-		gitDirs = a.findGitDirs(x.cli, x.dir, untrusted)
+		gitDirs = a.findGitDirs(x.cli, x.dir, rec.RepoRoot, untrusted)
 	}
 	argv, _ = worker.AddWritableDirs(x.cli, argv, -1, append(append([]string{}, extraDirs...), gitDirs...))
 

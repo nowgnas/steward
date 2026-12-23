@@ -253,6 +253,35 @@ var ManagerCommandDenied = map[string]bool{
 	"git": true, "steward": true, "gh": true,
 }
 
+// managerRunnerCommands는 인자로 받은 코드·스크립트·작업 정의를 실행하는 인터프리터·실행기다. managerCommands나
+// allowedBashPrefixes에 넣으면 하위 명령을 좁혀도(예: python -c, npm run, make <대상>) 관리 세션이 임의 코드를
+// 실행할 수 있다. 기존 설정 호환을 위해 거부하지 않고 경고만 한다.
+var managerRunnerCommands = map[string]bool{
+	"python": true, "python3": true, "node": true, "deno": true, "bun": true, "perl": true, "ruby": true,
+	"php": true, "lua": true, "osascript": true, "awk": true, "gawk": true, "java": true,
+	"npx": true, "npm": true, "pnpm": true, "yarn": true, "uv": true, "uvx": true, "pipx": true,
+	"make": true, "just": true, "rake": true, "go": true, "cargo": true, "gradle": true, "mvn": true,
+	"docker": true, "podman": true,
+}
+
+// ManagerCommandWarnings는 managerCommands·allowedBashPrefixes 중 인터프리터·실행기로 시작하는 항목마다 경고 한
+// 줄을 돌려준다. 동작은 막지 않는다.
+func (c Config) ManagerCommandWarnings() []string {
+	var out []string
+	for _, m := range c.ManagerCommands {
+		if managerRunnerCommands[m.Command] {
+			out = append(out, fmt.Sprintf("managerCommands의 %s는 인터프리터·실행기라 하위 명령(%s)을 좁혀도 관리 세션이 임의 코드를 실행할 수 있습니다",
+				m.Command, strings.Join(m.Subcommands, ", ")))
+		}
+	}
+	for _, p := range c.AllowedBashPrefixes {
+		if f := strings.Fields(p); len(f) > 0 && managerRunnerCommands[filepath.Base(f[0])] {
+			out = append(out, fmt.Sprintf("allowedBashPrefixes의 %q는 인터프리터·실행기로 시작해 관리 세션이 임의 코드를 실행할 수 있습니다", p))
+		}
+	}
+	return out
+}
+
 // validateManagerCommands는 managerCommands 형식을 확인한다.
 func validateManagerCommands(list []ManagerCommand) error {
 	seen := map[string]bool{}
@@ -333,6 +362,87 @@ func (c Config) CheckWorkerWritableDir(p string) error {
 	if dir := c.ConfigDir(); dir != "" {
 		if within(rp, dir) || within(dir, rp) {
 			return fmt.Errorf("설정 폴더(%s)와 겹칩니다: %s", dir, p)
+		}
+	}
+	return sensitiveWritableDir(p, rp)
+}
+
+// sensitiveHomeDirs는 홈 아래에서 워커에게 쓰기를 주면 샌드박스 밖 실행으로 이어지는 폴더다. CLI 설정·hook
+// (.claude, .codex 등), git 전역 hook·설정(.config/git), 셸·ssh 설정, PATH의 실행 파일(.local/bin)이 있다.
+// ~/.local은 도구 상태(~/.local/state/<도구>)를 쓰는 정상 사용이 있어 실행 파일 폴더(.local/bin)만 막는다.
+var sensitiveHomeDirs = []string{
+	".claude", ".codex", ".cursor", ".gemini", ".config", ".ssh", ".gnupg", filepath.Join(".local", "bin"),
+}
+
+// sharedRootsCanonical은 루트 바로 아래 폴더(/tmp, /var 등)와 임시 폴더의 심볼릭 링크를 푼 경로를 돌려준다.
+// macOS의 /tmp는 /private/tmp를 가리키므로, 루트 바로 아래인지 이름만 보면 /private/tmp를 놓친다.
+func sharedRootsCanonical() []string {
+	root := string(filepath.Separator)
+	names := []string{"tmp", "var", "etc"}
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+	}
+	var out []string
+	for _, n := range names {
+		if real, err := filepath.EvalSymlinks(filepath.Join(root, n)); err == nil {
+			out = append(out, filepath.Clean(real))
+		}
+	}
+	if tmp := os.TempDir(); tmp != "" {
+		if real, err := filepath.EvalSymlinks(tmp); err == nil {
+			out = append(out, filepath.Clean(real))
+		}
+	}
+	return out
+}
+
+// hookConfigNames는 그 아래를 쓸 수 있으면 다음 git·CLI 실행에서 명령이 실행되는 설정 폴더 이름이다
+// (저장소 hook·설정, 프로젝트별 CLI hook 설정).
+var hookConfigNames = []string{".git", ".claude", ".codex", ".cursor", ".husky", ".githooks"}
+
+// sensitiveWritableDir는 워커 쓰기 허용 폴더가 너무 넓거나 hook 설정을 포함하는지 본다. p는 정리한 경로,
+// rp는 심볼릭 링크를 푼 경로다. 거부: 홈이나 그 상위, 루트 바로 아래 폴더(/tmp, /Users 등), 홈의 민감한
+// 폴더와 겹치는 경로, 경로 안에 .git·.claude 같은 설정 폴더가 있는 경로, 바로 아래에 그런 폴더가 있는
+// 경로(저장소·프로젝트 루트). 더 깊은 곳의 저장소까지는 찾지 않는다.
+func sensitiveWritableDir(p, rp string) error {
+	for _, q := range []string{filepath.Clean(p), rp} {
+		if q == string(filepath.Separator) || filepath.Dir(q) == string(filepath.Separator) {
+			return fmt.Errorf("파일시스템 루트나 그 바로 아래 폴더는 너무 넓습니다: %s", p)
+		}
+	}
+	for _, s := range sharedRootsCanonical() {
+		if rp == s {
+			return fmt.Errorf("공유 폴더(%s)라 너무 넓습니다: %s", s, p)
+		}
+	}
+	if home, err := homeDir(); err == nil {
+		rh := resolveExisting(home)
+		for _, h := range []string{filepath.Clean(home), rh} {
+			if within(rp, h) || within(filepath.Clean(p), h) {
+				return fmt.Errorf("홈 디렉토리(%s)를 포함합니다: %s", home, p)
+			}
+		}
+		for _, name := range sensitiveHomeDirs {
+			s := resolveExisting(filepath.Join(home, name))
+			if within(rp, s) || within(s, rp) {
+				return fmt.Errorf("홈의 %s(CLI·git·셸 설정이나 실행 파일)와 겹칩니다: %s", name, p)
+			}
+		}
+	}
+	for _, q := range []string{filepath.Clean(p), rp} {
+		for _, c := range strings.Split(filepath.ToSlash(q), "/") {
+			for _, name := range hookConfigNames {
+				if c == name {
+					return fmt.Errorf("%s 폴더(hook·설정) 안의 경로입니다: %s", name, p)
+				}
+			}
+		}
+	}
+	for _, name := range hookConfigNames {
+		if _, err := os.Lstat(filepath.Join(rp, name)); err == nil {
+			return fmt.Errorf("바로 아래에 %s(hook·설정)가 있는 폴더입니다(저장소·프로젝트 루트): %s", name, p)
 		}
 	}
 	return nil
@@ -515,7 +625,7 @@ func LoadFile(path string) (Config, error) {
 	if err := cfg.normalize(path); err != nil {
 		return Config{}, fmt.Errorf("설정 값이 잘못되었습니다(%s): %w", path, err)
 	}
-	for _, warning := range cfg.WorkerRepoPatternWarnings() {
+	for _, warning := range append(cfg.WorkerRepoPatternWarnings(), cfg.ManagerCommandWarnings()...) {
 		fmt.Fprintln(os.Stderr, "steward: 경고: "+warning)
 	}
 	return cfg, nil

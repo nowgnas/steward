@@ -541,6 +541,53 @@ func TestBashWriteRootLocations(t *testing.T) {
 		{"tasktool cwd 상태 폴더", bash("tasktool verify --dir other", env.stateDir), true},
 		{"tasktool --dir 상대 이름", bash("tasktool verify --dir notes", env.stateDir), false},
 		{"tasktool 다른 옵션 = 절대 경로", bash("tasktool verify --x="+evil, env.repo), false},
+		// #38: 묶은 짧은 옵션, file URL, cwd 기준 맨 이름
+		{"tasktool 묶은 짧은 옵션 절대 경로", bash("tasktool status -qr"+evil, env.repo), false},
+		{"tasktool 묶은 짧은 옵션 상대 경로", bash("tasktool status -xC../state/steward/notes/evil", env.repo), false},
+		{"tasktool 묶은 짧은 옵션 ~ 경로", bash("tasktool status -qr~/x/*", env.repo), false},
+		{"tasktool 묶은 짧은 옵션 맨 이름", bash("tasktool status -qrnotes", env.stateDir), false},
+		{"tasktool 짧은 옵션 숫자 값", bash("tasktool status -n1.2", env.repo), true},
+		{"tasktool file URL 위치 인자", bash("tasktool card file://"+evil, env.repo), false},
+		{"tasktool file URL localhost", bash("tasktool card file://localhost"+evil, env.repo), false},
+		{"tasktool file URL 옵션 값", bash("tasktool verify --remote=file://"+evil, env.repo), false},
+		{"tasktool file URL 대문자", bash("tasktool verify --remote=FILE://"+evil, env.repo), false},
+		{"tasktool file URL 퍼센트 인코딩", bash("tasktool card file://"+strings.Replace(evil, "/notes/", "/%6eotes/", 1), env.repo), false},
+		{"tasktool file URL 다른 호스트", bash("tasktool card file://host/x", env.repo), false},
+		{"tasktool file URL 밖", bash("tasktool card file://"+env.repo+"/x", env.repo), true},
+		// file URL은 정규화한 뒤 검사한다: 슬래시 없는 상대 이름(file:notes)과 퍼센트 인코딩한 절대 경로.
+		{"tasktool file: 상대 이름", bash("tasktool card file:notes", env.stateDir), false},
+		{"tasktool file: 상대 이름 옵션 값", bash("tasktool verify --x=file:notes", env.stateDir), false},
+		{"tasktool file: 상대 이름 묶은 짧은 옵션", bash("tasktool status -qcfile:notes", env.stateDir), false},
+		{"tasktool file: 인코딩한 상대 경로", bash("tasktool card file:notes%2Fevil", env.stateDir), false},
+		{"tasktool file: 인코딩한 절대 경로", bash("tasktool card file:"+strings.ReplaceAll(evil, "/", "%2F"), env.repo), false},
+		{"tasktool file: 인코딩한 절대 경로 옵션 값", bash("tasktool verify --cfg=file:"+strings.ReplaceAll(evil, "/", "%2f"), env.repo), false},
+		{"tasktool file:/// 인코딩한 절대 경로", bash("tasktool card file:///"+strings.ReplaceAll(strings.TrimPrefix(evil, "/"), "/", "%2F"), env.repo), false},
+		{"tasktool file: 잘못된 인코딩", bash("tasktool card file:%zz", env.repo), false},
+		// query·fragment는 소비자마다 떼는 방식이 달라 보수적으로 거부한다(상대·절대·localhost, 인코딩한 것 포함).
+		{"tasktool file: 상대 fragment ..", bash("tasktool verify --cfg=file:notes/evil.yaml#/../../other", env.stateDir), false},
+		{"tasktool file: 상대 query ..", bash("tasktool verify --cfg='file:notes/evil.yaml?/../../other'", env.stateDir), false},
+		{"tasktool file: 상대 fragment 위치 인자", bash("tasktool card 'file:notes#x'", env.stateDir), false},
+		{"tasktool file:/// 절대 fragment ..", bash("tasktool card file://"+evil+"#/../../../../x", env.repo), false},
+		{"tasktool file:/// 절대 query ..", bash("tasktool card 'file://"+evil+"?/../../../../x'", env.repo), false},
+		{"tasktool file://localhost fragment ..", bash("tasktool card file://localhost"+evil+"#/../../../../x", env.repo), false},
+		{"tasktool file://localhost query", bash("tasktool card 'file://localhost"+env.repo+"/x?y'", env.repo), false},
+		{"tasktool file:// host 자리 fragment", bash("tasktool card 'file://#/x'", env.repo), false},
+		{"tasktool file: 밖 경로 fragment", bash("tasktool card file://"+env.repo+"/x#y", env.repo), false},
+		{"tasktool file: 인코딩한 fragment", bash("tasktool card file:notes%2Fevil.yaml%23%2F..%2F..%2Fother", env.stateDir), false},
+		{"tasktool file: 인코딩한 query", bash("tasktool card file:other%3Fx", env.stateDir), false},
+		{"tasktool file: 다른 이름", bash("tasktool card file:other", env.stateDir), true},
+		{"tasktool file: 인코딩한 밖 경로", bash("tasktool card file:"+strings.ReplaceAll(env.repo+"/x", "/", "%2F"), env.repo), true},
+		// 소문자 변환으로 바이트 길이가 바뀌는 글자(Ⱥ→ⱥ)가 앞에 있어도 원문 위치로 찾는다(이전에는 panic).
+		{"tasktool file: Unicode 접두 위치 인자", bash("tasktool task add 'ȺȺȺȺȺȺȺȺfile:x'", env.repo), true},
+		{"tasktool file: Unicode k=v 상대 이름", bash("tasktool task add 'ȺȺȺȺ=file:notes'", env.stateDir), false},
+		{"tasktool FILE: 대문자 상대 이름", bash("tasktool card FILE:notes", env.stateDir), false},
+		{"tasktool 맨 이름 위치 인자", bash("tasktool card notes", env.stateDir), false},
+		{"tasktool 맨 이름 k=v", bash("tasktool task add path=notes", env.stateDir), false},
+		{"tasktool 맨 이름 다른 옵션 값", bash("tasktool verify --x=notes", env.stateDir), false},
+		{"tasktool 맨 이름 glob", bash("tasktool card note?", env.stateDir), false},
+		{"tasktool 맨 이름 glob 밖", bash("tasktool card 'why?'", env.stateDir), true},
+		{"tasktool 맨 이름 다른 이름", bash("tasktool card other", env.stateDir), true},
+		{"tasktool 맨 이름 cwd 저장소", bash("tasktool card notes", env.repo), true},
 		{"파이프 뒤 git -C", bash("ls | git -C "+evil+" branch", env.repo), false},
 		{"파이프 뒤 steward git -C", bash("ls | steward git -C "+evil+" status", env.repo), false},
 	}
@@ -550,6 +597,29 @@ func TestBashWriteRootLocations(t *testing.T) {
 				t.Fatalf("Evaluate = %v, want %v", got, tc.allow)
 			}
 		})
+	}
+}
+
+func TestFileURLIndexKeepsOriginalByteOffsets(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int
+	}{
+		{"ȺȺȺȺȺȺȺȺfile:x", -1},
+		{"ȺȺȺȺ=file:x", len("ȺȺȺȺ=")},
+		{"ȺȺ=FiLe:x", len("ȺȺ=")},
+		{"-qȺfile:x", len("-qȺ")},
+		{"file:x", 0},
+		{"FILE:x", 0},
+		{"--x=file:x", len("--x=")},
+		{"-qcfile:x", len("-qc")},
+		{"notes", -1},
+		{"İfile:x", -1},
+	}
+	for _, tc := range cases {
+		if got := fileURLIndex(tc.in); got != tc.want {
+			t.Errorf("fileURLIndex(%q) = %d, want %d", tc.in, got, tc.want)
+		}
 	}
 }
 
@@ -644,6 +714,15 @@ func TestManagerCommands(t *testing.T) {
 	}
 	prefixed := withTool
 	prefixed.AllowedBashPrefixes = []string{"mytool publish"}
+	restricted := env.cfg
+	restricted.ManagerCommands = []config.ManagerCommand{
+		{Command: "find", Subcommands: []string{"."}},
+		{Command: "fd", Subcommands: []string{"."}},
+		{Command: "rg", Subcommands: []string{"x"}},
+		{Command: "tree", Subcommands: []string{"."}},
+		{Command: "date", Subcommands: []string{"x"}},
+		{Command: "file", Subcommands: []string{"x"}},
+	}
 	cases := []struct {
 		name  string
 		cfg   config.Config
@@ -675,6 +754,16 @@ func TestManagerCommands(t *testing.T) {
 		{"접두어 허용 + 일반", prefixed, "mytool publish now", env.repo, true},
 		{"접두어 허용 + 메모 폴더 경로", prefixed, "mytool publish --out " + evil, env.repo, false},
 		{"접두어 허용 + cwd 메모 폴더", prefixed, "mytool publish now", evil, false},
+		// #38: hook이 위험한 옵션을 막는 명령은 managerCommands로 그 거부를 넘지 못한다.
+		{"managerCommands find 일반", restricted, "find . -name x", env.repo, true},
+		{"managerCommands find -delete", restricted, "find . -delete", env.repo, false},
+		{"managerCommands find -exec", restricted, "find . -ok rm x", env.repo, false},
+		{"managerCommands fd -x", restricted, "fd . -x rm", env.repo, false},
+		{"managerCommands fd --exec", restricted, "fd . --exec rm", env.repo, false},
+		{"managerCommands rg --pre", restricted, "rg x --pre ./p", env.repo, false},
+		{"managerCommands tree -o", restricted, "tree . -o out", env.repo, false},
+		{"managerCommands date -s", restricted, "date x -s 1", env.repo, false},
+		{"managerCommands file -C", restricted, "file x -C", env.repo, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
