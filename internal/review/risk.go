@@ -105,13 +105,13 @@ var defaultSensitive = []sensitiveRule{
 		// 에이전트 지시 파일은 워커 행동 경계, git 속성·설정은 filter·diff 드라이버로 외부 프로그램을 실행할 수 있다.
 		"CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gitattributes", ".gitconfig"}},
 	{rule: RuleSensitiveCI, points: 5, globs: []string{
-		".github/**", ".gitlab-ci.yml", ".gitlab/**", ".circleci/**", ".buildkite/**", ".travis.yml",
+		"**/.github/**", ".gitlab-ci.yml", ".gitlab/**", ".circleci/**", ".buildkite/**", ".travis.yml",
 		"Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".drone.yml", "Dockerfile", "*.dockerfile",
-		"docker-compose*.yml", "docker-compose*.yaml", "*.tf",
+		"docker-compose*.yml", "docker-compose*.yaml", "compose.yml", "compose.yaml", "*.tf",
 	}},
 	{rule: RuleSensitiveDeps, points: 5, globs: []string{
 		"go.mod", "go.sum", "go.work", "go.work.sum", "package.json", "package-lock.json", "npm-shrinkwrap.json",
-		"yarn.lock", "pnpm-lock.yaml", "bun.lockb", "Cargo.toml", "Cargo.lock", "requirements*.txt", "Pipfile",
+		"yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Cargo.toml", "Cargo.lock", "requirements*.txt", "Pipfile",
 		"Pipfile.lock", "poetry.lock", "pyproject.toml", "uv.lock", "Gemfile", "Gemfile.lock", "composer.json",
 		"composer.lock", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile", "*.csproj",
 		"packages.lock.json", "Directory.Packages.props", "mix.lock", "pubspec.yaml", "pubspec.lock",

@@ -112,6 +112,11 @@ func TestAssessRiskEachSensitiveCategory(t *testing.T) {
 		{".gitattributes", RuleSensitiveSecurity},
 		{".gitconfig", RuleSensitiveSecurity},
 		{".gitmodules", RuleSensitiveDeps},
+		{"web/bun.lock", RuleSensitiveDeps},
+		{"compose.yaml", RuleSensitiveCI},
+		{"deploy/compose.yml", RuleSensitiveCI},
+		{".github/workflows/ci.yml", RuleSensitiveCI},
+		{"services/api/.github/workflows/ci.yml", RuleSensitiveCI},
 	} {
 		r := AssessRisk([]worktree.FileChange{{Path: tc.path, Additions: 1}}, nil)
 		if !slices.Contains(reasonRules(r), tc.rule) {
