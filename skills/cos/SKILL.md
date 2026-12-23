@@ -106,7 +106,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
   - 사용자가 "인계", "새 세션" 등을 요청할 때
   - 권유 방법: 메모를 갱신한 뒤 "인계 메모를 갱신했습니다. 새 관리 세션을 여세요" 한 줄로 알린다. 세션을 스스로 끝내지 않는다.
 - **들어오는 양 줄이기**: 워커 로그 원문·긴 diff·리뷰 원문은 읽지 않고 `review format` 결과, `--json` 요약, `notes/` 메모를 읽는다. 원문이 꼭 필요하면 필요한 부분만(`tail`, 특정 파일) 본다.
-- **워커 세션**: 새 작업은 새 워커 세션으로 시작한다. 끝난 작업의 세션을 다른 작업에 이어 쓰지 않는다. 워커에 필요 없는 MCP·플러그인을 붙이지 않고, 사용자 전역 도구 설정은 바꾸지 않는다. 토큰 절감 규칙, CLI별 차이, 사용량 비교 방법은 이 스킬 폴더의 `token-usage.md`(기본 `~/.claude/skills/cos/token-usage.md`)에 있다. 사용량을 비교할 작업이면 실행이 끝날 때마다, 그리고 `worker update --status done`·`worker remove` 전에 `steward status --json`의 워커 `transcriptPath`를 `notes/<slug>-usage.md`에 덧붙인다(같은 slug의 새 작업이면 이전 파일을 옮기고 새로 시작). 사용량을 관측하지 못한 CLI는 절감했다고 보고하지 않는다.
+- **워커 세션**: 새 작업은 새 워커 세션으로 시작한다. 끝난 작업의 세션을 다른 작업에 이어 쓰지 않는다. 워커에 필요 없는 MCP·플러그인을 붙이지 않고, 사용자 전역 도구 설정은 바꾸지 않는다. 토큰 절감 규칙, CLI별 차이, 사용량 비교 방법은 이 스킬 폴더의 `token-usage.md`(기본 `~/.claude/skills/cos/token-usage.md`)에 있다. 사용량을 비교할 작업이면 실행이 끝날 때마다, 그리고 `worker update --status done`·`worker remove` 전에 `steward status --json`의 워커 `transcriptPath`를 `notes/<slug>-usage.md`에 덧붙인다(완료된 slug를 새 작업에 다시 쓰면 첫 실행 **전에** 이전 파일을 옮기고 새 파일로 시작). 사용량을 관측하지 못한 CLI는 절감했다고 보고하지 않는다.
 
 ## 동시 워커
 

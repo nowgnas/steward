@@ -48,13 +48,16 @@
 
   ```sh
   steward worker start <slug> --prompt-file <slug>/task.md --dry-run   # tools: 줄의 허용 목록 확인
-  steward worker update <slug> --session <UUID>                         # 실행 전에 세션을 slug에 연결
+  steward worker update <slug> --session <UUID>                         # 이전 실행 경로를 모은 뒤, 실행 전에 세션을 slug에 연결
   steward worker run --cli claude --dir <worktree> --writable-dirs -- \
-    claude -p "<한 줄 지시문>" --model <모델> --effort <값> --session-id <UUID> \
+    claude -p '<한 줄 지시문>' --model <모델> --effort <값> --session-id <UUID> \
     --permission-mode acceptEdits --allowedTools "<dry-run의 tools: 목록>"
   ```
 
   - 위 예시는 읽기 쉽게 줄을 나눴지만 관리 세션에서는 한 줄로 실행합니다(hook이 줄바꿈을 막음).
+  - `worker run`은 워커가 끝날 때까지 기다리고 워커 출력을 그대로 내보냅니다. Bash **백그라운드 실행(`run_in_background`)**으로 띄우고, 끝난 뒤 필요한 부분만 봅니다. 포그라운드로 돌리면 관리 세션이 묶이고, 어느 쪽이든 워커 출력이 관리 세션으로 돌아와 그만큼 관리 세션 토큰을 씁니다(`worker start`는 `logs/<slug>.log`로 보냄). 이 비용도 effort를 올릴지 정할 때 따집니다.
+  - 지시문은 작은따옴표로 감쌉니다(큰따옴표 안의 `$`·백틱은 셸이 풀어 실행할 수 있음). 지시문에 작은따옴표가 들어가야 하면 이 경로를 쓰지 않습니다.
+  - `worker update --session`은 이전 세션 기록을 덮으므로, 이전 실행의 `transcriptPath`를 usage 파일에 먼저 모은 뒤 합니다. `worker run`이 검증에서 거부돼 실행되지 않았으면 `worker update --session`으로 기록을 바로잡습니다.
   - `--writable-dirs`는 설정 `workerWritableDirs`가 필요한 작업일 때만 붙입니다(claude에 `--add-dir`를 직접 넘길 수 없음).
   - `--session-id`만으로는 `status`가 그 세션을 slug에 연결하지 못하므로 `worker update --session`을 함께 합니다.
   - 결과 줄 안내가 붙지 않아 실행 결과는 `run_result`로 판정되지 않습니다. worktree 변경과 검증으로 직접 확인합니다.
@@ -117,12 +120,12 @@ claude·codex 워커는 실행마다 새 세션을 만들므로, 재작업이 �
 
 - **언제:** 실행이 끝날 때마다, 다음 실행 전과 **`worker update --status done`·`worker remove` 전에** 모읍니다. Sessions는 완료가 아닌 워커만 보여 주므로, 완료로 먼저 바꾸면 마지막 실행의 기록 경로를 얻을 수 없습니다.
 - **어디에:** `notes/<slug>-usage.md` 첫 줄에 `작업 시작: <worker add 시각>`을 적고, 그 아래에 `steward status --json`의 `sessions[].transcriptPath`를 한 줄씩 덧붙입니다.
-- **같은 slug의 새 작업:** 완료된 slug를 새 작업에 다시 쓰면(`report`는 별도 작업으로 셈), 시작하기 전에 기존 파일을 `notes/<slug>-usage-<YYYYMMDD-HHMM>.md`로 옮기고 새 파일을 만듭니다. 이전 작업의 기록을 물려받지 않게 합니다.
+- **같은 slug의 새 작업:** 완료된 slug를 새 작업에 다시 쓰면(`report`는 별도 작업으로 셈), 시작하기 전에 기존 파일을 `notes/<slug>-usage-<YYYYMMDD-HHMMSS>.md`로 옮기고(같은 이름이 있으면 끝에 `-2`, `-3`을 붙임) 새 파일을 만듭니다. 이전 작업의 기록을 물려받지 않게 합니다.
 - **잴 때:** 같은 경로는 한 번만 잽니다(재작업에서 이전 세션을 이어 쓰면 같은 기록 파일이 누적되므로, 두 번 더하면 이중 계산). 경로의 `~`는 `$HOME`으로 풀어 넘깁니다(따옴표로 감싼 `~`는 열리지 않음).
 
   ```sh
   cd ~/.local/state/steward   # 상태 폴더(설정에 따라 다름)
-  grep -v '^작업 시작:' notes/<slug>-usage.md | sed "s|^~|$HOME|" | sort -u
+  grep -v -e '^작업 시작:' -e '^[[:space:]]*$' notes/<slug>-usage.md | sed "s|^~|$HOME|" | sort -u
   ```
 - **판정:** 기록이 빠진 실행이 있으면 "일부 관측", 어느 기록이 어느 작업의 것인지 구분할 수 없으면 "비교 불가"로 적고 표본에서 뺍니다.
 - `steward status`의 context 값은 마지막 요청의 입력 크기라 작업 전체 사용량이 아닙니다.
