@@ -28,7 +28,7 @@ func TaskCheckTools(cfg config.Config, slug string, workers []state.Worker, mode
 	}
 	rec, err := worktree.LookupWorker(context.Background(), w.Worktree, cfg.StateDir)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil
 	}
 	tools, source := ResolveWorkerAllowedTools(w.CLI, mode, cfg, rec.RepoRoot)
 	if source == "" {
@@ -53,9 +53,6 @@ func TaskCheckForSlug(cfg config.Config, slug string, workers []state.Worker, mo
 	if err != nil {
 		return "", "", rel, nil, false, fmt.Errorf("지시문: %w", err)
 	}
-	tools, checkedTools, err := TaskCheckTools(cfg, slug, workers, mode)
-	if err != nil {
-		return prompt, resolved, rel, nil, false, err
-	}
+	tools, checkedTools, _ := TaskCheckTools(cfg, slug, workers, mode)
 	return prompt, resolved, rel, TaskCheck(prompt, tools, checkedTools), checkedTools, nil
 }
