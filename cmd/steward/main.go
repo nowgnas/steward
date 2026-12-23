@@ -513,6 +513,9 @@ func (a app) wtList(ctx context.Context, m *worktree.Manager, asJSON bool) int {
 		if w.Error != "" {
 			fmt.Fprintf(a.stdout, "  오류:   %s\n", w.Error)
 		}
+		if w.Submodule != "" {
+			fmt.Fprintf(a.stdout, "  서브모듈: 확인하지 않음(서브모듈 안에서 git을 실행하지 않음) — %s\n", w.Submodule)
+		}
 		if w.Ignored > 0 {
 			fmt.Fprintf(a.stdout, "  ignored: %d개(정리 시 함께 지워짐)\n", w.Ignored)
 		}

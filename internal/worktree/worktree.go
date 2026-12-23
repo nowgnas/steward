@@ -8,12 +8,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nowgnas/steward/internal/safegit"
@@ -318,7 +320,9 @@ type Info struct {
 	Prunable   bool     `json:"prunable"`
 	Missing    bool     `json:"missing"`
 	Orphan     bool     `json:"orphan"`
-	Error      string   `json:"error,omitempty"`
+	// Submodule은 체크아웃된 서브모듈 등 steward가 안전하게 확인하지 못한 서브모듈 상태다(있으면 Dirty로 본다).
+	Submodule string `json:"submodule,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // ListResult는 `wt list` 결과다.
@@ -400,6 +404,16 @@ func (m *Manager) inspect(ctx context.Context, w *Info, first bool) {
 			w.Error = "change check failed: " + err.Error()
 		} else {
 			w.Dirty = out != ""
+		}
+		if w.Error == "" {
+			// gitStatus는 서브모듈을 보지 않으므로 자식 git 없이 따로 판단한다.
+			if note, err := submoduleState(ctx, w.Path); err != nil {
+				w.Dirty = true
+				w.Error = "submodule check failed: " + err.Error()
+			} else if note != "" {
+				w.Dirty = true
+				w.Submodule = note
+			}
 		}
 		if !w.Dirty && w.Error == "" {
 			w.Ignored = m.countIgnored(ctx, w.Path)
@@ -590,6 +604,9 @@ func (m *Manager) decideReason(ctx context.Context, w Info, includeFresh bool) (
 		return ActionSkip, "locked worktree", ""
 	case w.Error != "":
 		return ActionSkip, w.Error, ""
+	case w.Submodule != "":
+		return ActionSkip, "skipped: submodule changes are not checked (running git inside a submodule could execute its " +
+			"filters): " + w.Submodule + " — check and remove manually", ""
 	case w.Dirty:
 		return ActionSkip, "uncommitted changes (including untracked files)", ""
 	case !w.Merged:
@@ -716,7 +733,9 @@ func (m *Manager) remove(ctx context.Context, it *CleanItem) error {
 	if busy := m.activeWorker(Info{Path: it.Path, Branch: it.Branch}); busy != "" {
 		return errors.New(busy)
 	}
-	if _, err := git(ctx, m.mainRoot, "worktree", "remove", it.Path); err != nil {
+	// git worktree remove는 깨끗한지 보려고 worktree에서 `git status`를 띄운다. 명령줄 -c는 자식에게도
+	// 전해지므로(GIT_CONFIG_PARAMETERS) 같은 safegit 설정으로 그 status의 filter·fsmonitor를 끈다.
+	if _, err := safeGitAt(ctx, m.mainRoot, it.Path, "worktree", "remove", it.Path); err != nil {
 		return fmt.Errorf("worktree 삭제 실패: %w", err)
 	}
 	it.EventDone = true // The worktree is gone even if branch/state cleanup fails.
@@ -755,6 +774,13 @@ func recheckUnchanged(ctx context.Context, it *CleanItem) error {
 	if status != "" {
 		return errors.New("판단 이후 커밋하지 않은 변경이 생겨 삭제하지 않았습니다")
 	}
+	note, err := submoduleState(ctx, it.Path)
+	if err != nil {
+		return fmt.Errorf("삭제 직전 서브모듈 확인 실패: %w", err)
+	}
+	if note != "" {
+		return fmt.Errorf("판단 이후 서브모듈 상태가 바뀌어 삭제하지 않았습니다(%s)", note)
+	}
 	return nil
 }
 
@@ -779,14 +805,231 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 
 // gitStatus는 워커가 설정을 바꿀 수 있는 worktree에서 `git status`를 실행한다. steward 명령은 관리 세션에서도
 // 실행되므로, 저장소 설정이 정한 외부 프로그램(core.fsmonitor, clean/process filter, 훅, 원격 helper 등)을
-// steward git과 같은 방법(safegit)으로 끈다. 서브모듈 변경은 판단에 필요해 계속 본다.
+// steward git과 같은 방법(safegit)으로 끈다.
+//
+// 서브모듈은 보지 않는다(--ignore-submodules=all). 서브모듈을 보면 git이 서브모듈마다 자식 `git status`를
+// 띄우는데, 그 자식은 서브모듈 자신의 설정·.gitattributes를 읽으므로 상위 저장소 설정만 덮는 safegit으로는
+// 서브모듈의 filter를 막지 못한다. 서브모듈 상태는 submoduleState가 자식 git 없이 따로 판단한다.
 func gitStatus(ctx context.Context, dir string, args ...string) (string, error) {
+	return safeGitAt(ctx, dir, dir, append([]string{"status", "--ignore-submodules=all"}, args...)...)
+}
+
+// safeGitAt은 dir에서 safegit 환경·설정으로 git을 실행한다. 덮을 filter·diff 드라이버는 cfgDir에서 git이
+// 읽는 설정(worktree별 설정 포함)에서 찾는다.
+func safeGitAt(ctx context.Context, dir, cfgDir string, args ...string) (string, error) {
 	env := safegit.Env(isolatedEnv())
-	global, err := safegit.GlobalArgs(ctx, "git", []string{dir}, env)
+	global, err := safegit.GlobalArgs(ctx, "git", []string{cfgDir}, env)
 	if err != nil {
 		return "", err
 	}
-	return runGit(ctx, dir, env, append(append(global, "status"), args...)...)
+	return runGit(ctx, dir, env, append(global, args...)...)
+}
+
+// submoduleState는 worktree의 서브모듈(index의 gitlink)을 자식 git 없이 살펴, steward가 깨끗하다고 확인할 수
+// 없는 서브모듈이 있으면 그 설명을 돌려준다(없으면 빈 문자열).
+//
+// 체크아웃된 서브모듈의 작업 트리가 깨끗한지는 서브모듈 안에서 git을 실행해야 정확히 알 수 있고, 그러면 워커가
+// 둔 서브모듈 filter가 관리 쪽에서 실행될 수 있다. 그래서 체크아웃된 서브모듈은 HEAD가 기록과 같아도 확인할 수
+// 없는 것으로 본다(보수적 판단). git worktree remove도 체크아웃된 서브모듈이 있으면 --force 없이는 거부한다.
+// 체크아웃되지 않은 서브모듈(빈 폴더나 폴더 없음)은 지울 내용이 없으므로 기록된 커밋이 HEAD와 같으면 넘어간다.
+func submoduleState(ctx context.Context, dir string) (string, error) {
+	out, err := safeGitAt(ctx, dir, dir, "ls-files", "--stage", "-z")
+	if err != nil {
+		return "", err
+	}
+	links := gitlinks(out)
+	if len(links) == 0 {
+		return "", nil
+	}
+	committed := map[string]string{}
+	if tree, err := safeGitAt(ctx, dir, dir, "ls-tree", "-r", "-z", "HEAD"); err == nil {
+		// ls-tree 형식: <mode> SP <type> SP <object> TAB <path>
+		for _, entry := range strings.Split(tree, "\x00") {
+			meta, path, ok := strings.Cut(entry, "\t")
+			fields := strings.Fields(meta)
+			if ok && len(fields) == 3 && fields[0] == "160000" {
+				committed[path] = fields[2]
+			}
+		}
+	}
+	var notes []string
+	for _, l := range links {
+		if note := submoduleNote(filepath.Join(dir, filepath.FromSlash(l.path)), l, committed[l.path]); note != "" {
+			notes = append(notes, note)
+		}
+	}
+	return strings.Join(notes, "; "), nil
+}
+
+type gitlink struct{ path, commit string }
+
+// gitlinks는 `git ls-files --stage -z` 출력에서 gitlink(모드 160000)만 고른다.
+// 형식: <mode> SP <object> SP <stage> TAB <path>
+func gitlinks(out string) []gitlink {
+	var links []gitlink
+	for _, entry := range strings.Split(out, "\x00") {
+		meta, path, ok := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		if ok && len(fields) == 3 && fields[0] == "160000" {
+			links = append(links, gitlink{path: path, commit: fields[1]})
+		}
+	}
+	return links
+}
+
+// submoduleNote는 서브모듈 하나를 파일만 읽어 판단한다. committed는 HEAD 커밋에 기록된 gitlink다(없으면 빈 값).
+func submoduleNote(abs string, l gitlink, committed string) string {
+	if l.commit != committed {
+		return l.path + ": staged submodule commit differs from HEAD"
+	}
+	fi, err := os.Lstat(abs)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		return l.path + ": cannot read submodule folder: " + err.Error()
+	}
+	if !fi.IsDir() {
+		return l.path + ": submodule path is not a folder"
+	}
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return l.path + ": cannot read submodule folder: " + err.Error()
+	}
+	if len(entries) == 0 {
+		return "" // 체크아웃되지 않은 서브모듈
+	}
+	gitDir, err := submoduleGitDir(abs)
+	if err != nil {
+		return l.path + ": folder has files but no readable submodule git directory (" + err.Error() + ")"
+	}
+	head, err := readHead(gitDir)
+	switch {
+	case err != nil:
+		return l.path + ": checked-out submodule; cannot read its HEAD (" + err.Error() + ")"
+	case head != l.commit:
+		return fmt.Sprintf("%s: checked-out submodule HEAD %s differs from recorded commit %s", l.path, short(head), short(l.commit))
+	}
+	return l.path + ": checked-out submodule (its working tree may have uncommitted changes)"
+}
+
+func short(commit string) string {
+	if len(commit) > 12 {
+		return commit[:12]
+	}
+	return commit
+}
+
+// submoduleGitDir은 서브모듈의 .git(폴더 또는 "gitdir: <경로>" 파일)이 가리키는 git 디렉터리를 찾는다.
+func submoduleGitDir(abs string) (string, error) {
+	dotGit := filepath.Join(abs, ".git")
+	fi, err := os.Lstat(dotGit)
+	if err != nil {
+		return "", err
+	}
+	if fi.IsDir() {
+		return dotGit, nil
+	}
+	if !fi.Mode().IsRegular() {
+		return "", errors.New(".git is neither a folder nor a file")
+	}
+	data, err := readSmall(dotGit)
+	if err != nil {
+		return "", err
+	}
+	target, ok := strings.CutPrefix(strings.TrimSpace(data), "gitdir:")
+	if !ok {
+		return "", errors.New(".git file has no gitdir line")
+	}
+	target = strings.TrimSpace(target)
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(abs, target)
+	}
+	return target, nil
+}
+
+// readHead는 git 디렉터리의 HEAD를 커밋 id로 푼다(분리된 HEAD, loose ref, packed-refs; commondir 포함).
+func readHead(gitDir string) (string, error) {
+	data, err := readSmall(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return "", err
+	}
+	head := strings.TrimSpace(data)
+	ref, isRef := strings.CutPrefix(head, "ref:")
+	if !isRef {
+		if !isObjectID(head) {
+			return "", errors.New("HEAD is not a commit id")
+		}
+		return head, nil
+	}
+	ref = strings.TrimSpace(ref)
+	if !strings.HasPrefix(ref, "refs/") || strings.Contains(ref, "..") {
+		return "", fmt.Errorf("unexpected HEAD ref %q", ref)
+	}
+	dirs := []string{gitDir}
+	if common, err := readSmall(filepath.Join(gitDir, "commondir")); err == nil {
+		c := strings.TrimSpace(common)
+		if !filepath.IsAbs(c) {
+			c = filepath.Join(gitDir, c)
+		}
+		dirs = append(dirs, c)
+	}
+	for _, d := range dirs {
+		if data, err := readSmall(filepath.Join(d, filepath.FromSlash(ref))); err == nil {
+			if id := strings.TrimSpace(data); isObjectID(id) {
+				return id, nil
+			}
+		}
+	}
+	for _, d := range dirs {
+		packed, err := readLimited(filepath.Join(d, "packed-refs"), 64<<20)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(packed, "\n") {
+			if id, name, ok := strings.Cut(line, " "); ok && name == ref && isObjectID(id) {
+				return id, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("cannot resolve %s (unborn branch or unsupported ref storage)", ref)
+}
+
+func isObjectID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			return false
+		}
+	}
+	return true
+}
+
+// readSmall은 작은 메타데이터 파일(HEAD, ref, .git 파일)을 읽는다.
+func readSmall(path string) (string, error) { return readLimited(path, 4<<10) }
+
+// readLimited는 일반 파일만 limit 바이트까지 읽는다. 워커가 FIFO·장치 파일이나 큰 파일을 두어도 멈추거나
+// 메모리를 많이 쓰지 않는다.
+func readLimited(path string, limit int64) (string, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }
 
 func runGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {

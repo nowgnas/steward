@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -895,7 +897,228 @@ func TestGitStatusIgnoresPlantedPrograms(t *testing.T) {
 	}
 }
 
+// subRepoWithGitlink는 main에 서브모듈 gitlink(sub)가 커밋된 저장소와 서브모듈 원본 경로를 만든다.
+// 서브모듈 원본은 저장소 밖에 두고, sub 폴더는 비워 둔다(체크아웃되지 않은 서브모듈).
+func subRepoWithGitlink(t *testing.T) (repo, subSrc, commit string) {
+	t.Helper()
+	repo = newRepo(t, "main")
+	subSrc = filepath.Join(filepath.Dir(repo), "subsrc")
+	run(t, filepath.Dir(repo), "init", "-q", "-b", "main", subSrc)
+	commitIn(t, subSrc, "tracked", "original\n")
+	commit = run(t, subSrc, "rev-parse", "HEAD")
+	run(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+commit+",sub")
+	run(t, repo, "commit", "-qm", "gitlink")
+	return repo, subSrc, commit
+}
+
+// plantSubmoduleFilter는 체크아웃된 서브모듈 sub에 그 서브모듈 설정에만 있는 clean filter를 두고, 크기가 같고
+// mtime이 index 기록과 다른 변경을 만든다. 그러면 git은 stat만으로 판단하지 못해 clean filter로 내용을 해시한다.
+func plantSubmoduleFilter(t *testing.T, sub string) (marker string) {
+	t.Helper()
+	marker = filepath.Join(t.TempDir(), "fired")
+	writeFile(t, filepath.Join(sub, ".gitattributes"), "* filter=child-only\n")
+	run(t, sub, "config", "filter.child-only.clean", "touch '"+marker+"'; cat")
+	tracked := filepath.Join(sub, "tracked")
+	writeFile(t, tracked, "modified\n") // "original\n"과 같은 크기
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(tracked, past, past); err != nil {
+		t.Fatal(err)
+	}
+	return marker
+}
+
+func assertNotFired(t *testing.T, marker, what string) {
+	t.Helper()
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s executed the submodule filter (marker: %v)", what, err)
+	}
+}
+
+func TestGitStatusSubmoduleFilter(t *testing.T) {
+	repo, subSrc, _ := subRepoWithGitlink(t)
+	run(t, repo, "clone", "-q", subSrc, "sub")
+	marker := plantSubmoduleFilter(t, filepath.Join(repo, "sub"))
+
+	// 대조 실험: 평범한 git status는 서브모듈의 자식 git status에서 이 filter를 실행한다.
+	run(t, repo, "status", "--porcelain")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("control: plain git status did not execute the submodule filter: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	status, err := gitStatus(ctx, repo, "--porcelain", "--untracked-files=all")
+	assertNotFired(t, marker, "gitStatus")
+	if err != nil || status != "" {
+		t.Fatalf("gitStatus must ignore submodules: status=%q err=%v", status, err)
+	}
+	if _, err := gitStatus(ctx, repo, "--porcelain", "--ignored", "--untracked-files=all"); err != nil {
+		t.Fatal(err)
+	}
+	assertNotFired(t, marker, "gitStatus --ignored")
+	note, err := submoduleState(ctx, repo)
+	assertNotFired(t, marker, "submoduleState")
+	if err != nil || !strings.Contains(note, "sub: checked-out submodule") {
+		t.Fatalf("checked-out submodule must be reported: note=%q err=%v", note, err)
+	}
+	if !strings.Contains(note, "may have uncommitted changes") {
+		t.Fatalf("HEAD matches the recorded commit, so only the working tree is unknown: %q", note)
+	}
+}
+
+// mergedWorktreeWithSubmodule은 서브모듈 gitlink가 있는 저장소에서 머지된 steward worktree를 만든다.
+func mergedWorktreeWithSubmodule(t *testing.T) (m *Manager, wt, subSrc string) {
+	t.Helper()
+	repo, subSrc, _ := subRepoWithGitlink(t)
+	m = newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	res, err := m.Create(context.Background(), "with-sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, res.Path, "w.txt", "w\n")
+	run(t, repo, "merge", "-q", "--no-ff", "-m", "merge", "steward/with-sub")
+	return m, res.Path, subSrc
+}
+
+func TestCleanSubmoduleNotCheckedOutIsRemoved(t *testing.T) {
+	m, wt, _ := mergedWorktreeWithSubmodule(t)
+	rep, err := m.Clean(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove || !rep.Items[0].Done {
+		t.Fatalf("a worktree whose submodule is not checked out has nothing to lose: %+v", rep.Items)
+	}
+	if _, err := os.Stat(wt); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("worktree must be removed: %v", err)
+	}
+}
+
+func TestCleanSkipsCheckedOutSubmodule(t *testing.T) {
+	ctx := context.Background()
+	t.Run("uncommitted change in submodule", func(t *testing.T) {
+		m, wt, subSrc := mergedWorktreeWithSubmodule(t)
+		run(t, wt, "clone", "-q", subSrc, "sub")
+		writeFile(t, filepath.Join(wt, "sub", "tracked"), "worker change that is not committed\n")
+		for _, apply := range []bool{false, true} {
+			rep, err := m.Clean(ctx, apply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip ||
+				!strings.Contains(rep.Items[0].Reason, "submodule changes are not checked") {
+				t.Fatalf("apply=%v: must skip with the submodule reason: %+v", apply, rep.Items)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(wt, "sub", "tracked")); err != nil {
+			t.Fatalf("submodule change must remain: %v", err)
+		}
+	})
+	t.Run("planted filter does not run", func(t *testing.T) {
+		m, wt, subSrc := mergedWorktreeWithSubmodule(t)
+		run(t, wt, "clone", "-q", subSrc, "sub")
+		marker := plantSubmoduleFilter(t, filepath.Join(wt, "sub"))
+		list, err := m.List(ctx)
+		assertNotFired(t, marker, "wt list")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := byBranch(list.Worktrees, func(i Info) string { return i.Branch })["steward/with-sub"]
+		if !w.Dirty || !strings.Contains(w.Submodule, "sub: checked-out submodule") {
+			t.Fatalf("checked-out submodule must be reported as unverified: %+v", w)
+		}
+		rep, err := m.Clean(ctx, true)
+		assertNotFired(t, marker, "wt clean")
+		if err != nil || len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip {
+			t.Fatalf("must skip: %+v err=%v", rep.Items, err)
+		}
+	})
+	t.Run("submodule HEAD moved", func(t *testing.T) {
+		m, wt, subSrc := mergedWorktreeWithSubmodule(t)
+		run(t, wt, "clone", "-q", subSrc, "sub")
+		commitIn(t, filepath.Join(wt, "sub"), "more", "x\n")
+		list, err := m.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := byBranch(list.Worktrees, func(i Info) string { return i.Branch })["steward/with-sub"]
+		if !strings.Contains(w.Submodule, "differs from recorded commit") {
+			t.Fatalf("moved submodule HEAD must be reported: %+v", w)
+		}
+	})
+	t.Run("files in an uninitialized submodule folder", func(t *testing.T) {
+		m, wt, _ := mergedWorktreeWithSubmodule(t)
+		writeFile(t, filepath.Join(wt, "sub", "notes.txt"), "worker file\n")
+		rep, err := m.Clean(ctx, true)
+		if err != nil || len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip {
+			t.Fatalf("files hidden by --ignore-submodules=all must keep the worktree: %+v err=%v", rep.Items, err)
+		}
+	})
+	t.Run("staged gitlink change", func(t *testing.T) {
+		m, wt, subSrc := mergedWorktreeWithSubmodule(t)
+		other := filepath.Join(t.TempDir(), "other")
+		run(t, filepath.Dir(other), "clone", "-q", subSrc, other)
+		commitIn(t, other, "more", "x\n")
+		run(t, wt, "update-index", "--cacheinfo", "160000,"+run(t, other, "rev-parse", "HEAD")+",sub")
+		rep, err := m.Clean(ctx, true)
+		if err != nil || len(rep.Items) != 1 || rep.Items[0].Action != ActionSkip ||
+			!strings.Contains(rep.Items[0].Reason, "staged submodule commit differs") {
+			t.Fatalf("staged gitlink change must keep the worktree: %+v err=%v", rep.Items, err)
+		}
+	})
+}
+
+func TestRecheckCatchesNewSubmoduleCheckout(t *testing.T) {
+	m, wt, subSrc := mergedWorktreeWithSubmodule(t)
+	ctx := context.Background()
+	rep, err := m.Clean(ctx, false)
+	if err != nil || len(rep.Items) != 1 || rep.Items[0].Action != ActionRemove {
+		t.Fatalf("setup: %+v err=%v", rep.Items, err)
+	}
+	// 판단 이후 워커가 서브모듈을 체크아웃하면 삭제 직전 확인에서 멈춘다.
+	run(t, wt, "clone", "-q", subSrc, "sub")
+	it := rep.Items[0]
+	if err := m.remove(ctx, &it); err == nil || !strings.Contains(err.Error(), "서브모듈") {
+		t.Fatalf("remove must stop on a new submodule checkout: %v", err)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("worktree must remain: %v", err)
+	}
+}
+
+func TestReadHead(t *testing.T) {
+	dir := t.TempDir()
+	id := strings.Repeat("a", 40)
+	writeFile(t, filepath.Join(dir, "HEAD"), "ref: refs/heads/main\n")
+	writeFile(t, filepath.Join(dir, "packed-refs"), "# pack-refs with: peeled\n"+id+" refs/heads/main\n")
+	if got, err := readHead(dir); err != nil || got != id {
+		t.Fatalf("packed ref: %q %v", got, err)
+	}
+	wt := filepath.Join(dir, "worktrees", "x")
+	writeFile(t, filepath.Join(wt, "HEAD"), "ref: refs/heads/main\n")
+	writeFile(t, filepath.Join(wt, "commondir"), "../..\n")
+	if got, err := readHead(wt); err != nil || got != id {
+		t.Fatalf("commondir ref: %q %v", got, err)
+	}
+	writeFile(t, filepath.Join(dir, "HEAD"), "ref: refs/heads/../../x\n")
+	if _, err := readHead(dir); err == nil {
+		t.Fatal("ref with .. must be rejected")
+	}
+	if err := os.Remove(filepath.Join(dir, "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "HEAD"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readHead(dir); err == nil {
+		t.Fatal("a FIFO HEAD must be rejected without blocking")
+	}
+}
+
 // A clone stays behind while another checkout advances the bare origin.
+
 func remoteClone(t *testing.T) (repo, source, old, latest string) {
 	t.Helper()
 	source = newRepo(t, "main")
