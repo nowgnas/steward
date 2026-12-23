@@ -100,13 +100,24 @@ func TestAssessRiskEachSensitiveCategory(t *testing.T) {
 		{"web/package-lock.json", RuleSensitiveDeps},
 		{"Cargo.lock", RuleSensitiveDeps},
 		{"db/migrations/0001_init.sql", RuleSensitiveMigrate},
+		{".claude/settings.json", RuleSensitiveHook},
+		{"web/.claude/settings.local.json", RuleSensitiveHook},
+		{".codex/config.toml", RuleSensitiveHook},
+		{".gemini/settings.json", RuleSensitiveHook},
+		{".cursor/rules/a.mdc", RuleSensitiveHook},
+		{".mcp.json", RuleSensitiveHook},
+		{"CLAUDE.md", RuleSensitiveSecurity},
+		{"pkg/AGENTS.md", RuleSensitiveSecurity},
+		{"GEMINI.md", RuleSensitiveSecurity},
+		{".gitattributes", RuleSensitiveSecurity},
+		{".gitconfig", RuleSensitiveSecurity},
 	} {
 		r := AssessRisk([]worktree.FileChange{{Path: tc.path, Additions: 1}}, nil)
 		if !slices.Contains(reasonRules(r), tc.rule) {
 			t.Errorf("%s: 근거 %v에 %s가 없음", tc.path, reasonRules(r), tc.rule)
 		}
 	}
-	for _, p := range []string{"internal/tokenizer/lex.go", "docs/author.md", "README.md", "cmd/app/payload.go"} {
+	for _, p := range []string{"internal/tokenizer/lex.go", "docs/author.md", "README.md", "cmd/app/payload.go", "docs/claude.md", "x.claude/a.go"} {
 		r := AssessRisk([]worktree.FileChange{{Path: p, Additions: 1}}, nil)
 		for _, rule := range reasonRules(r) {
 			if strings.HasPrefix(rule, "sensitive_") {

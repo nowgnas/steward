@@ -94,12 +94,16 @@ var defaultSensitive = []sensitiveRule{
 		"payment", "payments", "pay", "billing", "invoice", "invoices", "checkout", "refund", "refunds",
 		"stripe", "paypal", "wallet", "ledger",
 	}},
+	// 에이전트 CLI 설정 폴더·.mcp.json은 hook·자동 실행 도구·권한을 정하므로 hook으로 본다(하위 폴더 포함).
 	{rule: RuleSensitiveHook, points: 5, words: []string{"hook", "hooks", "githooks", "husky"},
-		globs: []string{".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml"}},
+		globs: []string{".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml",
+			"**/.claude/**", "**/.codex/**", "**/.gemini/**", "**/.cursor/**", ".mcp.json"}},
 	{rule: RuleSensitiveSecurity, points: 5, words: []string{
 		"permission", "permissions", "secret", "secrets", "crypto", "cipher", "encrypt", "encryption", "decrypt",
 		"security", "sandbox", "acl", "rbac", "csrf", "cors", "sanitize", "allowlist", "denylist", "safegit",
-	}, globs: []string{".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "CODEOWNERS"}},
+	}, globs: []string{".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "CODEOWNERS",
+		// 에이전트 지시 파일은 워커 행동 경계, git 속성·설정은 filter·diff 드라이버로 외부 프로그램을 실행할 수 있다.
+		"CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gitattributes", ".gitconfig"}},
 	{rule: RuleSensitiveCI, points: 5, globs: []string{
 		".github/**", ".gitlab-ci.yml", ".gitlab/**", ".circleci/**", ".buildkite/**", ".travis.yml",
 		"Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".drone.yml", "Dockerfile", "*.dockerfile",
