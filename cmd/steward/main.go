@@ -73,6 +73,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             리뷰 모델이 다른 계열·동급 이상인지 확인(통과 0, 판단 불가 4, 불통과 5)
   steward review format [--file <경로>] [--slug <slug>] [--json]
                                             리뷰 결과(Markdown·JSON)를 '꼭 고칠 것'·'개선할 것'으로 정리(stdin)
+  steward review dismiss --slug <slug> --reason <사유> [--json]
+                                            통과하지 못한 리뷰 게이트를 사람이 재리뷰하지 않기로 정함(통과로 바꾸지 않음,
+                                            사유와 함께 기록하고 status Attention에서 뺌)
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--base-from remote|local] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--repo <경로>] [--base <브랜치>] [--json]
@@ -129,6 +132,8 @@ type app struct {
 	termHeight func() int
 	// openIDE는 status --watch의 o 메뉴가 worktree를 IDE로 여는 함수다(nil이면 status.IDELauncher{}.Open).
 	openIDE func(ide status.IDE, path string) error
+	// appendEvent는 실패하면 명령도 실패해야 하는 이벤트(review dismiss)를 기록한다(nil이면 상태 폴더에 기록).
+	appendEvent func(state.Event) error
 }
 
 func (a app) clock() time.Time {

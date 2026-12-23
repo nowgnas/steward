@@ -25,7 +25,8 @@ import (
 // Version은 --json 스냅샷 스키마 버전이다.
 const Version = 1
 
-// recentGateWindow 안의 리뷰 게이트 불통과·판단 불가만 확인 필요로 올린다.
+// recentGateWindow는 워커 기록도 정리 이벤트도 없는 slug(등록 없이 review check만 쓴 경우)의 리뷰 게이트
+// 불통과·판단 불가를 확인 필요로 올리는 기간이다. 워커 기록이 있는 slug는 reviewGates가 워커 상태로 정한다.
 const recentGateWindow = 24 * time.Hour
 
 // 확인 필요 항목 종류.
@@ -88,7 +89,9 @@ type Snapshot struct {
 	Repo        Repo          `json:"repo"`
 	Worktrees   []Worktree    `json:"worktrees"`
 	Events      []state.Event `json:"events"`
-	Errors      []string      `json:"errors"`
+	// ReviewGates는 slug별 마지막 리뷰 게이트 판정 중 통과하지 못한 것과 그 판정이 아직 열려 있는지(닫혔다면 이유)다.
+	ReviewGates []ReviewGate `json:"reviewGates,omitempty"`
+	Errors      []string     `json:"errors"`
 
 	contextLimits contextLimits
 }
@@ -422,12 +425,16 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 				fmt.Sprintf("Decide the cause, tell the worker, then run: steward worker update %s --status running", w.Slug))
 		}
 	}
-	for _, e := range lastGateResults(events, now) {
-		if e.Type == state.EventReviewUnknown {
-			add(AttentionReviewGate, e.Slug, "review gate undecided (model not in grade table)", unknownGateHint(e.Slug, h))
+	s.ReviewGates = reviewGates(events, s.Workers, now)
+	for _, g := range s.ReviewGates {
+		if !g.Open() {
 			continue
 		}
-		add(AttentionReviewGate, e.Slug, "review gate failed (same family or grade too low)", failedGateHint(e.Slug, h))
+		if g.Result == GateUnknown {
+			add(AttentionReviewGate, g.Slug, "review gate undecided (model not in grade table)", unknownGateHint(g.Slug, h))
+			continue
+		}
+		add(AttentionReviewGate, g.Slug, "review gate failed (same family or grade too low)", failedGateHint(g.Slug, h))
 	}
 	for _, w := range s.Workers {
 		if w.Alive != nil && !*w.Alive && w.Status != worker.StatusDone {
@@ -470,18 +477,23 @@ func unknownGateHint(slug string, h hintInput) string {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("Add %s to modelGrades in config, then rerun: steward review check --slug %s", strings.Join(missing, ", "), slug)
+		return fmt.Sprintf("Add %s to modelGrades in config, then rerun: steward review check --slug %s%s", strings.Join(missing, ", "), slug, dismissHint(slug))
 	}
-	return fmt.Sprintf("Add the review model to modelGrades or pick a model from the table, then rerun: steward review check --slug %s", slug)
+	return fmt.Sprintf("Add the review model to modelGrades or pick a model from the table, then rerun: steward review check --slug %s%s", slug, dismissHint(slug))
 }
 
 func failedGateHint(slug string, h hintInput) string {
 	impl := h.reviews[slug].Impl
 	if len(impl) == 0 {
-		return fmt.Sprintf("Pick a reviewer from another family, then rerun: steward review check --slug %s", slug)
+		return fmt.Sprintf("Pick a reviewer from another family, then rerun: steward review check --slug %s%s", slug, dismissHint(slug))
 	}
-	return fmt.Sprintf("Re-pick a reviewer with: steward route --task review --impl %s --live, then run: steward review check --slug %s",
-		impl[len(impl)-1].CLI, slug)
+	return fmt.Sprintf("Re-pick a reviewer with: steward route --task review --impl %s --live, then run: steward review check --slug %s%s",
+		impl[len(impl)-1].CLI, slug, dismissHint(slug))
+}
+
+// dismissHint는 사람이 재리뷰하지 않기로 정했을 때의 방법이다. 판정을 통과로 바꾸지 않고 사유와 함께 닫는다.
+func dismissHint(slug string) string {
+	return fmt.Sprintf(" (if a person decides not to re-review: steward review dismiss --slug %s --reason <why>)", slug)
 }
 
 func reviewHint(slug string, h hintInput) string {
@@ -492,27 +504,4 @@ func reviewHint(slug string, h hintInput) string {
 		}
 	}
 	return fmt.Sprintf("Save the review with: steward review format --slug %s, then check it", slug)
-}
-
-// lastGateResults는 slug별 마지막 게이트 판정이 최근 불통과·판단 불가인 이벤트를 돌려준다.
-func lastGateResults(events []state.Event, now time.Time) []state.Event {
-	last := map[string]state.Event{}
-	var order []string
-	for _, e := range events {
-		switch e.Type {
-		case state.EventReviewPassed, state.EventReviewFailed, state.EventReviewUnknown:
-			if _, ok := last[e.Slug]; !ok {
-				order = append(order, e.Slug)
-			}
-			last[e.Slug] = e
-		}
-	}
-	var out []state.Event
-	for _, slug := range order {
-		e := last[slug]
-		if e.Type != state.EventReviewPassed && now.Sub(e.At) <= recentGateWindow {
-			out = append(out, e)
-		}
-	}
-	return out
 }

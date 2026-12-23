@@ -7,15 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/review"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/status"
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
-const reviewUsage = "사용법: steward review <record|check|format> (steward help 참고)"
+const reviewUsage = "사용법: steward review <record|check|format|dismiss> (steward help 참고)"
 
 // maxReviewInput은 review format이 읽는 입력의 최대 크기다.
 const maxReviewInput = 1 << 20
@@ -31,6 +33,8 @@ func (a app) runReview(args []string) int {
 		return a.reviewCheck(args[1:])
 	case "format":
 		return a.reviewFormat(args[1:])
+	case "dismiss":
+		return a.reviewDismiss(args[1:])
 	}
 	return a.usage("알 수 없는 review 하위 명령입니다: %s\n%s", args[0], reviewUsage)
 }
@@ -253,5 +257,83 @@ func (a app) reviewFormat(args []string) int {
 		}{route.OutputVersion, f})
 	}
 	fmt.Fprint(a.stdout, review.Markdown(f))
+	return exitOK
+}
+
+// maxDismissReason은 review dismiss 사유의 최대 글자 수다(이벤트 detail 한도 안).
+const maxDismissReason = 100
+
+type reviewDismissOutput struct {
+	Version int       `json:"version"`
+	Slug    string    `json:"slug"`
+	Result  string    `json:"result"` // 닫은 판정: failed | unknown
+	At      time.Time `json:"at"`     // 닫은 판정의 시각
+	Reason  string    `json:"reason"`
+}
+
+// reviewDismiss는 slug의 마지막 리뷰 게이트 판정이 불통과·판단 불가일 때, 사람이 재리뷰하지 않기로 정한 것을
+// 사유와 함께 이벤트로 남긴다. 판정을 통과로 바꾸지 않고, status는 이 판정을 Attention에서 빼고 reviewGates에
+// dismissed로 보인다. 같은 slug에 새 판정이 나오면 그 판정은 다시 따로 본다.
+func (a app) reviewDismiss(args []string) int {
+	fs := newFlagSet("review dismiss")
+	slug := fs.String("slug", "", "")
+	reason := fs.String("reason", "", "")
+	asJSON := fs.Bool("json", false, "")
+	rest, err := parseInterspersed(fs, args)
+	if err != nil {
+		return a.usage("%s", flagError(err))
+	}
+	if len(rest) > 0 {
+		return a.usage("사용법: steward review dismiss --slug <slug> --reason <사유> [--json]")
+	}
+	if !worktree.ValidSlug(*slug) {
+		return a.usage("--slug가 필요합니다(%v)", worktree.ErrInvalidSlug)
+	}
+	why := strings.Join(strings.Fields(*reason), " ")
+	if why == "" {
+		return a.usage("--reason에 재리뷰하지 않는 사유를 적어 주세요")
+	}
+	if n := len([]rune(why)); n > maxDismissReason {
+		return a.usage("--reason은 %d자 이하로 적어 주세요(%d자)", maxDismissReason, n)
+	}
+	cfg, err := a.loadConfig()
+	if err != nil {
+		return a.fail(err)
+	}
+	store := state.Open(cfg.StateDir)
+	events, err := store.ListEvents(0)
+	if err != nil {
+		return a.fail(err)
+	}
+	workers, err := store.ListWorkers()
+	if err != nil {
+		return a.fail(err)
+	}
+	gate, ok := status.GateFor(events, workers, *slug, a.clock())
+	if !ok {
+		return a.fail(fmt.Errorf("%s에 닫을 리뷰 게이트 불통과·판단 불가 판정이 없습니다(마지막 판정이 통과이거나 기록이 없음)", *slug))
+	}
+	if !gate.Open() {
+		// 이미 닫힌 판정을 다시 닫으면 처음 남긴 사유나 닫힌 이유(worker_done 등)가 바뀌므로 받지 않는다.
+		closed := gate.Closed
+		if gate.Reason != "" {
+			closed += ": " + gate.Reason
+		}
+		return a.fail(fmt.Errorf("%s의 마지막 리뷰 게이트 판정은 이미 닫혀 있습니다(%s). 새 판정이 나오면 다시 닫을 수 있습니다", *slug, closed))
+	}
+	// 이 이벤트가 dismiss의 유일한 기록이므로 recordEvent(실패해도 경고만)가 아니라 실패하면 명령도 실패한다.
+	appendEvent := a.appendEvent
+	if appendEvent == nil {
+		appendEvent = store.AppendEvent
+	}
+	if err := appendEvent(state.Event{Type: state.EventReviewDismissed, At: a.clock(), Slug: *slug, Detail: why}); err != nil {
+		return a.fail(fmt.Errorf("dismiss를 기록하지 못했습니다(판정은 그대로 열려 있음): %w", err))
+	}
+	result := gate.Result
+	if *asJSON {
+		return a.writeJSON(reviewDismissOutput{Version: route.OutputVersion, Slug: *slug, Result: result, At: gate.At, Reason: why})
+	}
+	fmt.Fprintf(a.stdout, "%s의 리뷰 게이트 %s 판정을 재리뷰하지 않기로 기록했습니다(통과로 바꾸지 않음): %s\n", *slug,
+		map[string]string{"failed": "불통과", "unknown": "판단 불가"}[result], why)
 	return exitOK
 }

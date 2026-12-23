@@ -218,12 +218,32 @@ steward status --repo ~/src/app --events 20
 화면 구성(화면 글자는 영어로 출력합니다):
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 최근 24시간 안의 리뷰 게이트 불통과·판단 불가(같은 slug가 나중에 통과하면 빠짐), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`의 마지막 출력과 워커에 기록된 세션 id의 세션 기록 중 최근 활동이 `staleIdleMinutes` 넘게 없음. 멈춤 의심. 실행 중 상태 변경·세션 id 기록으로 바뀌는 워커 갱신 시각은 활동으로 보지 않음. 로그의 마지막 `worker start` 줄 뒤에 `종료 코드` 줄이 있거나 시작 줄이 워커 기록 생성보다 먼저면 같은 slug 이전 실행의 로그로 보고 판단하지 않음), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 아직 열린 리뷰 게이트 불통과·판단 불가(아래 "리뷰 게이트 Attention"), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`의 마지막 출력과 워커에 기록된 세션 id의 세션 기록 중 최근 활동이 `staleIdleMinutes` 넘게 없음. 멈춤 의심. 실행 중 상태 변경·세션 id 기록으로 바뀌는 워커 갱신 시각은 활동으로 보지 않음. 로그의 마지막 `worker start` 줄 뒤에 `종료 코드` 줄이 있거나 시작 줄이 워커 기록 생성보다 먼저면 같은 slug 이전 실행의 로그로 보고 판단하지 않음), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
 3. **Workers(워커)** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
 4. **Sessions(세션 컨텍스트)** — 관리 세션과 완료되지 않은 워커의 컨텍스트 사용량. 열은 role(`manager`·`worker`), slug(관리 세션은 작업 폴더 이름), CLI, context, last active입니다. 아래 [세션 컨텍스트](#세션-컨텍스트-sessions) 참고
 5. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
 6. **Git worktrees** — 현재 저장소의 `steward/` worktree, 정리 가능 여부(`wt clean` dry-run과 같은 판단), 경로, 사유
 7. **Recent events(최근 이벤트)** — `events.jsonl`의 최근 N건(KST 시각, 종류, slug, 요약)
+
+#### 리뷰 게이트 Attention
+
+Attention은 지금 조치할 일만 보여 줍니다. slug별 마지막 `review check` 판정이 불통과·판단 불가이면 아래처럼 판단하고, 판정 자체(이벤트 이력)는 그대로 둡니다. 닫힌 판정도 통과로 바뀌지 않습니다.
+
+| 판정 뒤 상황 | Attention | `status --json` `reviewGates[].closed` |
+| --- | --- | --- |
+| 같은 slug에 통과 판정 | 빠짐 | (목록에 없음) |
+| 워커 기록이 있고 done이 아님(활성 작업) | 올림(시간이 지나도 유지) | `""` |
+| 판정 뒤 `worker update --status done`으로 done이 됐고 지금도 done | 빠짐 | `worker_done` |
+| `worker remove`로 기록을 지움 | 빠짐 | `worker_removed` |
+| 지운 뒤 같은 slug로 새 워커를 만듦 | 빠짐(이전 작업의 판정을 새 작업에 붙이지 않음) | `superseded` |
+| 사람이 `steward review dismiss --slug <slug> --reason <사유>`로 재리뷰하지 않기로 정함 | 빠짐 | `dismissed`(사유는 `reason`) |
+| 워커 기록도 정리 이벤트도 없음(등록 없이 `review check`만 쓴 경우·예전 데이터) | 판정 뒤 24시간 동안만 올림 | `""`, 지나면 `expired` |
+
+- done 전환은 상태가 실제로 바뀐 `worker_updated` 이벤트로 봅니다. 이미 done인 워커를 같은 상태로 갱신(메모 등)해 갱신 시각만 바뀐 것은 done 전환이 아닙니다.
+- 판정 뒤 같은 slug에 새 불통과·판단 불가가 나오면 그 판정을 새로 봅니다(그 전의 dismiss·done은 적용하지 않음). done 뒤에 다시 한 `review check`가 불통과면 다시 올립니다.
+- 워커 기록 생성 시각만으로는 slug 재사용으로 보지 않습니다(워커 등록 전에 `review check`를 했을 수 있어 활성 경고를 숨기게 되므로). 재사용은 판정 뒤 `worker remove` 이벤트와 그 뒤에 만든 기록으로만 봅니다.
+- 24시간 안에 닫힌 판정은 Attention 아래에 `Review gates closed without passing: <slug> (failed, worker done) · …` 한 줄로 보입니다. Attention 수(`status --compact`의 `attention N`, `--json`, `--watch`)에는 들지 않습니다.
+- `worker update --status done`과 `worker remove`는 워커 기록만 바꿉니다. worktree와 미커밋 변경은 그대로 남습니다(`wt clean`이 따로 판단).
 
 #### `--watch` 키 (스크롤·Done 접기·IDE로 열기)
 
@@ -441,11 +461,13 @@ steward review check --slug fix-login --cli agy --model agy-pro       # 리뷰 �
 # 리뷰 게이트: 통과 (fix-login) / 불통과 → 종료 코드 5 / 판단 불가 → 4
 cat review.md | steward review format                               # 꼭 고칠 것 / 개선할 것으로 정리
 cat review.md | steward review format --slug fix-login             # 정리 결과를 notes/fix-login-review.md에도 저장
+steward review dismiss --slug fix-login --reason "사용자가 직접 리뷰하기로 함"  # 불통과 판정을 재리뷰하지 않기로 기록
 ```
 
 - **통과 조건:** 리뷰 모델이 기록된 **모든** 구현 모델과 다른 계열(`vendor`)이고, 구현 모델 중 가장 높은 등급(`tier`) 이상일 때만 통과합니다.
 - **불통과:** 같은 계열이거나 등급이 낮으면 종료 코드 5입니다. 이런 확실한 위반이 있으면 등급표에 없는 모델이 섞여 있어도 5입니다.
 - **판단 불가:** 위반은 없지만 리뷰 모델이나 구현 모델이 등급표에 없으면 종료 코드 4입니다.
+- **dismiss:** 마지막 판정이 불통과·판단 불가이고 아직 열려 있을 때만 쓸 수 있습니다(이미 dismiss했거나 done·삭제로 닫힌 판정은 실행 오류 1, 처음 사유가 바뀌지 않음). 기록에 실패하면 실행 오류(1)이고 판정은 열린 채입니다. dismiss는 사람이 재리뷰하지 않기로 정한 것을 사유(100자 이하, 경로·비밀은 넣지 마세요)와 함께 `review_dismissed` 이벤트로 남깁니다. 판정을 통과로 바꾸지 않습니다. `status` Attention에서는 빠지고 `--json`의 `reviewGates`에 `dismissed`로 남습니다.
 - **기록:** 기록할 때 alias를 정식 이름으로 바꿉니다. 같은 CLI·모델은 한 번만 남습니다. `--new`는 이전 기록을 보관(`archived`)하고 새로 시작합니다. 같은 slug를 다른 작업에 다시 쓸 때 씁니다. 기록이 없는 slug를 `check`하면 실행 오류(1)입니다.
 - **기본 등급표(초안):**
 

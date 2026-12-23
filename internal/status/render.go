@@ -138,6 +138,7 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 		color = colorRed + colorBold
 	}
 	section(b, p, fmt.Sprintf("Attention (%d)", len(s.Attention)), color)
+	defer renderClosedGates(b, p, s)
 	if len(s.Attention) == 0 {
 		note(b, p, "Nothing needs attention.")
 		return
@@ -152,6 +153,35 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 		if next := s.Attention[i].Next; next != "" {
 			writeWrapped(b, p, 6, "→ ", StripControl(next), colorDim)
 		}
+	}
+}
+
+// closedGateNoteWindow 안에 닫힌 리뷰 게이트(통과하지 못한 채 닫힘)는 Attention 아래 한 줄로 남겨 둔다.
+// 조치할 일은 아니지만, 통과로 바뀐 것이 아님을 보이기 위해서다. 전체 이력은 status --json의 reviewGates에 있다.
+const closedGateNoteWindow = 24 * time.Hour
+
+var gateClosedLabel = map[string]string{
+	GateDismissed:     "dismissed",
+	GateWorkerDone:    "worker done",
+	GateWorkerRemoved: "worker removed",
+	GateSuperseded:    "new worker",
+}
+
+func renderClosedGates(b *strings.Builder, p painter, s Snapshot) {
+	var items []string
+	for _, g := range s.ReviewGates {
+		label, ok := gateClosedLabel[g.Closed]
+		if !ok || g.ClosedAt == nil || s.GeneratedAt.Sub(*g.ClosedAt) > closedGateNoteWindow {
+			continue
+		}
+		item := fmt.Sprintf("%s (%s, %s)", StripControl(g.Slug), g.Result, label)
+		if g.Reason != "" {
+			item = fmt.Sprintf("%s (%s, %s: %s)", StripControl(g.Slug), g.Result, label, StripControl(g.Reason))
+		}
+		items = append(items, item)
+	}
+	if len(items) > 0 {
+		note(b, p, "Review gates closed without passing: "+strings.Join(items, " · "))
 	}
 }
 
@@ -365,7 +395,7 @@ func eventColor(e state.Event) string {
 		case worker.StatusDone:
 			return colorGreen
 		}
-	case state.EventReviewRecorded, state.EventWorkerRemoved:
+	case state.EventReviewRecorded, state.EventWorkerRemoved, state.EventReviewDismissed:
 		return colorDim
 	}
 	return colorDim
