@@ -53,6 +53,8 @@ type WatchOptions struct {
 	OpenIDE func(ide IDE, path string) error
 	// IDEs는 메뉴에 보일 앱이다. 비면 패키지의 IDEs를 쓴다.
 	IDEs []IDE
+	// Width는 터미널 열 수다. 안내 줄을 이 폭으로 줄바꿈하고 메뉴 줄을 자른다. nil이거나 0이면 모름.
+	Width func() int
 }
 
 // Watch는 interval마다 frame을 다시 그린다. ctx가 취소되면(SIGINT·SIGTERM 포함) nil로 끝난다.
@@ -104,6 +106,12 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 		}
 		return o.Height()
 	}
+	width := func() int {
+		if o.Width == nil {
+			return 0
+		}
+		return o.Width()
+	}
 
 	ticker := time.NewTicker(o.Interval)
 	defer ticker.Stop()
@@ -113,8 +121,15 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 	first := true
 	// m이 nil이 아니면 IDE 열기 메뉴를 그리는 중이다. 메뉴 동안 갱신 주기는 대시보드를 다시 그리지 않는다.
 	var m *ideMenu
-	// notice는 대시보드 맨 위에 붙이는 한 줄 안내(IDE 열기 결과 등)다. 다음 키를 누르면 지운다.
+	// notice는 대시보드 맨 위에 붙이는 안내(IDE 열기 결과 등)다. 다음 키를 누르면 지운다. 화면 폭에 맞춰
+	// 줄바꿈하고(자동 줄바꿈이 꺼져 있어 긴 줄은 잘리므로), noticeRows는 그렇게 붙인 줄 수다.
 	notice := ""
+	noticeRows := 0
+	// setNotice는 안내를 바꾸고 스크롤을 맨 위로 돌려 안내가 보이게 한다.
+	setNotice := func(msg string) {
+		notice = msg
+		sc.offset = 0
+	}
 	openEnabled := interactive && o.OpenIDE != nil && o.Worktrees != nil
 	ides := o.IDEs
 	if len(ides) == 0 {
@@ -123,7 +138,7 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 	opened := make(chan string, 1)
 	render := func() error {
 		if m != nil {
-			return drawMenu(w, m.lines(height()))
+			return drawMenu(w, m.lines(height(), width()))
 		}
 		f := frame(view)
 		if !interactive {
@@ -132,8 +147,11 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 			return err
 		}
 		lines = frameLines(f)
+		noticeRows = 0
 		if notice != "" {
-			lines = append([]string{notice}, lines...)
+			nl := wrapText(notice, width())
+			noticeRows = len(nl)
+			lines = append(nl, lines...)
 		}
 		return sc.draw(w, lines, height())
 	}
@@ -159,7 +177,7 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 				return err
 			}
 		case msg := <-opened:
-			notice = msg
+			setNotice(msg)
 			if m == nil {
 				if err := render(); err != nil {
 					return err
@@ -183,11 +201,12 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 					m = nil
 				}
 				if choice != nil {
-					notice = fmt.Sprintf("Opening %s in %s…", choice.slug, choice.ide.Name)
+					slug := StripControl(choice.slug)
+					setNotice(fmt.Sprintf("Opening %s in %s…", slug, choice.ide.Name))
 					go func(c ideChoice) {
-						msg := fmt.Sprintf("Opened %s in %s (%s)", c.slug, c.ide.Name, displayPath(c.path))
+						msg := fmt.Sprintf("Opened %s in %s (%s)", slug, c.ide.Name, StripControl(displayPath(c.path)))
 						if err := o.OpenIDE(c.ide, c.path); err != nil {
-							msg = fmt.Sprintf("Could not open %s in %s: %s", c.slug, c.ide.Name, StripControl(err.Error()))
+							msg = fmt.Sprintf("Could not open %s in %s: %s", slug, c.ide.Name, StripControl(err.Error()))
 						}
 						select {
 						case opened <- msg:
@@ -206,6 +225,7 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 				continue
 			}
 			hadNotice := notice != ""
+			shown := noticeRows
 			notice = ""
 			switch k {
 			case keyQuit:
@@ -221,7 +241,7 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 				}
 				wts := o.Worktrees()
 				if len(wts) == 0 {
-					notice = "No steward/ worktrees to open."
+					setNotice("No steward/ worktrees to open.")
 				} else {
 					m = &ideMenu{worktrees: wts, ides: ides}
 				}
@@ -235,7 +255,8 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 				}
 			default:
 				if hadNotice {
-					lines = lines[1:]
+					lines = lines[shown:]
+					noticeRows = 0
 				}
 				sc.move(k, height())
 				if err := sc.draw(w, lines, height()); err != nil {
@@ -350,6 +371,7 @@ const (
 	keyEnter     // Enter: 메뉴에서 고르기
 	keyEscape    // ESC 하나: 메뉴 취소
 	keyInterrupt // 신호로 바뀌지 않고 들어온 Ctrl+C: 메뉴에서도 바로 끝낸다
+	keyOther     // 그 밖의 글자: 동작은 없고 안내 줄만 지운다
 )
 
 // maxEscape보다 긴 ESC 순서는 알 수 없는 입력으로 보고 버린다.
@@ -384,6 +406,8 @@ func parseKeys(b []byte) (keys []key, rest []byte) {
 				keys = append(keys, keyOpen)
 			case '\r', '\n':
 				keys = append(keys, keyEnter)
+			default:
+				keys = append(keys, keyOther)
 			}
 			i++
 			continue
@@ -426,33 +450,73 @@ func parseKeys(b []byte) (keys []key, rest []byte) {
 	return keys, nil
 }
 
+// escWait는 읽기 끝에 ESC 하나만 남았을 때 뒤따르는 순서 글자를 기다리는 시간이다. 화살표 같은 순서가 SSH·tmux를
+// 거치며 ESC와 "[B"로 나뉘어 들어와도 이 안에 오면 이어 붙이고, 오지 않으면 ESC 키 하나로 본다.
+var escWait = 50 * time.Millisecond
+
 // readKeys는 r에서 읽은 키를 보낸다. 읽기가 끝나면(EOF·오류) 채널을 닫는다. stop이 닫히면 더 보내지 않는다.
 func readKeys(r io.Reader, stop <-chan struct{}) <-chan key {
 	ch := make(chan key, 16)
+	chunks := make(chan []byte, 16)
 	go func() {
-		defer close(ch)
+		defer close(chunks)
 		buf := make([]byte, 64)
-		var pending []byte
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
-				var ks []key
-				ks, pending = parseKeys(append(pending, buf[:n]...))
-				pending = append([]byte(nil), pending...)
-				// 한 번 읽은 끝에 ESC 하나만 남으면 ESC 키로 본다. 화살표 같은 순서는 보통 한 번에 들어온다.
-				if len(pending) == 1 && pending[0] == 0x1b {
-					ks = append(ks, keyEscape)
-					pending = nil
-				}
-				for _, k := range ks {
-					select {
-					case ch <- k:
-					case <-stop:
-						return
-					}
+				select {
+				case chunks <- append([]byte(nil), buf[:n]...):
+				case <-stop:
+					return
 				}
 			}
 			if err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		defer close(ch)
+		var pending []byte
+		var escTimer <-chan time.Time
+		send := func(ks []key) bool {
+			for _, k := range ks {
+				select {
+				case ch <- k:
+				case <-stop:
+					return false
+				}
+			}
+			return true
+		}
+		for {
+			select {
+			case b, ok := <-chunks:
+				if !ok {
+					if len(pending) == 1 && pending[0] == 0x1b {
+						send([]key{keyEscape})
+					}
+					return
+				}
+				var ks []key
+				ks, pending = parseKeys(append(pending, b...))
+				pending = append([]byte(nil), pending...)
+				escTimer = nil
+				if len(pending) == 1 && pending[0] == 0x1b {
+					escTimer = time.After(escWait)
+				}
+				if !send(ks) {
+					return
+				}
+			case <-escTimer:
+				escTimer = nil
+				if len(pending) == 1 && pending[0] == 0x1b {
+					pending = nil
+					if !send([]key{keyEscape}) {
+						return
+					}
+				}
+			case <-stop:
 				return
 			}
 		}

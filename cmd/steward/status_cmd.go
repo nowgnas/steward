@@ -139,6 +139,7 @@ func (a app) runStatus(args []string) int {
 		if wo.OpenIDE == nil {
 			wo.OpenIDE = status.IDELauncher{}.Open
 		}
+		wo.Width = width
 	}
 	opts := status.RenderOptions{Color: color, Watch: true, Interval: interval, Keys: wo.Keys != nil, OpenKey: wo.OpenIDE != nil}
 	err = status.WatchView(ctx, a.stdout, wo, func(v status.View) string {

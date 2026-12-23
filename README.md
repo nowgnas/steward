@@ -242,7 +242,9 @@ stdout과 stdin이 모두 터미널이면 키 입력을 받습니다. 화면보�
 
 - **실행 방식:** PATH에서 명령을 차례로 찾아 `<명령> <worktree 경로>`로 실행합니다. IntelliJ IDEA는 `idea`·`idea.sh`·`intellij-idea-ultimate`·`intellij-idea-community`, Rider는 `rider`·`rider.sh`, Cursor는 `cursor`입니다. JetBrains Toolbox의 Shell scripts, IDE의 Tools > Create Command-line Launcher, Cursor의 `Install 'cursor' command`로 만든 명령이 여기에 해당합니다.
 - **macOS:** 명령이 없으면 `open -a`로 앱을 엽니다(IntelliJ IDEA는 `IntelliJ IDEA`·`IntelliJ IDEA Ultimate`·`IntelliJ IDEA CE` 순, `Rider`, `Cursor`). Linux는 명령이 PATH에 있어야 합니다.
-- 앱은 터미널과 떼어(새 세션, 입출력 없음) 띄우므로 대시보드를 끝내도 계속 떠 있습니다. 1.5초 안에 실패로 끝나면 그 이유(stderr 마지막 줄)를 안내 줄에 보여 줍니다. 앱 창이 실제로 열렸는지는 확인하지 않습니다.
+- **다음 후보로 넘어가는 경우:** 실행 파일을 띄우지 못했을 때(깨진 shim, 권한 오류)와 `open -a`가 앱을 찾지 못했을 때(`Unable to find application`)뿐입니다. 앱이 실행된 뒤 실패하면 다른 앱을 열지 않고 그 이유를 보여 줍니다.
+- 앱은 터미널과 떼어(새 세션, stdin·stdout은 `/dev/null`) 띄우므로 대시보드를 끝내도 계속 떠 있습니다. stderr는 만들자마자 지운 임시 파일로 받아, 1.5초 안에 실패로 끝나면 그 마지막 줄을 안내 줄에 보여 줍니다(지운 파일이라 남지 않고, 계속 떠 있는 앱의 stderr 출력은 그 앱이 끝날 때 사라집니다). 앱 창이 실제로 열렸는지는 확인하지 않습니다.
+- 안내 줄은 화면 폭에 맞춰 줄바꿈하고, 안내가 생기면 스크롤을 맨 위로 돌려 보이게 합니다. 메뉴는 화면 높이·폭에 맞춰 항목을 잘라 보여 주고(긴 경로는 앞쪽을 줄임), `space`·`PgDn` / `b`·`PgUp`은 한 화면씩, `g`·`G`는 처음·끝으로 움직입니다.
 
 - 스크롤 위치는 갱신(`--interval`)·`d` 뒤에도 유지하고, 대시보드가 짧아지면 볼 수 있는 끝으로 맞춥니다. 창 크기가 바뀌면(SIGWINCH) 바로 다시 그립니다.
 - 키 입력 동안 터미널 입력을 한 글자 모드(줄 단위 입력·메아리 끔)로 바꾸고, 끝날 때(`q`·Ctrl+C·SIGTERM·패닉) 입력 모드·자동 줄바꿈·커서·원래 화면을 되돌립니다. Ctrl+C는 계속 신호로 처리합니다.

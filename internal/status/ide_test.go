@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -75,14 +76,41 @@ func TestIDELauncherOpen(t *testing.T) {
 	// macOS에서 앱도 없으면 시도한 이유를 모두 담는다.
 	f = &fakeLauncher{found: map[string]string{"open": "/usr/bin/open"}, fail: map[string]error{"Cursor": errors.New("Unable to find application named 'Cursor'")}}
 	err = f.launcher("darwin").Open(cursor, dir)
-	if err == nil || !strings.Contains(err.Error(), "Unable to find application named 'Cursor'") || !strings.Contains(err.Error(), "Install 'cursor' command") {
+	if err == nil || !strings.Contains(err.Error(), "open -a Cursor: 앱 없음") || !strings.Contains(err.Error(), "Install 'cursor' command") {
 		t.Fatalf("macOS 앱 없음: %v", err)
 	}
 
-	// CLI 실행이 곧바로 실패하면 이유를 돌려준다.
-	f = &fakeLauncher{found: map[string]string{"cursor": "/usr/local/bin/cursor"}, fail: map[string]error{"cursor": errors.New("exit status 1: boom")}}
-	if err := f.launcher("linux").Open(cursor, dir); err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Fatalf("실행 실패: %v", err)
+	// 깨진 shim(띄우지 못함)이면 다음 CLI 이름으로 넘어간다.
+	f = &fakeLauncher{found: map[string]string{"idea": "/broken/idea", "idea.sh": "/opt/idea.sh"},
+		fail: map[string]error{"/broken/idea": fmt.Errorf("%w: exec format error", ErrNotStarted)}}
+	if err := f.launcher("linux").Open(idea, dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.ran) != 2 || f.ran[1][0] != "/opt/idea.sh" {
+		t.Fatalf("깨진 shim 다음 후보 = %v", f.ran)
+	}
+	// 모든 CLI를 띄우지 못하면 macOS에서는 open -a로 넘어가고, Linux에서는 시도한 이유를 모두 담는다.
+	f = &fakeLauncher{found: map[string]string{"rider": "/broken/rider", "open": "/usr/bin/open"},
+		fail: map[string]error{"/broken/rider": fmt.Errorf("%w: permission denied", ErrNotStarted)}}
+	if err := f.launcher("darwin").Open(rider, dir); err != nil || len(f.ran) != 2 || f.ran[1][1] != "-a" {
+		t.Fatalf("darwin 깨진 shim 뒤 open -a: %v %v", err, f.ran)
+	}
+	f.ran = nil
+	if err := f.launcher("linux").Open(rider, dir); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("linux 깨진 shim: %v", err)
+	}
+	// open -a가 앱을 찾지 못한 것이 아닌 이유로 실패하면 다른 앱 이름을 열지 않는다.
+	f = &fakeLauncher{found: map[string]string{"open": "/usr/bin/open"},
+		fail: map[string]error{"-a IntelliJ IDEA /": errors.New("exit status 1: The file /x does not exist.")}}
+	err = f.launcher("darwin").Open(idea, dir)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") || len(f.ran) != 1 {
+		t.Fatalf("open -a 다른 실패: %v %v", err, f.ran)
+	}
+
+	// CLI 실행이 곧바로 실패하면(실행은 됨) 다른 후보를 시도하지 않고 이유를 돌려준다.
+	f = &fakeLauncher{found: map[string]string{"idea": "/usr/local/bin/idea", "idea.sh": "/opt/idea.sh"}, fail: map[string]error{"/usr/local/bin/idea": errors.New("exit status 1: boom")}}
+	if err := f.launcher("linux").Open(idea, dir); err == nil || !strings.Contains(err.Error(), "boom") || len(f.ran) != 1 {
+		t.Fatalf("실행 실패: %v %v", err, f.ran)
 	}
 
 	// 경로가 없거나 상대 경로면 실행하지 않는다.
@@ -116,7 +144,8 @@ func TestStartDetached(t *testing.T) {
 	}
 	fail := script("fail", "echo 'first line' >&2; printf 'Unable to open \\033[31mpath\\033[0m\\n' >&2; exit 3")
 	err := startDetached([]string{fail}, 5*time.Second)
-	if err == nil || !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), "Unable to open") || strings.Contains(err.Error(), "\x1b") {
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), "Unable to open") ||
+		strings.Contains(err.Error(), "first line") || strings.Contains(err.Error(), "\x1b") {
 		t.Fatalf("곧바로 실패: %v", err)
 	}
 	// 오래 떠 있는 앱은 기다리지 않고 실행된 것으로 본다.
@@ -128,15 +157,30 @@ func TestStartDetached(t *testing.T) {
 	if time.Since(start) > 3*time.Second {
 		t.Fatal("떠 있는 앱을 기다리면 안 됨")
 	}
-	if err := startDetached([]string{filepath.Join(bin, "missing")}, time.Second); err == nil {
-		t.Fatal("없는 실행 파일은 오류여야 함")
+	if err := startDetached([]string{filepath.Join(bin, "missing")}, time.Second); !errors.Is(err, ErrNotStarted) {
+		t.Fatalf("없는 실행 파일은 ErrNotStarted여야 함: %v", err)
+	}
+	// stderr가 길어도 실제 마지막 줄을 돌려준다.
+	long := script("long", "i=0; while [ $i -lt 400 ]; do echo \"noise line $i ........................................\" >&2; i=$((i+1)); done; echo 'real last line' >&2; exit 2")
+	if err := startDetached([]string{long}, 5*time.Second); err == nil || !strings.HasSuffix(err.Error(), ": real last line") {
+		t.Fatalf("긴 stderr의 마지막 줄: %v", err)
+	}
+	// stderr 임시 파일은 남지 않는다.
+	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "steward-ide-*.log")); len(left) != 0 {
+		t.Fatalf("임시 파일이 남음: %v", left)
+	}
+	// 떠 있는 앱이 stderr에 계속 써도 막히지 않는다(파이프가 아님).
+	chatty := script("chatty", "sleep 0.2; i=0; while [ $i -lt 2000 ]; do echo 'log' >&2; i=$((i+1)); done; sleep 2")
+	start = time.Now()
+	if err := startDetached([]string{chatty}, 100*time.Millisecond); err != nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("떠 있는 앱: %v %v", err, time.Since(start))
 	}
 }
 
 func TestIDEMenu(t *testing.T) {
 	wts := []Worktree{{Slug: "alpha", Path: "/wt/alpha"}, {Slug: "beta-long", Path: "/wt/beta"}}
 	m := &ideMenu{worktrees: wts, ides: IDEs}
-	lines := m.lines(0)
+	lines := m.lines(0, 0)
 	if lines[0] != "Open in IDE — choose a worktree" || lines[2] != "> alpha      /wt/alpha" || lines[3] != "  beta-long  /wt/beta" || lines[len(lines)-1] != menuHint {
 		t.Fatalf("worktree 단계 = %q", lines)
 	}
@@ -145,7 +189,7 @@ func TestIDEMenu(t *testing.T) {
 		t.Fatalf("↑ = %v %v %d", c, closed, m.sel)
 	}
 	m.handle(keyEnter)
-	lines = m.lines(0)
+	lines = m.lines(0, 0)
 	if !strings.HasPrefix(lines[0], "Open beta-long (/wt/beta)") || lines[2] != "> IntelliJ IDEA" || lines[4] != "  Cursor" {
 		t.Fatalf("앱 단계 = %q", lines)
 	}
@@ -167,15 +211,59 @@ func TestIDEMenu(t *testing.T) {
 	}
 	m = &ideMenu{worktrees: many, ides: IDEs}
 	m.handle(keyEnd)
-	lines = m.lines(6)
+	lines = m.lines(6, 0)
 	if len(lines) != 6 || lines[2] != "  h  /wt" || lines[4] != "> j  /wt" || !strings.HasPrefix(lines[5], "10/10 · ") {
 		t.Fatalf("잘린 메뉴 = %q", lines)
 	}
+	// PgDn·PgUp은 화면에 보인 항목 수만큼 움직인다.
+	m = &ideMenu{worktrees: many, ides: IDEs}
+	m.lines(6, 0) // 3개씩 보임
+	m.handle(keyPageDown)
+	if m.sel != 3 {
+		t.Fatalf("PgDn = %d", m.sel)
+	}
+	m.handle(keyPageDown)
+	m.handle(keyPageDown)
+	m.handle(keyPageDown)
+	if m.sel != 9 {
+		t.Fatalf("끝을 넘지 않아야 함: %d", m.sel)
+	}
+	m.handle(keyPageUp)
+	if m.sel != 6 {
+		t.Fatalf("PgUp = %d", m.sel)
+	}
+	// 낮은 화면에서도 높이를 넘지 않는다.
+	for h := 1; h <= 4; h++ {
+		m := &ideMenu{worktrees: many, ides: IDEs}
+		if got := m.lines(h, 0); len(got) > h || !containsLine(got, "> a  /wt") {
+			t.Errorf("높이 %d: %q", h, got)
+		}
+	}
+	// 폭보다 긴 줄은 자르고, 경로는 앞쪽을 줄여 끝을 남긴다.
+	m = &ideMenu{worktrees: []Worktree{{Slug: "job", Path: "/very/long/path/to/the/worktrees/repo/job-folder"}}, ides: IDEs}
+	got := m.lines(0, 30)
+	for _, l := range got {
+		if DisplayWidth(l) > 30 {
+			t.Fatalf("폭 30을 넘음: %q", l)
+		}
+	}
+	if got[2] != "> job  …worktrees/repo/job-folder" && !strings.HasSuffix(got[2], "job-folder") {
+		t.Fatalf("경로 끝을 남겨야 함: %q", got[2])
+	}
 	// 제어 문자는 지운다.
 	m = &ideMenu{worktrees: []Worktree{{Slug: "x\x1b[2Jy", Path: "/wt/x"}}, ides: IDEs}
-	if strings.Contains(strings.Join(m.lines(0), "\n"), "\x1b") {
+	if strings.Contains(strings.Join(m.lines(0, 0), "\n"), "\x1b") {
 		t.Fatal("제어 문자가 남음")
 	}
+}
+
+func containsLine(lines []string, want string) bool {
+	for _, l := range lines {
+		if l == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestReadKeysLoneEscape(t *testing.T) {
@@ -190,6 +278,18 @@ func TestReadKeysLoneEscape(t *testing.T) {
 	w.Write([]byte("\x1b[B"))
 	if k := <-ch; k != keyDown {
 		t.Fatalf("↓ = %v", k)
+	}
+	// SSH·tmux에서 ESC와 "[B"가 나뉘어 들어와도 기다린 시간 안이면 ↓ 하나다.
+	w.Write([]byte("\x1b"))
+	time.Sleep(escWait / 5)
+	w.Write([]byte("[B"))
+	if k := <-ch; k != keyDown {
+		t.Fatalf("나뉜 ↓ = %v", k)
+	}
+	select {
+	case k := <-ch:
+		t.Fatalf("남은 키가 없어야 함: %v", k)
+	case <-time.After(2 * escWait):
 	}
 	w.Close()
 }
@@ -339,5 +439,50 @@ func TestWatchViewOpenDisabled(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "choose a worktree") {
 		t.Fatal("OpenIDE 없이 메뉴가 열림")
+	}
+}
+
+// TestWatchViewOpenIDENoticeVisible는 아래로 스크롤한 상태에서 열어도 결과 안내가 화면 맨 위에 보이고, 폭보다
+// 긴 안내는 줄바꿈되며, slug의 제어 문자는 지워지고, 모르는 키로도 안내가 지워지는지 본다.
+func TestWatchViewOpenIDENoticeVisible(t *testing.T) {
+	keysR, keysW := io.Pipe()
+	defer keysW.Close()
+	var out syncBuffer
+	long := strings.Repeat("x", 70) + "/install-hint-at-the-end"
+	done := make(chan error, 1)
+	go func() {
+		done <- WatchView(context.Background(), &out, WatchOptions{
+			Interval: time.Hour, TTY: true, Keys: keysR, Height: func() int { return 10 }, Width: func() int { return 40 },
+			Worktrees: func() []Worktree { return []Worktree{{Slug: "bad\x1b[2Jslug", Path: "/wt/evil"}} },
+			OpenIDE:   func(IDE, string) error { return errors.New(long) },
+		}, func(View) string { return strings.Join(numbered(40), "\n") + "\n" })
+	}()
+	waitUntil(t, "첫 프레임", func() bool { return strings.Contains(out.String(), "line00") })
+	keysW.Write([]byte("G"))
+	waitUntil(t, "끝으로 스크롤", func() bool { return strings.Contains(strings.Join(lastScreen(out.String()), "\n"), "line39") })
+	keysW.Write([]byte("o\r\r"))
+	waitUntil(t, "실패 안내", func() bool {
+		return strings.Contains(strings.Join(lastScreen(out.String()), "\n"), "install-hint-at-the-end")
+	})
+	screen := lastScreen(out.String())
+	if !strings.HasPrefix(screen[0], "Could not open bad[2Jslug in IntelliJ") || screen[4] != "install-hint-at-the-end" {
+		t.Fatalf("안내가 맨 위에 있어야 함: %q", screen)
+	}
+	for _, l := range screen {
+		if DisplayWidth(l) > 40 && !strings.HasPrefix(l, "↑") {
+			t.Fatalf("안내 줄이 폭 40을 넘음: %q", l)
+		}
+	}
+	if strings.Contains(out.String(), "bad\x1b") {
+		t.Fatal("slug의 제어 문자가 화면에 나감")
+	}
+	// 모르는 키(x)로도 안내가 지워지고, 지운 뒤 스크롤도 대시보드 줄 기준이다.
+	keysW.Write([]byte("x"))
+	waitUntil(t, "안내 지움", func() bool { return lastScreen(out.String())[0] == "line00" })
+	keysW.Write([]byte("j"))
+	waitUntil(t, "j", func() bool { return lastScreen(out.String())[0] == "line01" })
+	keysW.Write([]byte("q"))
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
