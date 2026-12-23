@@ -180,6 +180,7 @@ steward route report --cli claude --status ok   # 쿨다운 해제
 ```sh
 steward status                      # 한 번 출력
 steward status --watch              # 실시간 대시보드(2초마다 갱신, Ctrl+C로 종료)
+steward status -w --all             # Done 워커를 펼친 채 시작
 steward status -w --interval 5s     # 갱신 주기 변경
 steward status --compact            # 한 줄 요약(프롬프트·tmux 상태줄·터미널 상단용)
 # steward | attention 1 | workers 3(Running1 Agent-review1 Human-review1) | CLI: claude✓ codex✗(14m) agy✓ | wt 2 | ctx 72%
@@ -191,6 +192,7 @@ steward status --repo ~/src/app --events 20
 | --- | --- |
 | `--watch`, `-w` | 실시간 대시보드. stdout이 터미널이면 대체 화면을 쓰고 커서를 숨긴 뒤, 끝날 때(Ctrl+C·SIGTERM) 원래 화면과 커서를 되돌리고 종료 코드 0으로 끝납니다. 터미널이 아니면 프레임을 차례로 출력합니다 |
 | `--interval <기간>` | `--watch` 갱신 주기(기본 `2s`). 0 이하·형식 오류는 사용법 오류(2) |
+| `--all` | `--watch` 키 입력 모드에서 Done 워커를 펼친 채 시작합니다(기본은 접음). `--watch` 없이 쓰면 사용법 오류(2) |
 | `--compact` | 한 줄 요약. 비율을 계산한 관리 세션이 있으면 끝에 `ctx 72%`(여러 개면 가장 높은 값)를 붙입니다. `--json`·`--watch`와 함께 쓸 수 없습니다 |
 | `--json` | `version`(1), `generatedAt`(UTC RFC3339), `attention`, `workers`, `sessions`, `clis`, `repo`, `worktrees`, `events`, `errors`를 담은 스냅샷. 이벤트는 최신순입니다. `sessions[]`는 `role`, `slug`, `cli`, `model`, `sessionId`, `contextTokens`, `contextWindow`, `percent`, `lastActive`, `transcriptPath`(홈은 `~`로 줄임)이고, 모르는 값은 `null`(문자열은 빈 값)입니다. `workers[].silentSeconds`는 이번 실행의 headless 로그가 있는 생존 워커의 마지막 활동 뒤 경과 초, `workers[].silent`는 그 값이 `staleIdleMinutes`를 넘었는지(`no_output`)입니다(해당 없으면 생략) |
 | `--no-color` | 색상 끔. stdout이 터미널이 아니거나 `NO_COLOR` 환경 변수가 있으면 자동으로 끕니다 |
@@ -207,6 +209,22 @@ steward status --repo ~/src/app --events 20
 5. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
 6. **Git worktrees** — 현재 저장소의 `steward/` worktree, 정리 가능 여부(`wt clean` dry-run과 같은 판단), 경로, 사유
 7. **Recent events(최근 이벤트)** — `events.jsonl`의 최근 N건(KST 시각, 종류, slug, 요약)
+
+#### `--watch` 키 (스크롤·Done 접기)
+
+stdout과 stdin이 모두 터미널이면 키 입력을 받습니다. 화면보다 긴 대시보드는 터미널 높이만큼 잘라 보여 주고, 아래나 위에 더 있으면 마지막 행에 `↑ 3 · ↓ 12 more lines · …` 안내를 붙입니다. 이 모드에서는 터미널의 자동 줄바꿈을 꺼서 대시보드 한 줄이 화면 한 행이 됩니다(폭보다 긴 줄은 화면 끝에서 잘림).
+
+| 키 | 동작 |
+| --- | --- |
+| `j`·`↓` / `k`·`↑` | 한 줄 아래 / 위 |
+| `space`·`PgDn` / `b`·`PgUp` | 한 화면 아래 / 위 |
+| `g`·`Home` / `G`·`End` | 처음 / 끝 |
+| `d` | Done 워커 펼치기 / 접기. 기본은 `Done N collapsed · press d to expand` 한 줄로 접고, 활성 워커(Running·Reviewing·Review·Blocked·Waiting)는 항상 보여 줍니다 |
+| `q`·Ctrl+C | 종료 |
+
+- 스크롤 위치는 갱신(`--interval`)·`d` 뒤에도 유지하고, 대시보드가 짧아지면 볼 수 있는 끝으로 맞춥니다. 창 크기가 바뀌면(SIGWINCH) 바로 다시 그립니다.
+- 키 입력 동안 터미널 입력을 한 글자 모드(줄 단위 입력·메아리 끔)로 바꾸고, 끝날 때(`q`·Ctrl+C·SIGTERM·패닉) 입력 모드·자동 줄바꿈·커서·원래 화면을 되돌립니다. Ctrl+C는 계속 신호로 처리합니다.
+- stdin이 터미널이 아니거나(파이프) stdout이 터미널이 아니면 키를 받지 않고 지금처럼 프레임 전체를 그립니다. 한 번 출력(`status`)과 `--json`·`--compact`는 Done을 접지 않습니다.
 
 글자는 자르지 않습니다. 표의 마지막 열과 다음 할 일 줄이 화면 폭을 넘으면 공백이나 `/` 뒤에서 끊어 그 열 위치에 맞춰 다음 줄로 이어 씁니다.
 

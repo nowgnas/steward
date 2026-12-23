@@ -41,6 +41,10 @@ type RenderOptions struct {
 	Interval time.Duration
 	// Width는 화면 폭(표시 칸 수)이다. 0이면 DefaultWidth.
 	Width int
+	// Keys는 watch가 키 입력(스크롤·Done 접기·q 종료)을 받는지다. 머리글 안내가 바뀐다.
+	Keys bool
+	// HideDone이면 Done 워커를 표에서 빼고 "Done N collapsed" 한 줄로 접는다.
+	HideDone bool
 }
 
 type painter struct {
@@ -68,7 +72,7 @@ func Render(w io.Writer, s Snapshot, o RenderOptions) error {
 	p := painter{color: o.Color, width: width}
 	renderHeader(&b, p, s, o)
 	renderAttention(&b, p, s)
-	renderWorkers(&b, p, s)
+	renderWorkers(&b, p, s, o)
 	renderSessions(&b, p, s)
 	renderCLIs(&b, p, s)
 	renderWorktrees(&b, p, s)
@@ -80,7 +84,10 @@ func Render(w io.Writer, s Snapshot, o RenderOptions) error {
 func renderHeader(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 	title := " steward status "
 	line := "Time " + s.GeneratedAt.In(route.KST).Format("2006-01-02 15:04:05 KST")
-	if o.Watch {
+	switch {
+	case o.Watch && o.Keys:
+		line += fmt.Sprintf(" · refresh every %s · j/k scroll · d done · q quit", o.Interval)
+	case o.Watch:
 		line += fmt.Sprintf(" · refresh every %s · Ctrl+C to quit", o.Interval)
 	}
 	fill := p.width - 3 - DisplayWidth(title)
@@ -166,7 +173,7 @@ func attentionLabel(kind string) (string, string) {
 	return "● " + kind, colorYellow
 }
 
-func renderWorkers(b *strings.Builder, p painter, s Snapshot) {
+func renderWorkers(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 	active := 0
 	for _, w := range s.Workers {
 		if worker.Active(w.Status) {
@@ -182,9 +189,30 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot) {
 		note(b, p, "No workers recorded. Add one with: steward worker add <slug> --cli <cli>")
 		return
 	}
+	// HideDone이면 Done 워커를 표·메모에서 빼고 표 아래 한 줄로 센다. 활성 워커는 항상 보인다.
+	shown := s.Workers
+	hidden := 0
+	if o.HideDone {
+		shown = make([]Worker, 0, len(s.Workers))
+		for _, w := range s.Workers {
+			if w.Status == worker.StatusDone {
+				hidden++
+				continue
+			}
+			shown = append(shown, w)
+		}
+	}
+	defer func() {
+		if hidden > 0 {
+			note(b, p, fmt.Sprintf("Done %d collapsed · press d to expand", hidden))
+		}
+	}()
+	if len(shown) == 0 {
+		return
+	}
 	// 브랜치가 모두 steward/<slug>면 slug와 같은 정보라 열을 빼 경로 자리를 넓힌다.
 	showBranch := false
-	for _, w := range s.Workers {
+	for _, w := range shown {
 		if w.Branch != "" && w.Branch != "steward/"+w.Slug {
 			showBranch = true
 		}
@@ -193,8 +221,8 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot) {
 	if showBranch {
 		header = []string{"slug", "status", "CLI (model)", "elapsed", "PID", "branch", "worktree"}
 	}
-	rows := make([][]cell, 0, len(s.Workers))
-	for _, w := range s.Workers {
+	rows := make([][]cell, 0, len(shown))
+	for _, w := range shown {
 		cli := w.CLI
 		if w.Model != "" {
 			cli += "(" + w.Model + ")"
@@ -218,7 +246,7 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot) {
 		rows = append(rows, append(row, cell{displayPath(w.Worktree), colorDim}))
 	}
 	writeTable(b, p, header, rows)
-	for _, w := range s.Workers {
+	for _, w := range shown {
 		if len(w.Notes) > 0 {
 			note(b, p, fmt.Sprintf("notes %s: %s", w.Slug, strings.Join(w.Notes, " · ")))
 		}
