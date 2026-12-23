@@ -305,3 +305,47 @@ func TestClassifyIgnored(t *testing.T) {
 		}
 	}
 }
+
+// TestCopyRegularLimit은 한도를 넘는 파일을 읽는 도중 멈추는지 본다.
+func TestCopyRegularLimit(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "big.log")
+	writeFile(t, src, strings.Repeat("x", 100))
+	n, err := copyRegular(src, filepath.Join(dir, "copy"), 10)
+	if err == nil || n > 11 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if n, err := copyRegular(src, filepath.Join(dir, "copy2"), 100); err != nil || n != 100 {
+		t.Fatalf("한도 안: n=%d err=%v", n, err)
+	}
+}
+
+// TestKeepArtifactsChangedDuringCopy는 복사하는 동안 새 산출물이 생기면 worktree를 지우지 않고 복사본도 지우는지 본다.
+func TestKeepArtifactsChangedDuringCopy(t *testing.T) {
+	m, stateDir, wt := mergedWithIgnored(t, "growing", map[string]string{"reports/a.md": "a"})
+	afterKeepHook = func(root string) { writeFile(t, filepath.Join(root, "reports", "late.md"), "late\n") }
+	t.Cleanup(func() { afterKeepHook = nil })
+	it := cleanOne(t, m, CleanOptions{Apply: true, KeepArtifacts: true})
+	if it.Done || !strings.Contains(it.Error, "복사하는 동안") || it.Kept != "" {
+		t.Fatalf("%+v", it)
+	}
+	if _, err := os.Stat(filepath.Join(wt, "reports", "late.md")); err != nil {
+		t.Fatal("새 산출물이 지워짐")
+	}
+	entries, _ := os.ReadDir(filepath.Join(stateDir, "artifacts", "growing"))
+	if len(entries) != 0 {
+		t.Fatalf("복사본이 남음: %v", entries)
+	}
+}
+
+// TestScanContinuesAfterProblem은 한 산출물 폴더에 문제가 있어도 다른 폴더의 비밀 후보 이름을 계속 찾는지 본다.
+func TestScanContinuesAfterProblem(t *testing.T) {
+	m, _, wt := mergedWithIgnored(t, "mixed", map[string]string{"a-reports/x.txt": "x", "z-reports/prod.env": "S"})
+	if err := syscall.Mkfifo(filepath.Join(wt, "a-reports", "pipe"), 0o600); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	it := cleanOne(t, m, CleanOptions{})
+	if it.Action != ActionSkip || !strings.Contains(it.Reason, "sensitive z-reports/prod.env") {
+		t.Fatalf("%+v", it)
+	}
+}

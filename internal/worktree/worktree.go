@@ -763,6 +763,15 @@ func (m *Manager) remove(ctx context.Context, it *CleanItem, opts CleanOptions) 
 		if err != nil {
 			return err
 		}
+		if afterKeepHook != nil {
+			afterKeepHook(it.Path)
+		}
+		// 복사하는 동안 산출물이 바뀌었으면(새 보고서 등) 복사본에 없는 파일이 지워질 수 있으므로 멈춘다.
+		after, afterErr := m.scanIgnored(ctx, it.Path, true)
+		if afterErr != nil || !sameScan(scan, after) {
+			_ = os.RemoveAll(kept)
+			return errors.New("산출물을 복사하는 동안 ignored 항목이 바뀌어 지우지 않았습니다(복사본도 지움, 다시 실행하세요)")
+		}
 		it.Kept = kept
 	}
 	// git worktree remove는 깨끗한지 보려고 worktree에서 `git status`를 띄운다. 명령줄 -c는 자식에게도

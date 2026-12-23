@@ -39,6 +39,8 @@ var (
 	maxKeepBytes int64 = 256 << 20
 	// maxScanEntries는 산출물 폴더를 훑는 최대 항목 수다(이름·크기만 보고 내용은 읽지 않음).
 	maxScanEntries = 20000
+	// afterKeepHook은 테스트가 보존 복사 직후(재확인 전)에 산출물을 바꿔 보는 자리다.
+	afterKeepHook func(root string)
 )
 
 // defaultDisposableDirs는 다시 만들 수 있는 의존성·캐시 폴더 이름이다. 보고서가 들어 있을 수 있는
@@ -164,7 +166,8 @@ func (m *Manager) scanIgnored(ctx context.Context, root string, walk bool) (igno
 		}
 		kind := m.classifyIgnored(p)
 		s.entries = append(s.entries, IgnoredEntry{Path: p, Kind: kind})
-		if !walk || kind != IgnoredArtifact || s.problem != "" {
+		// 앞 폴더에서 문제가 생겨도 나머지 산출물 폴더의 비밀 후보 이름은 계속 찾는다(dry-run 목록이 빠지지 않게).
+		if !walk || kind != IgnoredArtifact {
 			continue
 		}
 		err := filepath.WalkDir(filepath.Join(root, filepath.FromSlash(strings.TrimSuffix(p, "/"))), func(path string, d fs.DirEntry, err error) error {
@@ -203,7 +206,7 @@ func (m *Manager) scanIgnored(ctx context.Context, root string, walk bool) (igno
 				return fmt.Errorf("special file %s", rel)
 			}
 		})
-		if err != nil {
+		if err != nil && s.problem == "" {
 			s.problem = "cannot check artifacts safely: " + err.Error()
 		}
 	}
@@ -368,11 +371,12 @@ func (m *Manager) keepArtifacts(root, slug string, s ignoredScan) (string, error
 					return os.Symlink(link, target)
 				case t.IsRegular():
 					files++
-					n, err := copyRegular(path, target)
-					total += n
-					if files > maxKeepFiles || total > maxKeepBytes {
-						return errors.New("복사 중 한도를 넘었습니다(판단 이후 산출물이 커짐)")
+					if files > maxKeepFiles {
+						return errors.New("복사 중 파일 수 한도를 넘었습니다(판단 이후 산출물이 늘어남)")
 					}
+					// 남은 한도만큼만 읽어, 판단 뒤 커졌거나 복사 중 자라는 파일이 상태 폴더를 한도 넘게 채우지 않게 한다.
+					n, err := copyRegular(path, target, maxKeepBytes-total)
+					total += n
 					return err
 				default:
 					return fmt.Errorf("특수 파일은 복사하지 않습니다: %s", rel)
@@ -392,7 +396,11 @@ func (m *Manager) keepArtifacts(root, slug string, s ignoredScan) (string, error
 }
 
 // copyRegular는 심볼릭 링크를 따라가지 않고 일반 파일 하나를 새 파일(0600, 덮어쓰지 않음)로 복사한다.
-func copyRegular(src, dst string) (int64, error) {
+// limit바이트를 넘게 읽게 되면 그 자리에서 멈추고 오류를 돌려준다.
+func copyRegular(src, dst string, limit int64) (int64, error) {
+	if limit < 0 {
+		limit = 0
+	}
 	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return 0, err
@@ -409,9 +417,12 @@ func copyRegular(src, dst string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	n, err := io.Copy(out, in)
+	n, err := io.Copy(out, io.LimitReader(in, limit+1))
 	if cerr := out.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil && n > limit {
+		err = errors.New("복사 중 크기 한도를 넘었습니다(판단 이후 산출물이 커짐)")
 	}
 	if err == nil && n != info.Size() {
 		err = fmt.Errorf("복사한 크기가 다릅니다: %s", src)
@@ -420,4 +431,17 @@ func copyRegular(src, dst string) (int64, error) {
 		_ = os.Chtimes(dst, time.Now(), info.ModTime())
 	}
 	return n, err
+}
+
+// sameScan은 두 ignored 검사 결과의 항목·산출물 파일 수·크기가 같은지 본다(복사 중 바뀌었는지 확인).
+func sameScan(a, b ignoredScan) bool {
+	if a.files != b.files || a.bytes != b.bytes || a.problem != b.problem || len(a.entries) != len(b.entries) {
+		return false
+	}
+	for i := range a.entries {
+		if a.entries[i] != b.entries[i] {
+			return false
+		}
+	}
+	return true
 }
