@@ -711,7 +711,19 @@ type workerExec struct {
 // 워커를 실행하고 워커의 종료 코드를 돌려준다. steward 자신의 안내는 a.stderr에 쓴다.
 func (a app) execWorker(cfg config.Config, x workerExec) int {
 	argv := x.argv
-	if err := worker.CheckCommand(x.cli, argv, cfg.CLICommands, cfg.WorkerAllowedTools[x.cli]...); err != nil {
+	approved := cfg.WorkerAllowedTools[x.cli]
+	var rec state.Worktree
+	// 저장소별 승인 목록은 실행 직전에도 실제 worktree로 다시 고른다.
+	if len(cfg.WorkerAllowedToolsByRepo) > 0 {
+		var err error
+		rec, err = worktree.LookupWorker(context.Background(), x.dir, cfg.StateDir)
+		if err != nil {
+			return a.fail(err)
+		}
+		policy, _, _ := cfg.WorkerToolsPolicy(rec.RepoRoot)
+		approved = policy[x.cli]
+	}
+	if err := worker.CheckCommand(x.cli, argv, cfg.CLICommands, approved...); err != nil {
 		return a.usage("%v", err)
 	}
 	pats, err := worker.Patterns(x.cli, cfg.LimitPatterns)
@@ -719,9 +731,11 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		return a.fail(err)
 	}
 	ctx := context.Background()
-	rec, err := worktree.LookupWorker(ctx, x.dir, cfg.StateDir)
-	if err != nil {
-		return a.fail(err)
+	if rec.Path == "" {
+		rec, err = worktree.LookupWorker(ctx, x.dir, cfg.StateDir)
+		if err != nil {
+			return a.fail(err)
+		}
 	}
 	// 관리 세션(상태 폴더·allowedWritePaths)이나 워커(저장소·worktree)가 쓸 수 있는 곳의 실행 파일은 쓰지 않는다.
 	untrusted := untrustedRoots(cfg, rec)

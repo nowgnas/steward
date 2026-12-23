@@ -186,8 +186,10 @@ type Config struct {
 	// 예: {"agy": "agy-run"}
 	CLICommands map[string]string `json:"cliCommands,omitempty"`
 	// WorkerAllowedTools는 `worker start`(headless)가 워커 CLI에 `--allowedTools`로 넘길 목록이다(키: CLI 이름).
-	// 값이 있으면 기본 목록을 통째로 바꾼다. 지금은 claude만 받는다. 관리 세션 hook용 AllowedTools와 별개다.
-	WorkerAllowedTools map[string][]string `json:"workerAllowedTools,omitempty"`
+	// 기본은 교체이고 Mode로 더하기를 고를 수 있다. claude만 받으며 관리 세션 hook용 AllowedTools와 별개다.
+	WorkerAllowedTools       map[string][]string `json:"workerAllowedTools,omitempty"`
+	WorkerAllowedToolsMode   string              `json:"workerAllowedToolsMode,omitempty"`
+	WorkerAllowedToolsByRepo []WorkerToolsRepo   `json:"workerAllowedToolsByRepo,omitempty"`
 	// Notify는 선택적 Slack 알림 설정이다. 기본은 꺼짐이다.
 	Notify Notify `json:"notify,omitempty"`
 	// SessionLogRoots는 CLI별 세션 기록(transcript·rollout) 루트다(키: claude·codex). 비면 기본 루트를 쓴다.
@@ -582,6 +584,24 @@ func (c *Config) normalize(configPath string) error {
 		return err
 	}
 
+	if err := validateWorkerToolsMode(c.WorkerAllowedToolsMode); err != nil {
+		return err
+	}
+	for i, rule := range c.WorkerAllowedToolsByRepo {
+		if !filepath.IsAbs(rule.Repo) {
+			return fmt.Errorf("workerAllowedToolsByRepo[%d].repo는 절대 경로 또는 glob이어야 합니다", i)
+		}
+		if _, err := filepath.Match(rule.Repo, ""); err != nil {
+			return fmt.Errorf("workerAllowedToolsByRepo[%d].repo: %w", i, err)
+		}
+		if err := validateWorkerToolsMode(rule.Mode); err != nil {
+			return fmt.Errorf("workerAllowedToolsByRepo[%d]: %w", i, err)
+		}
+		if err := ValidateWorkerAllowedTools(map[string][]string{CLIClaude: rule.Claude}); err != nil {
+			return fmt.Errorf("workerAllowedToolsByRepo[%d]: %w", i, err)
+		}
+	}
+
 	if err := c.Notify.validate(); err != nil {
 		return err
 	}
@@ -961,4 +981,32 @@ func homeDir() (string, error) {
 		return "", fmt.Errorf("홈 디렉토리를 찾을 수 없습니다: %v", err)
 	}
 	return home, nil
+}
+
+// WorkerToolsRepo는 메인 저장소 경로에 적용할 허용 도구 규칙이다.
+// CLI 필드는 claude만 둬 JSON decoder가 지원하지 않는 CLI 키를 거부한다.
+type WorkerToolsRepo struct {
+	Repo   string   `json:"repo"`
+	Mode   string   `json:"mode,omitempty"`
+	Claude []string `json:"claude"`
+}
+
+func validateWorkerToolsMode(mode string) error {
+	if mode != "" && mode != "replace" && mode != "extend" {
+		return fmt.Errorf("workerAllowedToolsMode: 모르는 mode %q (replace 또는 extend)", mode)
+	}
+	return nil
+}
+
+// WorkerToolsPolicy는 심볼릭 링크가 해제된 메인 저장소 경로로 가장 긴 패턴 하나를 고른다.
+// 같은 길이면 설정에서 먼저 나온 항목을 쓴다. 저장소 규칙의 mode 기본값도 replace다.
+func (c Config) WorkerToolsPolicy(repo string) (tools map[string][]string, mode, pattern string) {
+	tools, mode = c.WorkerAllowedTools, c.WorkerAllowedToolsMode
+	for _, rule := range c.WorkerAllowedToolsByRepo {
+		matched, _ := filepath.Match(rule.Repo, repo)
+		if matched && (pattern == "" || len(rule.Repo) > len(pattern)) {
+			tools, mode, pattern = map[string][]string{CLIClaude: rule.Claude}, rule.Mode, rule.Repo
+		}
+	}
+	return
 }

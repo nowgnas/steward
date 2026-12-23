@@ -158,9 +158,15 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if err != nil {
 		return startPlan{}, err
 	}
-	p.tools, p.toolsSource = worker.WorkerAllowedTools(p.w.CLI, mode, cfg.WorkerAllowedTools)
-	if p.toolsSource == worker.ToolsSourceConfig {
+	// 메인 체크아웃·기록 없는 worktree는 거부하고 실제 메인 저장소(심볼릭 링크 해제)를 확인한다.
+	rec, err := worktree.LookupWorker(context.Background(), p.w.Worktree, cfg.StateDir)
+	if err != nil {
+		return startPlan{}, err
+	}
+	p.tools, p.toolsSource = worker.ResolveWorkerAllowedTools(p.w.CLI, mode, cfg, rec.RepoRoot)
+	if p.toolsSource != "" {
 		p.toolWarnings = config.WorkerAllowedToolsWarnings(p.w.CLI, p.tools)
+		p.toolWarnings = append(p.toolWarnings, worker.VerificationWarnings(p.prompt, p.tools)...)
 	}
 	p.argv, p.promptIdx, err = worker.StartArgv(p.w.CLI, mode, p.model, p.prompt, p.tools)
 	if err != nil {
@@ -175,12 +181,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	}
 	// 조립한 명령이 실행 때 검사를 통과하는지 계획 단계에서 확인한다. dry-run과 terminal도 같은
 	// 검사를 거쳐, 실행 직전에야 거부되는 지시문(한 단어 영문 등)을 미리 알 수 있게 한다.
-	if err := worker.CheckCommand(p.w.CLI, p.argv, cfg.CLICommands, cfg.WorkerAllowedTools[p.w.CLI]...); err != nil {
-		return startPlan{}, err
-	}
-	// 메인 체크아웃·기록 없는 worktree에서는 띄우지 않는다(실행 때 worker run도 다시 확인한다).
-	rec, err := worktree.LookupWorker(context.Background(), p.w.Worktree, cfg.StateDir)
-	if err != nil {
+	if err := worker.CheckCommand(p.w.CLI, p.argv, cfg.CLICommands, p.tools...); err != nil {
 		return startPlan{}, err
 	}
 	// 설정 workerWritableDirs의 경로를 쓰기 허용 경로로 덧붙인다(dry-run에도 보임. command는 dry-run에서도 실행).

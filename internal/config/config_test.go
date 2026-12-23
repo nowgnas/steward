@@ -793,3 +793,29 @@ func TestWorktreeBaseConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerToolPolicies(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"extend", `{"workerAllowedToolsMode":"extend","workerAllowedTools":{"claude":["Bash(make e2e)"]}}`, true},
+		{"repo", `{"workerAllowedToolsByRepo":[{"repo":"/src/*","mode":"extend","claude":["Bash(make e2e)"]}]}`, true},
+		{"bad mode", `{"workerAllowedToolsMode":"append"}`, false},
+		{"bad repo mode", `{"workerAllowedToolsByRepo":[{"repo":"/src/*","mode":"append","claude":["Read"]}]}`, false},
+		{"relative", `{"workerAllowedToolsByRepo":[{"repo":"src/*","claude":["Read"]}]}`, false},
+		{"bad glob", `{"workerAllowedToolsByRepo":[{"repo":"/src/[","claude":["Read"]}]}`, false},
+		{"empty", `{"workerAllowedToolsByRepo":[{"repo":"/src/*","claude":[]}]}`, false},
+		{"option", `{"workerAllowedToolsByRepo":[{"repo":"/src/*","claude":["--dangerously-skip-permissions"]}]}`, false},
+		{"unsupported", `{"workerAllowedToolsByRepo":[{"repo":"/src/*","codex":["Read"]}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, t.TempDir())
+			writeConfig(t, tc.body)
+			_, err := Load()
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v err=%v", tc.valid, err)
+			}
+		})
+	}
+}
