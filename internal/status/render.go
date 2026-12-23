@@ -203,6 +203,8 @@ func attentionLabel(kind string) (string, string) {
 		return "● waiting for human review", colorYellow
 	case AttentionContextHigh:
 		return "▲ context high", colorRed
+	case AttentionRunResult:
+		return "▲ check run result", colorYellow
 	}
 	return "● " + kind, colorYellow
 }
@@ -281,10 +283,50 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 	}
 	writeTable(b, p, header, rows)
 	for _, w := range shown {
+		if line := lastRunLine(w); line != "" {
+			color := colorDim
+			if w.RunNeedsCheck {
+				color = colorYellow
+			}
+			writeWrapped(b, p, 2, "", line, color)
+		}
+	}
+	for _, w := range shown {
 		if len(w.Notes) > 0 {
 			note(b, p, fmt.Sprintf("notes %s: %s", w.Slug, strings.Join(w.Notes, " · ")))
 		}
 	}
+}
+
+// lastRunLine은 마지막 실행을 "프로세스 상태 · 작업 결과"로 나눠 한 줄로 보인다. 실행 중이면 비운다
+// (지난 실행의 결과를 지금 실행의 것으로 오해하지 않게).
+func lastRunLine(w Worker) string {
+	r := w.LastRun
+	if r == nil || (w.Alive != nil && *w.Alive) {
+		return ""
+	}
+	result := r.Result
+	switch r.Result {
+	case worker.ResultMissing:
+		result = "no result line (check needed)"
+	case worker.ResultInvalid:
+		result = "malformed result line (check needed)"
+	case worker.ResultUnchecked, "":
+		result = "not read (interactive)"
+	case worker.ResultDone:
+		result = "done (worker-reported)"
+	}
+	line := fmt.Sprintf("last run %s: exit %d · result %s", StripControl(w.Slug), r.ExitCode, result)
+	if r.Reason != "" {
+		line += " — " + StripControl(r.Reason)
+	}
+	if r.Remaining != "" {
+		line += " · remaining: " + StripControl(r.Remaining)
+	}
+	if r.Evidence != "" {
+		line += " · evidence: " + StripControl(r.Evidence)
+	}
+	return line
 }
 
 func statusColor(status string) string {
@@ -380,7 +422,15 @@ func eventColor(e state.Event) string {
 	switch e.Type {
 	case state.EventWorkerRunFailed, state.EventCLILimited, state.EventReviewFailed, state.EventReviewUnknown, state.EventNotifyFailed:
 		return colorRed
-	case state.EventWorkerRunCompleted, state.EventCLIRecovered, state.EventReviewPassed, state.EventReviewSaved, state.EventNotifySent:
+	case state.EventWorkerRunCompleted:
+		// 종료 코드 0이어도 작업 결과가 완료 보고가 아니면 노랑으로 보인다.
+		for _, r := range []string{worker.ResultMissing, worker.ResultInvalid, worker.ResultPartial, worker.ResultBlocked} {
+			if strings.HasSuffix(e.Detail, "result "+r) {
+				return colorYellow
+			}
+		}
+		return colorGreen
+	case state.EventCLIRecovered, state.EventReviewPassed, state.EventReviewSaved, state.EventNotifySent:
 		return colorGreen
 	case state.EventWorkerRunStarted, state.EventWorkerAdded:
 		return colorBlue

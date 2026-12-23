@@ -95,3 +95,43 @@ func TestLifecycleBoundariesAndStartFailures(t *testing.T) {
 		t.Fatal(r.Summary)
 	}
 }
+
+// TestRunResults는 작업 결과(워커 보고)를 프로세스 실패와 따로 세는지 본다. 결과가 없는 예전 이벤트는 세지 않는다.
+func TestRunResults(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	events := []state.Event{{Version: 1, At: base, Slug: "demo", Type: state.EventWorkerAdded, Status: "running"}}
+	run := func(sec int, typ, detail string) {
+		at := base.Add(time.Duration(sec) * time.Second)
+		events = append(events,
+			state.Event{Version: 1, At: at, Slug: "demo", Type: state.EventWorkerRunStarted},
+			state.Event{Version: 1, At: at.Add(time.Millisecond), Slug: "demo", Type: typ, Detail: detail})
+	}
+	run(1, state.EventWorkerRunCompleted, "exit code 0")                                   // 예전 이벤트
+	run(2, state.EventWorkerRunCompleted, "exit code 0 · result missing")                  // 종료 0·결과 없음
+	run(3, state.EventWorkerRunFailed, "exit code 1 · result missing")                     // 비0 종료
+	run(4, state.EventWorkerRunFailed, "model unsupported · exit code 1 · result blocked") // 비0·막힘 보고
+	run(5, state.EventWorkerRunCompleted, "exit code 0 · result done")                     // 정상 완료
+	run(6, state.EventWorkerRunCompleted, "exit code 0 · result bogus")                    // 모르는 값
+	r := Build(events, base, base.Add(time.Hour))
+	if len(r.Tasks) != 1 {
+		t.Fatalf("tasks = %+v", r.Tasks)
+	}
+	task := r.Tasks[0]
+	want := map[string]int{"missing": 2, "blocked": 1, "done": 1}
+	for k, v := range want {
+		if task.RunResults[k] != v || r.Summary.RunResults[k] != v {
+			t.Fatalf("RunResults = %v / %v, want %v", task.RunResults, r.Summary.RunResults, want)
+		}
+	}
+	if len(task.RunResults) != len(want) || task.Runs != 6 || task.Failures != 2 {
+		t.Fatalf("task = %+v", task)
+	}
+	if r.Summary.RunFailureRate != 2.0/6.0 {
+		t.Fatalf("프로세스 실패율은 종료 코드로만 센다: %v", r.Summary.RunFailureRate)
+	}
+	for detail, want := range map[string]string{"exit code 0": "", "start failed": "", "exit code 0 · result partial": "partial", "x · result done extra": ""} {
+		if got := RunResult(detail); got != want {
+			t.Errorf("RunResult(%q) = %q, want %q", detail, got, want)
+		}
+	}
+}

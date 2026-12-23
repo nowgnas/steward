@@ -20,6 +20,7 @@ import (
 	"github.com/nowgnas/steward/internal/hook"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/status"
+	"github.com/nowgnas/steward/internal/worker"
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
@@ -324,7 +325,7 @@ func TestWorkerRunIgnoresOpenPipeStdin(t *testing.T) {
 	}()
 	select {
 	case code := <-done:
-		if stderr.String() != "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin\n" {
+		if stderr.String() != "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin\n"+missingResultLine("job", 0) {
 			t.Fatalf("stderr=%q", stderr.String())
 		}
 		if code != exitOK || stdout.Len() != 0 {
@@ -384,7 +385,7 @@ func TestWorkerRunPassesFileStdin(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	a := app{stdin: reader, stdout: &stdout, stderr: &stderr}
 	code := a.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt text"})
-	if code != exitOK || stdout.String() != input || stderr.Len() != 0 {
+	if code != exitOK || stdout.String() != input || stderr.String() != missingResultLine("job", 0) {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }
@@ -1080,7 +1081,7 @@ func TestCommandsRecordEvents(t *testing.T) {
 	if e := events[1]; e.Slug != "job" || e.Status != "review" || e.Detail != "Running → Human review" {
 		t.Fatalf("worker_updated = %+v", e)
 	}
-	if e := events[8]; e.Detail != "exit code 3" || e.CLI != "claude" {
+	if e := events[8]; e.Detail != "exit code 3 · result missing" || e.CLI != "claude" {
 		t.Fatalf("worker_run_failed = %+v", e)
 	}
 	for _, leak := range []string{wt, filepath.Dir(wt), stateDir, os.Getenv("HOME")} {
@@ -1392,4 +1393,10 @@ func TestWorkerRunChecksCommandBeforeWorktree(t *testing.T) {
 			}
 		}
 	}
+}
+
+// missingResultLine은 헤드리스 실행이 결과 줄 없이 끝났을 때 steward가 stderr에 남기는 안내다.
+func missingResultLine(slug string, code int) string {
+	return fmt.Sprintf("steward: %s 실행 종료(exit %d) · 작업 결과 줄(%s)이 없어 완료로 보지 않습니다. 결과를 확인한 뒤 steward worker update %s --status <...>\n",
+		slug, code, worker.ResultMarker, slug)
 }

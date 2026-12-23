@@ -1,0 +1,152 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/status"
+	"github.com/nowgnas/steward/internal/worker"
+)
+
+// runResultStatus는 status --json에서 slug 워커의 마지막 실행과 run_result 확인 필요 항목 여부를 돌려준다.
+func runResultStatus(t *testing.T, now time.Time, slug string) (*state.WorkerRun, bool, string) {
+	t.Helper()
+	code, out, stderr := runAt(now, "status", "--json", "--repo", t.TempDir())
+	if code != exitOK {
+		t.Fatalf("status: %d %s", code, stderr)
+	}
+	var s status.Snapshot
+	if err := json.Unmarshal([]byte(out), &s); err != nil {
+		t.Fatal(err)
+	}
+	var run *state.WorkerRun
+	for _, w := range s.Workers {
+		if w.Slug == slug {
+			run = w.LastRun
+		}
+	}
+	for _, a := range s.Attention {
+		if a.Kind == status.AttentionRunResult && a.Slug == slug {
+			return run, true, a.Message
+		}
+	}
+	return run, false, ""
+}
+
+// TestWorkerRunRecordsResult는 종료 코드와 작업 결과(워커 보고)를 따로 기록하고, 완료 보고가 아니면
+// 종료 코드 0이어도 확인 필요로 올리는지 본다. 워커 상태(Status)는 결과로 바꾸지 않는다.
+func TestWorkerRunRecordsResult(t *testing.T) {
+	wt, bin := workerEnv(t)
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "job", "--cli", "codex", "--worktree", wt); code != exitOK {
+		t.Fatalf("add: %s", stderr)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
+	cases := []struct {
+		name, body string
+		exit       int
+		result     string
+		attention  bool
+		msg        string
+	}{
+		{"정상 완료", `echo 'STEWARD_RESULT: {"status":"done","reason":"tests pass","evidence":"go test ok"}'`, 0, worker.ResultDone, false, ""},
+		{"입력 누락으로 종료 0·결과 없음", `echo "notes/job.md not found"; exit 0`, 0, worker.ResultMissing, true, "no result line"},
+		{"막힘 보고", `echo 'STEWARD_RESULT: {"status":"blocked","reason":"input file missing"}'`, 0, worker.ResultBlocked, true, "worker reported blocked (exit 0): input file missing"},
+		{"비0 종료", `echo boom >&2; exit 3`, 3, worker.ResultMissing, true, "last run exited 3"},
+		{"완료 보고지만 비0 종료", `echo 'STEWARD_RESULT: {"status":"done"}'; exit 2`, 2, worker.ResultDone, true, "worker reported done but exited 2"},
+		{"결과 손상", `echo 'STEWARD_RESULT: {"status":"done"'`, 0, worker.ResultInvalid, true, "malformed result line"},
+		{"부분 완료", `echo 'STEWARD_RESULT: {"status":"partial","reason":"api only","remaining":"ui"}'`, 0, worker.ResultPartial, true, "worker reported partial (exit 0): api only · remaining: ui"},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			now := fixedNow.Add(time.Duration(i+1) * time.Minute)
+			writeScript(t, bin, "codex", c.body)
+			code, _, stderr := runAt(now, "worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt text")
+			if code != c.exit {
+				t.Fatalf("exit = %d, want %d (%s)", code, c.exit, stderr)
+			}
+			if !strings.Contains(stderr, "steward: job 실행 종료(exit") {
+				t.Fatalf("stderr에 결과 안내 없음: %q", stderr)
+			}
+			run, att, msg := runResultStatus(t, now, "job")
+			if run == nil || run.ExitCode != c.exit || run.Result != c.result || !run.At.Equal(now) {
+				t.Fatalf("lastRun = %+v", run)
+			}
+			if att != c.attention || !strings.Contains(msg, c.msg) {
+				t.Fatalf("attention = %v %q, want %v %q", att, msg, c.attention, c.msg)
+			}
+			list, err := state.Open(os.Getenv("STEWARD_STATE_DIR")).ListWorkers()
+			if err != nil || len(list) != 1 || list[0].Status != worker.StatusRunning || list[0].PID != 0 {
+				t.Fatalf("워커 상태는 결과로 바뀌지 않아야 함: %+v %v", list, err)
+			}
+			_, events := readEvents(t)
+			last := events[len(events)-1]
+			if !strings.HasSuffix(last.Detail, " · result "+c.result) {
+				t.Fatalf("이벤트 요약 = %q", last.Detail)
+			}
+		})
+	}
+
+	// 상태를 정하지 않는 update(--model·갱신 시각만)는 확인 필요를 내리지 않는다.
+	later := fixedNow.Add(time.Hour)
+	for _, args := range [][]string{{"worker", "update", "job", "--model", "gpt-6.1-sol"}, {"worker", "update", "job"}} {
+		if code, _, stderr := runAt(later, args...); code != exitOK {
+			t.Fatalf("%v: %s", args, stderr)
+		}
+		if run, att, _ := runResultStatus(t, later, "job"); !att || run.Checked {
+			t.Fatalf("%v 뒤에도 확인 필요여야 함: att=%v run=%+v", args, att, run)
+		}
+	}
+
+	// 사람이 결과를 보고 worker update --status로 상태를 정하면(같은 상태로 다시 정해도) 확인 필요 항목이
+	// 내려간다(실행 결과는 남는다).
+	if code, _, stderr := runAt(later, "worker", "update", "job", "--status", "running"); code != exitOK {
+		t.Fatalf("update: %s", stderr)
+	}
+	run, att, _ := runResultStatus(t, later, "job")
+	if att || run == nil || run.Result != worker.ResultPartial || !run.Checked {
+		t.Fatalf("확인 뒤: att=%v run=%+v", att, run)
+	}
+	if code, _, stderr := runAt(later, "worker", "update", "job", "--status", "review"); code != exitOK {
+		t.Fatalf("update: %s", stderr)
+	}
+	run, att, _ = runResultStatus(t, later, "job")
+	if att || run == nil || !run.Checked {
+		t.Fatalf("확인 뒤: att=%v run=%+v", att, run)
+	}
+
+	// 다음 실행은 새 결과로 바뀌고 다시 확인 대상이 된다.
+	writeScript(t, bin, "codex", `exit 0`)
+	if code, _, _ := runAt(later.Add(time.Minute), "worker", "run", "--cli", "codex", "--dir", wt, "--", "codex", "exec", "prompt text"); code != exitOK {
+		t.Fatal("run")
+	}
+	if run, att, _ := runResultStatus(t, later.Add(time.Minute), "job"); !att || run.Checked || run.Result != worker.ResultMissing {
+		t.Fatalf("새 실행: att=%v run=%+v", att, run)
+	}
+
+	// 완료 상태로 바꾸면 결과가 무엇이든 올리지 않는다.
+	if code, _, _ := runAt(later.Add(2*time.Minute), "worker", "update", "job", "--status", "done"); code != exitOK {
+		t.Fatal("done")
+	}
+	if _, att, _ := runResultStatus(t, later.Add(2*time.Minute), "job"); att {
+		t.Fatal("완료 워커는 올리지 않음")
+	}
+}
+
+// TestWorkerRunResultLegacyRecord는 이 기능 전에 만든 기록(lastRun 없음)을 확인 필요로 올리지 않는지 본다.
+func TestWorkerRunResultLegacyRecord(t *testing.T) {
+	wt, _ := workerEnv(t)
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "job", "--cli", "codex", "--worktree", wt); code != exitOK {
+		t.Fatalf("add: %s", stderr)
+	}
+	raw, err := os.ReadFile(os.Getenv("STEWARD_STATE_DIR") + "/workers.json")
+	if err != nil || strings.Contains(string(raw), "lastRun") {
+		t.Fatalf("기록 = %s %v", raw, err)
+	}
+	if run, att, _ := runResultStatus(t, fixedNow, "job"); run != nil || att {
+		t.Fatalf("기존 기록: run=%+v att=%v", run, att)
+	}
+}

@@ -211,6 +211,11 @@ type Result struct {
 	ModelUnsupported bool
 	// Match는 한도·모델 미지원으로 본 출력 줄(앞뒤 공백 제거, 최대 200자)이다. 화면에만 보여 주고 저장하지 않는다.
 	Match string
+	// Result는 워커가 stdout 마지막 결과 줄(ResultMarker)로 보고한 작업 결과다. 종료 코드와 따로 본다.
+	// 헤드리스면 done·partial·blocked·missing·invalid 중 하나, 대화형이면 unchecked다.
+	Result string
+	// Report는 Result가 done·partial·blocked일 때 워커가 적은 이유·남은 일·근거다(정리·길이 제한을 거친 값).
+	Report RunReport
 }
 
 // Run은 명령을 실행하고 종료 코드와 한도 감지 결과를 돌려준다. 오류는 명령을 시작하지 못한 경우뿐이다.
@@ -272,7 +277,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	waitErr := cmd.Wait()
 	close(done)
 
-	res := Result{ExitCode: exitCode(waitErr)}
+	res := Result{ExitCode: exitCode(waitErr), Result: ResultUnchecked}
+	if !opts.Interactive {
+		res.Result, res.Report = ParseResult(outTail.String())
+	}
 	if opts.Interactive || res.ExitCode == 0 {
 		return res, nil
 	}

@@ -33,9 +33,13 @@ type startPlan struct {
 	modelSource string
 	promptPath  string
 	prompt      string
-	mode        string
-	argv        []string // 명령 확인(CheckCommand)에 넘기는 명령
-	promptIdx   int
+	// promptBytes는 결과 줄 안내를 덧붙이기 전 지시문 파일의 크기다(바이트).
+	promptBytes int
+	// resultLine이면 지시문 끝에 결과 줄 안내(worker.ResultInstruction)를 덧붙였다(headless).
+	resultLine bool
+	mode       string
+	argv       []string // 명령 확인(CheckCommand)에 넘기는 명령
+	promptIdx  int
 	// tools는 argv에 --allowedTools로 붙인 워커 허용 도구다(claude headless만, 그 밖에는 nil).
 	tools       []string
 	toolsSource string
@@ -175,6 +179,13 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	}
 	if err := worker.CheckCommand(p.w.CLI, preArgv, cfg.CLICommands, cfg.WorkerToolsCandidates(p.w.CLI)...); err != nil {
 		return startPlan{}, err
+	}
+	// 헤드리스 실행은 출력 마지막 결과 줄로 작업 결과를 읽는다(종료 코드와 별개).
+	// 안내는 원래 지시문의 형식 검사(한 단어 지시문 거부 등)를 마친 뒤 덧붙인다. 대화형(탭)은 출력을 읽지 않는다.
+	p.promptBytes = len(p.prompt)
+	if mode == worker.ModeHeadless {
+		p.prompt = worker.WithResultInstruction(p.prompt)
+		p.resultLine = true
 	}
 	// 메인 체크아웃·기록 없는 worktree는 거부하고 실제 메인 저장소(심볼릭 링크 해제)를 확인한다.
 	rec, err := worktree.LookupWorker(context.Background(), p.w.Worktree, cfg.StateDir)
@@ -367,7 +378,10 @@ func (a app) printPlan(p startPlan) {
 	if p.baseFrom != "" {
 		fmt.Fprintf(a.stdout, "base-from: %s (기존 worktree의 생성 기준은 변경하지 않음)\n", p.baseFrom)
 	}
-	fmt.Fprintf(a.stdout, "지시문:    %s (%d바이트)\n", p.promptPath, len(p.prompt))
+	fmt.Fprintf(a.stdout, "지시문:    %s (%d바이트)\n", p.promptPath, p.promptBytes)
+	if p.resultLine {
+		fmt.Fprintf(a.stdout, "결과:      지시문 끝에 결과 줄(%s) 안내를 덧붙임. 종료 코드와 별개로 이 줄로 작업 결과를 기록\n", worker.ResultMarker)
+	}
 	switch {
 	case p.sessionID != "":
 		fmt.Fprintf(a.stdout, "세션:      %s (--session-id로 지정, 실행하면 workers.json에 기록)\n", p.sessionID)

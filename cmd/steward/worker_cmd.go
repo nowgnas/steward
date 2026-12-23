@@ -204,8 +204,22 @@ func (a app) workerUpdate(args []string) int {
 			}
 		}
 		next, w, err := worker.Update(cur, rest[0], ch, cfg.MaxWorkers, *force, a.clock())
+		if err != nil {
+			return nil, err
+		}
+		// 실행이 끝난 뒤 --status로 상태를 정하면(같은 상태로 다시 정해도) 사람(관리 세션)이 결과를 보고 정한 것으로
+		// 보고 status의 확인 필요 항목을 내린다. --model·--session만 바꾸거나 갱신 시각만 바꾸는 update는 내리지 않는다.
+		// 실행 결과 자체는 그대로 둔다.
+		for i := range next {
+			if set["status"] && next[i].Slug == w.Slug && next[i].LastRun != nil && !next[i].LastRun.Checked {
+				r := *next[i].LastRun
+				r.Checked = true
+				next[i].LastRun = &r
+				w = next[i]
+			}
+		}
 		updated = w
-		return next, err
+		return next, nil
 	})
 	if err != nil {
 		return a.workerFail(err)
@@ -408,28 +422,39 @@ func (a app) touchWorker(cfg config.Config, wt state.Worktree, pid *int) []strin
 // finishWorker는 worker run이 끝났을 때 워커 기록을 정리한다. 이 실행이 기록한 PID(pid)와 같은 PID만 지운다
 // (같은 worktree에서 다른 worker run이 이어 띄운 PID는 남긴다). 실행 도중 완료로 바뀐 워커도 PID는 지우되,
 // 완료 기록의 갱신 시각은 바꾸지 않는다. 완료가 아닌 워커는 touchWorker처럼 갱신 시각을 바꾼다.
-func (a app) finishWorker(cfg config.Config, wt state.Worktree, pid int) {
+// run이 있으면 이 실행의 종료 코드·작업 결과를 LastRun에 남긴다(완료 워커도 남기되 상태는 바꾸지 않는다).
+func (a app) finishWorker(cfg config.Config, wt state.Worktree, pid int, run *state.WorkerRun) {
+	now := a.clock()
 	err := state.Open(cfg.StateDir).UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
 		next := append([]state.Worker(nil), cur...)
-		for i, w := range next {
+		for _, w := range cur {
 			if !samePath(w.Worktree, wt.Path) {
 				continue
 			}
 			ours := pid > 0 && w.PID == pid
-			if w.Status == worker.StatusDone {
+			if w.Status != worker.StatusDone {
+				var ch worker.Change
 				if ours {
+					noPID := 0
+					ch.PID = &noPID
+				}
+				var err error
+				if next, _, err = worker.Update(next, w.Slug, ch, cfg.MaxWorkers, false, now); err != nil {
+					return nil, err
+				}
+			}
+			for i := range next {
+				if next[i].Slug != w.Slug {
+					continue
+				}
+				if ours && w.Status == worker.StatusDone {
 					next[i].PID = 0
 				}
-				continue
-			}
-			var ch worker.Change
-			if ours {
-				noPID := 0
-				ch.PID = &noPID
-			}
-			var err error
-			if next, _, err = worker.Update(next, w.Slug, ch, cfg.MaxWorkers, false, a.clock()); err != nil {
-				return nil, err
+				if run != nil {
+					r := *run
+					r.At = now
+					next[i].LastRun = &r
+				}
 			}
 		}
 		return next, nil

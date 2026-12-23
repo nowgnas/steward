@@ -24,6 +24,24 @@ type Worker struct {
 	PID       int       `json:"pid,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// LastRun은 steward worker run(worker start 포함)이 마지막으로 끝난 실행의 결과다. 이 기능 전에 만든
+	// 기록에는 없다(없으면 결과를 모르는 것으로 보고 확인 필요로 올리지 않는다).
+	LastRun *WorkerRun `json:"lastRun,omitempty"`
+}
+
+// WorkerRun은 실행 하나의 프로세스 상태(종료 코드)와 작업 결과(워커 보고)를 따로 담는다.
+// 작업 결과는 워커가 스스로 보고한 값이라 워커 상태(Status)를 바꾸지 않는다. 완료는 사람이 확인해 정한다.
+type WorkerRun struct {
+	At       time.Time `json:"at"`
+	ExitCode int       `json:"exitCode"`
+	// Result는 done·partial·blocked(워커 보고), missing·invalid(결과 줄 없음·형식 오류), unchecked(대화형) 중 하나다.
+	Result    string `json:"result"`
+	Reason    string `json:"reason,omitempty"`
+	Remaining string `json:"remaining,omitempty"`
+	Evidence  string `json:"evidence,omitempty"`
+	// Checked는 실행이 끝난 뒤 steward worker update로 워커 기록을 갱신했는지다(사람·관리 세션이 결과를 보고
+	// 상태를 정함). 참이면 status가 확인 필요로 올리지 않는다.
+	Checked bool `json:"checked,omitempty"`
 }
 
 type workersDoc struct {
