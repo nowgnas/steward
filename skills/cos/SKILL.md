@@ -35,6 +35,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    - codex 워커에는 `worker start`가 worktree의 git 쓰기 경로(gitdir·공통 디렉터리의 `objects`·`refs`·`logs`, hooks·config 제외)도 자동으로 허용해 워커가 커밋할 수 있다(`--dry-run`의 `git:` 줄로 확인, `worker run`은 `--git-dirs`를 붙일 때만).
 4. **CLI 선택** — `steward route --task <fix|impl|review|read> --live`로 쿨다운 중인 CLI를 건너뛴 추천 CLI·모델과 폴백을 받는다. 종료 코드 3이면 모든 후보가 쿨다운이니 알려 준 해제 시각까지 기다리거나 사용자에게 묻는다. 배정 기준은 `routing.md`.
    - **Cursor 워커**: 추천 CLI가 모두 쿨다운이거나, 사람이 특정 모델(예: Gemini·Grok·GPT 최신)을 원하면 `--cli cursor --model <cursor-agent --list-models의 id>`로 기록한다. 모델을 비우면 `claude-opus-5-5-high`다. 리뷰 계열은 CLI가 아니라 모델로 정해지므로 `review record`·`review check`에 Cursor 모델 id를 그대로 넘긴다(`-high`·`-fast` 같은 접미사는 자동으로 무시된다). `auto`는 계열을 알 수 없어 리뷰 게이트가 판단 불가(4)가 되니 구현 모델로 쓰지 않는다.
+   - **모델·effort**: route 추천 모델과 CLI 기본 effort로 시작한다. effort를 높이는 것은 같은 작업이 기본 설정에서 한 번 실패해 원인이 난이도로 보일 때, 설계 판단이 큰 작업일 때, 사용자가 요청할 때뿐이고, 이유를 스펙 메모에 한 줄 남긴다. 모델은 route 추천과 폴백 안에서만 바꾸고, 실패했더라도 상위 티어 모델로 올리지 않는다(사용자가 요청할 때만). 자동으로 낮추지 않는다. `worker start`는 effort를 넘기지 못하므로 바꾸는 방법과 제약은 이 스킬 폴더의 `token-usage.md`를 본다.
    - 헤드리스 워커는 `steward worker start`(내부적으로 `worker run` 경로)로 띄우면 한도 오류를 자동으로 기록한다(5단계).
    - 대화형 워커가 한도 오류(사용량 한도·429 등)로 멈추면 `steward route report --cli <cli> --status limited [--reset <RFC3339>]`로 기록하고, 한도가 풀린 것을 확인하면 `--status ok`로 해제한다.
    - "모델 오류: 지정한 모델을 이 계정에서 쓸 수 없습니다"는 한도가 아니다(쿨다운 기록 없음). `steward worker update <slug> --model <다른 모델>`로 바꾼 뒤 다시 띄운다.
@@ -42,7 +43,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    0. **저장소 정하기** — 요청에 저장소(이름이나 경로)가 있으면 그것을 쓴다. 이름만 있으면 `steward repos --json`의 `name`과 맞춰 경로를 찾는다. 요청에 없으면 `steward repos --json`으로 후보(최근 작업 순)를 받아 `AskUserQuestion`으로 고르게 한다: 최근 저장소 최대 3개를 선택지로(라벨은 이름, 설명은 `~` 경로와 활성 워커 수), 목록에 없는 폴더는 "Other"로 경로를 받는다. 후보가 없으면 경로를 묻는다. 고른 경로가 git 저장소가 아니면(`wt create`가 실패) 다시 묻는다. 한 번 정한 저장소는 같은 요청의 다른 작업에도 쓰되, 새 요청마다 다시 확인한다.
    1. `steward wt create <slug> --repo <저장소 경로>`로 작업별 worktree를 만든다. worktree는 **이 명령으로만** 만든다. `EnterWorktree` 같은 도구나 `git worktree add`는 hook에 막히고, 만들어도 steward 기록에 남지 않는다. slug는 저장소가 달라도 진행 중인 다른 워커와 겹치지 않게 정한다(워커 기록은 slug가 키다).
    2. `steward worker add <slug> --cli <cli> [--model <model>] --worktree <1에서 출력된 경로>`로 기록한다(4단계의 추천 CLI·모델). `--worktree`를 주면 같은 slug의 worktree가 다른 저장소에 있어도 헷갈리지 않는다. 결과가 **대기**면 띄우지 않는다. 모델을 비우면 route 추천 모델을 쓴다.
-   3. 승인된 스펙을 지시문으로 상태 폴더의 `notes/` 아래 파일(예: `notes/<slug>/task.md`)에 `Write`로 쓴다. 여러 줄·따옴표를 그대로 써도 된다. 지시문 첫 글자가 `-`이면 거부되니 제목 줄로 시작한다.
+   3. 승인된 스펙을 지시문으로 상태 폴더의 `notes/` 아래 파일(예: `notes/<slug>/task.md`)에 `Write`로 쓴다. 여러 줄·따옴표를 그대로 써도 된다. 지시문 첫 글자가 `-`이면 거부되니 제목 줄로 시작한다. 지시문은 목표·범위(범위 밖)·완료 기준·검증 명령 네 칸에 읽을 파일·문서 경로(`참고:`)만 더한다. 저장소에서 확인할 수 있는 정보(구조·빌드 방법·저장소 지침 내용)는 옮기지 않고 경로만 적는다.
    4. 작업이 worktree 밖 캐시·네트워크·로컬 포트·특정 명령을 쓰면 `steward worker doctor <slug> --write <경로> --net <host> --port <n> --cmd "<검증 명령>"`으로 워커 환경에서 될지 먼저 진단한다. `policy`·`setup` 등 막는 항목은 다음 할 일대로 사람에게 설정을 요청하거나 그 단계를 관리 세션에서 맡고, `unverified`는 워커에 맡기되 실패하면 권한 문제로 단정하지 말고 진단 결과와 함께 보고한다. 권한을 스스로 넓히지 않는다.
    `steward worker start <slug> --prompt-file <slug>/task.md --dry-run`으로 조립된 명령(CLI·모델·worktree)을 확인한다. 상대 경로는 상태 폴더 `notes/` 기준이며, 앞에 `notes/`를 붙여도 같다. 절대 경로도 받으며, `~/`로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다).
    5. `steward worker start <slug> --prompt-file <slug>/task.md`를 **Bash 백그라운드 실행(`run_in_background`)으로** 띄운다. 기본 `--mode headless`가 기본값이며, 끝날 때까지 기다리므로 포그라운드로 돌리지 않는다. 끝나면 알림이 오니 그때 결과를 확인한다. 출력은 상태 폴더 `logs/<slug>.log`에 남고 종료 코드는 워커의 값 그대로다.
@@ -105,6 +106,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
   - 사용자가 "인계", "새 세션" 등을 요청할 때
   - 권유 방법: 메모를 갱신한 뒤 "인계 메모를 갱신했습니다. 새 관리 세션을 여세요" 한 줄로 알린다. 세션을 스스로 끝내지 않는다.
 - **들어오는 양 줄이기**: 워커 로그 원문·긴 diff·리뷰 원문은 읽지 않고 `review format` 결과, `--json` 요약, `notes/` 메모를 읽는다. 원문이 꼭 필요하면 필요한 부분만(`tail`, 특정 파일) 본다.
+- **워커 세션**: 새 작업은 새 워커 세션으로 시작한다. 끝난 작업의 세션을 다른 작업에 이어 쓰지 않는다. 워커에 필요 없는 MCP·플러그인을 붙이지 않고, 사용자 전역 도구 설정은 바꾸지 않는다. 토큰 절감 규칙, CLI별 차이, 사용량 비교 방법은 이 스킬 폴더의 `token-usage.md`(기본 `~/.claude/skills/cos/token-usage.md`)에 있다. 사용량을 비교할 작업이면 실행이 끝날 때마다, 그리고 `worker update --status done`·`worker remove` 전에 `steward status --json`의 워커 `transcriptPath`를 `notes/<slug>-usage.md`에 덧붙인다(완료된 slug를 새 작업에 다시 쓰면 첫 실행 **전에** 이전 파일을 옮기고 새 파일로 시작). 사용량을 관측하지 못한 CLI는 절감했다고 보고하지 않는다.
 
 ## 동시 워커
 
@@ -119,7 +121,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 ## 실패할 때
 
-- 워커 검증이 실패하면 실패 내용과 함께 같은 워커에 한 번 더 맡긴다. **같은 이유로 2번 실패하면** 더 맡기지 않고 "막힘"으로 보고한다.
+- 워커 검증이 실패하면 실패 내용과 함께 같은 워커에 한 번 더 맡긴다. 다시 맡길 때는 꼭 고칠 것과 실패한 검증 출력의 필요한 부분만 넘기고, 리뷰 원문·전체 로그·이전 지시문을 다시 붙이지 않는다. **같은 이유로 2번 실패하면** 더 맡기지 않고 "막힘"으로 보고한다.
 - 워커가 오래 응답이 없거나 worktree에 새 커밋·변경이 없으면 사람에게 상태 확인을 요청한다. 워커 세션을 임의로 종료하거나 worktree를 지우지 않는다.
 - `steward wt create`가 "기준이 origin보다 뒤처짐" 경고를 내면 사람에게 알리고, 최신 기준이 필요한 작업이면 기본 브랜치 갱신을 요청한다.
 - hook에 차단되면 우회 방법(다른 명령, 다른 경로, 서브에이전트)을 찾지 말고 워커에 맡긴다.

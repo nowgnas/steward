@@ -1,7 +1,7 @@
 #!/bin/sh
 # steward를 로컬에서 빌드해 설치한다(macOS·Linux). 터미널 실행 도우미 steward-open(zsh)과 Claude Code 스킬 cos도 함께 설치한다.
 # 설치 위치: ${STEWARD_INSTALL_DIR:-$HOME/.local/bin}/steward, .../steward-open
-#            ${STEWARD_SKILL_DIR:-$HOME/.claude/skills/cos}/SKILL.md (내용이 다른 기존 파일은 <파일>.bak.<시각>[.<번호>]로 백업 후 덮어씀)
+#            ${STEWARD_SKILL_DIR:-$HOME/.claude/skills/cos}/ 아래 skills/cos의 파일(SKILL.md, token-usage.md) (내용이 다른 기존 파일은 <파일>.bak.<시각>[.<번호>]로 백업 후 덮어씀)
 #            설치 대상이 디렉터리·디렉터리 링크 등 일반 파일이 아니면 아무것도 바꾸지 않고 멈춘다.
 #            설정 폴더(STEWARD_CONFIG의 폴더 → $XDG_CONFIG_HOME/steward → ~/.config/steward)에 cos.local.md가 있으면
 #            설치하는 SKILL.md 끝에 덧붙인다(사용자별 규칙. 저장소의 스킬 원본은 바꾸지 않음).
