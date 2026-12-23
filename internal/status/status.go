@@ -39,6 +39,7 @@ const (
 	AttentionNoOutput    = "no_output"    // PID는 살아 있는데 headless 로그에 오래 출력 없음(멈춤 의심)
 	AttentionReview      = "review"       // 사람 리뷰 대기(에이전트 리뷰 reviewing은 올리지 않음)
 	AttentionContextHigh = "context_high" // 관리 세션 컨텍스트 사용률이 contextAttentionPercent 이상
+	AttentionRunResult   = "run_result"   // 마지막 실행이 완료 보고 없이 끝남(결과 줄 없음·형식 오류·부분 완료·막힘·비0 종료)
 )
 
 // displayCLIs는 화면에 보여 주는 CLI 순서다.
@@ -127,6 +128,12 @@ type Worker struct {
 	Silent        bool  `json:"silent,omitempty"`
 	// Notes는 이 slug의 메모 파일 이름이다(notes/<slug>.md, notes/<slug>-*.md).
 	Notes []string `json:"notes,omitempty"`
+	// LastRun은 마지막으로 끝난 worker run의 프로세스 상태(exitCode)와 작업 결과(result, 워커 보고)다.
+	// result는 done·partial·blocked(워커 보고), missing·invalid(결과 줄 없음·형식 오류), unchecked(대화형)다.
+	// 이 기능 전에 만든 기록에는 없다.
+	LastRun *state.WorkerRun `json:"lastRun,omitempty"`
+	// RunNeedsCheck는 마지막 실행 결과를 사람이 확인해야 하는지다(runNeedsCheck 참고).
+	RunNeedsCheck bool `json:"runNeedsCheck,omitempty"`
 }
 
 // CLI는 CLI 하나의 가용 여부다.
@@ -315,7 +322,53 @@ func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive fu
 	}
 	// worker run이 띄운 프로세스가 살아 있으면 갱신이 없어도 일하는 중으로 본다.
 	v.Stale = worker.Active(w.Status) && staleIdle > 0 && now.Sub(w.UpdatedAt) > staleIdle && !running
+	if w.LastRun != nil {
+		r := *w.LastRun
+		v.LastRun = &r
+		v.RunNeedsCheck = runNeedsCheck(w, running)
+	}
 	return v
+}
+
+// runNeedsCheck는 마지막 실행 결과를 사람이 확인해야 하는지다. 종료 코드 0이어도 결과 줄이 없거나 형식이
+// 틀리면 완료로 추정하지 않는다. 다음 경우에는 올리지 않는다.
+//   - 대화형 실행(unchecked)이고 종료 코드가 0
+//   - 워커가 완료(done)를 보고하고 종료 코드가 0 (워커 보고일 뿐이라 상태는 바꾸지 않고 표에만 보인다)
+//   - 워커가 완료 상태이거나, 다시 실행 중이거나, 막힘 상태(막힘 항목이 이미 올라감)
+//   - 실행이 끝난 뒤 steward worker update로 기록을 갱신함(Checked: 사람이 결과를 보고 상태를 정함)
+//
+// 이 기능 전에 만든 기록(LastRun 없음)은 결과를 모르므로 올리지 않는다.
+func runNeedsCheck(w state.Worker, running bool) bool {
+	r := w.LastRun
+	if r == nil || running || w.Status == worker.StatusDone || w.Status == worker.StatusBlocked || r.Checked {
+		return false
+	}
+	if r.Result == worker.ResultUnchecked || r.Result == "" {
+		return false
+	}
+	return r.ExitCode != 0 || worker.NeedsCheck(r.Result)
+}
+
+// runResultMessage는 확인이 필요한 실행 결과를 한 줄로 적는다(종료 코드와 작업 결과를 나눠 보인다).
+func runResultMessage(r state.WorkerRun) string {
+	var msg string
+	switch r.Result {
+	case worker.ResultMissing:
+		msg = fmt.Sprintf("last run exited %d with no result line; not treated as done", r.ExitCode)
+	case worker.ResultInvalid:
+		msg = fmt.Sprintf("last run exited %d with a malformed result line; not treated as done", r.ExitCode)
+	case worker.ResultDone:
+		msg = fmt.Sprintf("worker reported done but exited %d", r.ExitCode)
+	default:
+		msg = fmt.Sprintf("worker reported %s (exit %d)", r.Result, r.ExitCode)
+	}
+	if r.Reason != "" {
+		msg += ": " + r.Reason
+	}
+	if r.Remaining != "" {
+		msg += " · remaining: " + r.Remaining
+	}
+	return msg
 }
 
 // markSilent는 PID가 살아 있는 활성 워커의 headless 로그가 staleIdle 넘게 바뀌지 않았으면 멈춤 의심으로 표시한다.
@@ -455,6 +508,12 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 				next = fmt.Sprintf("Check logs/%s.log; if hung, stop PID %d (already blocked)", w.Slug, w.PID)
 			}
 			add(AttentionNoOutput, w.Slug, fmt.Sprintf("PID %d alive but no output for %s (headless log)", w.PID, worker.FormatIdle(time.Duration(w.SilentSeconds)*time.Second)), next)
+		}
+	}
+	for _, w := range s.Workers {
+		if w.RunNeedsCheck && w.LastRun != nil {
+			add(AttentionRunResult, w.Slug, runResultMessage(*w.LastRun),
+				fmt.Sprintf("Check the worktree (and logs/%s.log if started headless), then run: steward worker update %s --status <running|review|blocked|done>", w.Slug, w.Slug))
 		}
 	}
 	for _, w := range s.Workers {

@@ -96,7 +96,7 @@ func (a app) printReport(r report.Report) {
 	if r.OldestEventAt != nil && r.From.Before(*r.OldestEventAt) {
 		fmt.Fprintf(a.stdout, "경고: 기간 시작이 가장 오래된 보존 이벤트(%s KST)보다 앞섭니다. 회전 등으로 기록이 누락되었을 수 있습니다.\n", reportTime(*r.OldestEventAt))
 	}
-	rows := [][]string{{"slug", "added", "lead", "runs", "failed", "start failed", "rework", "blocked", "reviews", "interventions", "run", "cleaned"}}
+	rows := [][]string{{"slug", "added", "lead", "runs", "failed", "start failed", "results", "rework", "blocked", "reviews", "interventions", "run", "cleaned"}}
 	for _, t := range r.Tasks {
 		lead, run := "-", "-"
 		if t.LeadTimeSec != nil {
@@ -105,7 +105,7 @@ func (a app) printReport(r report.Report) {
 		if t.HasDuration {
 			run = duration(t.DurationSec)
 		}
-		rows = append(rows, []string{t.Slug, reportTime(t.AddedAt), lead, fmt.Sprint(t.Runs), fmt.Sprint(t.Failures), fmt.Sprint(t.StartFailures), fmt.Sprint(t.Rework), fmt.Sprint(t.Blocked), fmt.Sprint(t.Reviews), counts(t.Interventions), run, t.Cleaned})
+		rows = append(rows, []string{t.Slug, reportTime(t.AddedAt), lead, fmt.Sprint(t.Runs), fmt.Sprint(t.Failures), fmt.Sprint(t.StartFailures), counts(t.RunResults), fmt.Sprint(t.Rework), fmt.Sprint(t.Blocked), fmt.Sprint(t.Reviews), counts(t.Interventions), run, t.Cleaned})
 	}
 	writeTable(a.stdout, rows)
 	s := r.Summary
@@ -115,4 +115,6 @@ func (a app) printReport(r report.Report) {
 		max = duration(s.MaxLeadTimeSec)
 	}
 	fmt.Fprintf(a.stdout, "\nCompleted: %d  Lead median/max: %s/%s  Rework ratio: %.2f  Run failure rate: %.2f  Start failures: %d\nInterventions: %s\nHook denied: %s\nHook denied by tool: %s\nCLI cooldowns: %s\n", s.Completed, median, max, s.ReworkRatio, s.RunFailureRate, s.StartFailures, counts(s.Interventions), counts(s.HookDenied), counts(s.HookDeniedByTool), counts(s.CLICooldowns))
+	// 작업 결과는 워커 보고라 프로세스 실패율(Run failure rate)과 따로 보인다. missing·invalid는 완료로 세지 않는다.
+	fmt.Fprintf(a.stdout, "Run results (worker-reported, separate from exit codes): %s\n", counts(s.RunResults))
 }

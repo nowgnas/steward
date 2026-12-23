@@ -44,6 +44,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    3. 승인된 스펙을 지시문으로 상태 폴더의 `notes/` 아래 파일(예: `notes/<slug>/task.md`)에 `Write`로 쓴다. 여러 줄·따옴표를 그대로 써도 된다. 지시문 첫 글자가 `-`이면 거부되니 제목 줄로 시작한다.
    4. `steward worker start <slug> --prompt-file <slug>/task.md --dry-run`으로 조립된 명령(CLI·모델·worktree)을 확인한다. 상대 경로는 상태 폴더 `notes/` 기준이며, 앞에 `notes/`를 붙여도 같다. 절대 경로도 받으며, `~/`로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다).
    5. `steward worker start <slug> --prompt-file <slug>/task.md`를 **Bash 백그라운드 실행(`run_in_background`)으로** 띄운다. 기본 `--mode headless`가 기본값이며, 끝날 때까지 기다리므로 포그라운드로 돌리지 않는다. 끝나면 알림이 오니 그때 결과를 확인한다. 출력은 상태 폴더 `logs/<slug>.log`에 남고 종료 코드는 워커의 값 그대로다.
+   6. 끝나면 종료 코드와 작업 결과를 따로 본다. 종료 코드 0은 작업 완료가 아니다. `worker start`는 지시문 끝에 결과 줄(`STEWARD_RESULT: {...}`) 안내를 덧붙이고, 워커가 남긴 결과(`done`·`partial`·`blocked`, 없으면 `missing`, 깨졌으면 `invalid`)는 `steward status`의 마지막 실행 줄과 확인 필요(`run_result`)로 보인다. `done` 보고도 워커의 주장이므로 worktree 변경·테스트를 확인한 뒤 `worker update <slug> --status <review|done|running|blocked>`로 상태를 정한다(이 갱신이 확인 필요를 내린다). `missing`·`invalid`면 로그와 worktree를 보고 판단하고, 완료로 추정해 보고하지 않는다.
    - 사람에게 지시문을 복사해 붙여 넣으라고 요구하지 않는다. 워커는 이 세션이 직접 띄운다.
    - 사용자가 터미널을 지정하면 `--terminal <이름>`을 붙이고, 이름은 `steward terminal list`로 확인한다.
    - `--mode terminal`(설정 `terminal`의 터미널 새 탭에 대화형으로, 기본 macOS Terminal.app, 바로 돌아옴)은 사람이 지켜보거나 이어서 대화해야 한다고 요청한 작업에만 쓴다.

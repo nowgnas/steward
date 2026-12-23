@@ -815,7 +815,10 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		return a.fail(err)
 	}
 	a.recordWorkerResult(cfg, x.cli, eventSlugs, res, interactive)
-	a.finishWorker(cfg, rec, startedPID)
+	run := &state.WorkerRun{ExitCode: res.ExitCode, Result: res.Result,
+		Reason: res.Report.Reason, Remaining: res.Report.Remaining, Evidence: res.Report.Evidence}
+	a.finishWorker(cfg, rec, startedPID, run)
+	a.reportRunResult(x.stderr, eventSlugs, res)
 	typ := state.EventWorkerRunCompleted
 	if res.ExitCode != 0 {
 		typ = state.EventWorkerRunFailed
@@ -824,10 +827,41 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 	if res.ModelUnsupported {
 		detail = "model unsupported · " + detail
 	}
+	if res.Result != "" && res.Result != worker.ResultUnchecked {
+		detail += " · result " + res.Result
+	}
 	for _, slug := range eventSlugs {
 		a.recordEvent(cfg, state.Event{Type: typ, Slug: slug, CLI: x.cli, Detail: detail, DurationSec: durationSec})
 	}
 	return res.ExitCode
+}
+
+// reportRunResult는 헤드리스 실행의 작업 결과(워커 보고)를 종료 코드와 나눠 한 줄로 알린다.
+// 결과 줄이 없거나 형식이 틀리면 종료 코드가 0이어도 완료로 보지 않는다고 적는다.
+func (a app) reportRunResult(w io.Writer, slugs []string, res worker.Result) {
+	slug := "<slug>"
+	if len(slugs) == 1 {
+		slug = slugs[0]
+	}
+	switch res.Result {
+	case worker.ResultUnchecked, "":
+		return
+	case worker.ResultMissing:
+		fmt.Fprintf(w, "steward: %s 실행 종료(exit %d) · 작업 결과 줄(%s)이 없어 완료로 보지 않습니다. 결과를 확인한 뒤 steward worker update %s --status <...>\n",
+			slug, res.ExitCode, worker.ResultMarker, slug)
+	case worker.ResultInvalid:
+		fmt.Fprintf(w, "steward: %s 실행 종료(exit %d) · 작업 결과 줄의 형식이 틀려 완료로 보지 않습니다. 결과를 확인한 뒤 steward worker update %s --status <...>\n",
+			slug, res.ExitCode, slug)
+	default:
+		line := fmt.Sprintf("steward: %s 실행 종료(exit %d) · 워커 보고: %s", slug, res.ExitCode, res.Result)
+		if res.Report.Reason != "" {
+			line += " — " + res.Report.Reason
+		}
+		if res.Result == worker.ResultDone && res.ExitCode == 0 {
+			line += " (워커 보고이므로 확인 후 steward worker update " + slug + " --status review|done)"
+		}
+		fmt.Fprintln(w, line)
+	}
 }
 
 // recordWorkerResult는 실행 결과를 쿨다운 기록에 반영한다. 기록 실패는 경고만 내고

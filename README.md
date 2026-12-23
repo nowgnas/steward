@@ -209,7 +209,7 @@ steward status --repo ~/src/app --events 20
 | `--interval <기간>` | `--watch` 갱신 주기(기본 `2s`). 0 이하·형식 오류는 사용법 오류(2) |
 | `--all` | `--watch` 키 입력 모드에서 Done 워커를 펼친 채 시작합니다(기본은 접음). `--watch` 없이 쓰면 사용법 오류(2) |
 | `--compact` | 한 줄 요약. 비율을 계산한 관리 세션이 있으면 끝에 `ctx 72%`(여러 개면 가장 높은 값)를 붙입니다. `--json`·`--watch`와 함께 쓸 수 없습니다 |
-| `--json` | `version`(1), `generatedAt`(UTC RFC3339), `attention`, `workers`, `sessions`, `clis`, `repo`, `worktrees`, `events`, `errors`를 담은 스냅샷. 이벤트는 최신순입니다. `sessions[]`는 `role`, `slug`, `cli`, `model`, `sessionId`, `contextTokens`, `contextWindow`, `percent`, `lastActive`, `transcriptPath`(홈은 `~`로 줄임)이고, 모르는 값은 `null`(문자열은 빈 값)입니다. `workers[].silentSeconds`는 이번 실행의 headless 로그가 있는 생존 워커의 마지막 활동 뒤 경과 초, `workers[].silent`는 그 값이 `staleIdleMinutes`를 넘었는지(`no_output`)입니다(해당 없으면 생략) |
+| `--json` | `version`(1), `generatedAt`(UTC RFC3339), `attention`, `workers`, `sessions`, `clis`, `repo`, `worktrees`, `events`, `errors`를 담은 스냅샷. 이벤트는 최신순입니다. `sessions[]`는 `role`, `slug`, `cli`, `model`, `sessionId`, `contextTokens`, `contextWindow`, `percent`, `lastActive`, `transcriptPath`(홈은 `~`로 줄임)이고, 모르는 값은 `null`(문자열은 빈 값)입니다. `workers[].silentSeconds`는 이번 실행의 headless 로그가 있는 생존 워커의 마지막 활동 뒤 경과 초, `workers[].silent`는 그 값이 `staleIdleMinutes`를 넘었는지(`no_output`)입니다(해당 없으면 생략). `workers[].lastRun`은 마지막으로 끝난 실행의 종료 코드(`exitCode`)와 작업 결과(`result`: `done`·`partial`·`blocked`·`missing`·`invalid`·`unchecked`, 이유·남은 일·근거)이고, `workers[].runNeedsCheck`는 그 결과가 `run_result` 확인 필요인지입니다(이 기능 전 기록에는 없음) |
 | `--no-color` | 색상 끔. stdout이 터미널이 아니거나 `NO_COLOR` 환경 변수가 있으면 자동으로 끕니다 |
 | `--width <칸>` | 화면 폭. 주지 않으면 터미널 열 수(`--watch`는 창 크기가 바뀌면 다음 프레임부터 따름), 터미널이 아니면 `COLUMNS`, 그것도 없으면 100. 60보다 좁게는 그리지 않습니다 |
 | `--repo <경로>` | worktree를 볼 저장소(기본 현재 폴더). git 저장소 밖이면 실패하지 않고 "Not inside a git repo"로 표시합니다 |
@@ -218,7 +218,7 @@ steward status --repo ~/src/app --events 20
 화면 구성(화면 글자는 영어로 출력합니다):
 
 1. **머리글** — 현재 시각(KST), `--watch`면 갱신 주기와 종료 안내
-2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 아직 열린 리뷰 게이트 불통과·판단 불가(아래 "리뷰 게이트 Attention"), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`의 마지막 출력과 워커에 기록된 세션 id의 세션 기록 중 최근 활동이 `staleIdleMinutes` 넘게 없음. 멈춤 의심. 실행 중 상태 변경·세션 id 기록으로 바뀌는 워커 갱신 시각은 활동으로 보지 않음. 로그의 마지막 `worker start` 줄 뒤에 `종료 코드` 줄이 있거나 시작 줄이 워커 기록 생성보다 먼저면 같은 slug 이전 실행의 로그로 보고 판단하지 않음), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
+2. **Attention(확인 필요)** — 사람이 볼 항목을 맨 위에 모읍니다: 막힘, 아직 열린 리뷰 게이트 불통과·판단 불가(아래 "리뷰 게이트 Attention"), 기록된 PID의 프로세스가 없음(worker run 비정상 종료), 유휴 초과(활성 상태인데 `staleIdleMinutes` 넘게 갱신 없음, PID가 살아 있으면 제외), 출력 없음(`no_output`: PID는 살아 있지만 `worker start` headless 로그 `logs/<slug>.log`의 마지막 출력과 워커에 기록된 세션 id의 세션 기록 중 최근 활동이 `staleIdleMinutes` 넘게 없음. 멈춤 의심. 실행 중 상태 변경·세션 id 기록으로 바뀌는 워커 갱신 시각은 활동으로 보지 않음. 로그의 마지막 `worker start` 줄 뒤에 `종료 코드` 줄이 있거나 시작 줄이 워커 기록 생성보다 먼저면 같은 slug 이전 실행의 로그로 보고 판단하지 않음), 마지막 실행 결과 확인 필요(`run_result`: 헤드리스 실행이 완료 보고 없이 끝남. 결과 줄 없음·형식 오류·부분 완료·막힘 보고·완료 보고지만 비0 종료. 대화형 실행, 완료·막힘 상태 워커, 다시 실행 중인 워커, 실행 뒤 `worker update`로 사람이 상태를 정한 워커, 이 기능 전 기록(`lastRun` 없음)은 올리지 않음), 사람 리뷰 대기(`review`. 에이전트 리뷰 `reviewing`은 에이전트가 일하는 중이라 올리지 않음), 관리 세션 컨텍스트 사용률이 `contextAttentionPercent` 이상(`context_high`, 다음 할 일 "인계 메모를 갱신하고 새 관리 세션을 여세요". 워커는 올리지 않음), 상태 파일 읽기 오류. 항목마다 아래 줄에 `→ 다음 할 일`(실행할 명령)을 붙입니다. 예: 판단 불가면 등급표에 없는 구현 모델 이름, 사람 리뷰 대기면 저장된 리뷰 결과 메모(`notes/<slug>-review.md`)
 3. **Workers(워커)** — slug, 상태, CLI(모델), 경과 시간, PID와 생존 여부(신호 0으로 확인), worktree 경로(홈은 `~`로 줄임). 브랜치는 `steward/<slug>`가 아닌 워커가 있을 때만 열로 보여 줍니다. 상태 폴더 `notes/`에 `<slug>.md`·`<slug>-*.md` 메모가 있으면 표 아래에 보여 줍니다(`--json`의 `workers[].notes`, `notesDir`)
 4. **Sessions(세션 컨텍스트)** — 관리 세션과 완료되지 않은 워커의 컨텍스트 사용량. 열은 role(`manager`·`worker`), slug(관리 세션은 작업 폴더 이름), CLI, context, last active입니다. 아래 [세션 컨텍스트](#세션-컨텍스트-sessions) 참고
 5. **CLI usage · cooldown** — claude·codex·agy·cursor의 모델(설정 `models` 반영), 가능/쿨다운, 남은 시간, 해제 시각(KST)
@@ -316,7 +316,7 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 | 종류 | 기록하는 곳 |
 | --- | --- |
 | `worker_added`, `worker_updated`, `worker_removed` | `worker add`·`update`·`remove` |
-| `worker_run_started`, `worker_run_completed`, `worker_run_failed` | `worker run` 시작·종료(0 완료, 그 밖은 실패. `detail`에 종료 코드) |
+| `worker_run_started`, `worker_run_completed`, `worker_run_failed` | `worker run` 시작·종료(프로세스 종료 코드 0이면 completed, 그 밖은 failed. `detail`에 종료 코드와 헤드리스 실행의 작업 결과: `exit code 0 · result missing`). completed는 작업 완료가 아닙니다 |
 | `cli_limited`, `cli_recovered` | `route report`, `worker run`의 한도 감지·쿨다운 해제 |
 | `review_recorded`, `review_passed`, `review_failed`, `review_unknown` | `review record`·`check` |
 | `notify_sent`, `notify_failed` | Slack 알림 결과 |
@@ -369,7 +369,8 @@ steward worker start fix-login --prompt-file fix-login/task.md --mode terminal
 - **입력:** 워커 기록(`worker add`)의 `cli`·`model`·`worktree`를 씁니다. `model`이 비면 route 추천 모델(설정 `models`가 있으면 그 값)을 씁니다. claude·codex만 띄울 수 있고, 대기·완료 상태 워커는 띄우지 않습니다. 메인 체크아웃·기록 없는 worktree는 `worker run`과 같이 거부합니다.
 - 예전 cwd 기준 상대 경로는 이제 notes 폴더 기준으로 풉니다.
 - **지시문 파일:** 상대 경로는 cwd와 관계없이 상태 폴더 `notes/` 기준입니다. `fix-login/task.md`와 `notes/fix-login/task.md`는 같은 파일입니다. 절대 경로도 받으며, `~/`로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다). 심볼릭 링크를 푼 실제 경로가 상태 폴더 `notes/` 아래인 일반 파일만 받습니다(밖이면 사용법 오류 2). 100KiB 이하 UTF-8 텍스트이고 앞뒤 공백은 지웁니다. `-`로 시작하면 CLI가 옵션으로 읽으므로 거부합니다.
-- **headless(기본):** `worker run`과 같은 경로(명령·실행 파일 확인, 한도·모델 오류 감지, PID·이벤트 기록)로 실행하고 워커의 stdout·stderr는 상태 폴더 `logs/<slug>.log`(권한 600, 이어 쓰기)에 남깁니다. stdin은 비워 둡니다. 끝날 때까지 기다리고 워커의 종료 코드를 돌려줍니다(관리 세션은 Bash를 백그라운드로 실행).
+- **작업 결과 안내(headless):** 지시문 끝에 결과 줄(`STEWARD_RESULT: {...}`) 형식을 안내하는 문단을 덧붙입니다(지시문 파일은 바꾸지 않음, `--dry-run`의 `결과:` 줄로 확인). 한 단어 지시문 거부 같은 형식 검사는 덧붙이기 전 원래 지시문으로 합니다. 자세한 형식은 [worker run](#worker-run)의 작업 결과를 보세요.
+- **headless(기본):** `worker run`과 같은 경로(명령·실행 파일 확인, 한도·모델 오류 감지, 작업 결과 줄 읽기, PID·이벤트 기록)로 실행하고 워커의 stdout·stderr는 상태 폴더 `logs/<slug>.log`(권한 600, 이어 쓰기)에 남깁니다. stdin은 비워 둡니다. 끝날 때까지 기다리고 워커의 종료 코드를 돌려줍니다(관리 세션은 Bash를 백그라운드로 실행).
   - codex: `codex exec -m <모델> --sandbox workspace-write <지시문>`
   - claude: `claude -p <지시문> --model <모델> --permission-mode acceptEdits --session-id <uuid> --allowedTools <목록>` (지시문을 `-p` 바로 뒤에 둬 `--allowedTools`·`--add-dir` 같은 가변 인자 옵션에 먹히지 않게 함)
 - **허용 도구(claude headless만):** `acceptEdits`는 파일 편집만 자동 허용해 `-p` 모드에서 검증·커밋 Bash가 승인 대기로 거부되므로, 아래 기본 목록을 쉼표로 이어 `--allowedTools` 값 하나로 덧붙입니다(`git push`는 넣지 않음). 저장소별 규칙이 맞으면 그 규칙을, 없으면 전역 `workerAllowedTools.claude`를 적용합니다. `replace`는 기본 목록을 바꾸고 `extend`는 기본 목록에 더합니다. claude terminal·codex·cursor에는 덧붙이지 않습니다.
@@ -444,6 +445,14 @@ steward worker run --cli claude --dir ~/work/steward-wt/fix-login -- claude -p "
 - **쿨다운 해제:** 헤드리스 실행이 성공하면 그 CLI의 쿨다운을 풉니다.
 - **대화형 실행:** 출력이 실제 터미널(TTY)이면(`/dev/null`·파이프는 아님) 화면을 그대로 넘기고 감지하지 않습니다. 한도였다면 `route report`로 직접 기록합니다.
 - **종료 코드:** 워커 명령의 종료 코드를 그대로 돌려줍니다(신호로 끝나면 128+번호). 기록에 실패해도 경고만 내고 종료 코드는 바꾸지 않습니다. 감지한 출력 줄은 화면에만 보여 주고 저장하지 않습니다.
+- **작업 결과(결과 줄):** 종료 코드 0은 프로세스가 정상 종료했다는 뜻일 뿐 작업을 끝냈다는 뜻이 아닙니다(입력 파일을 못 찾아 아무것도 하지 않고 0으로 끝나는 경우가 있음). 그래서 헤드리스 실행은 종료 코드와 따로, 워커가 stdout 마지막 줄에 남긴 결과 줄을 읽습니다.
+  ```
+  STEWARD_RESULT: {"status":"done","reason":"한 줄 이유","remaining":"남은 일","evidence":"실행한 테스트 등"}
+  ```
+  - `status`는 `done`(완료)·`partial`(부분 완료)·`blocked`(막힘) 중 하나입니다. 결과 줄이 없으면 `missing`, JSON이 깨졌거나 `status`가 이 셋이 아니면 `invalid`로 기록하고 **완료로 추정하지 않습니다**. stdout 끝부분(16KB)에서 마지막 결과 줄만 보고, stderr는 보지 않습니다(지시문을 되풀이하는 CLI가 있어서). 대화형 실행은 출력을 읽지 않아 `unchecked`입니다.
+  - `reason`·`remaining`·`evidence`는 제어 문자를 빼고 공백을 줄인 뒤 200·300·300자로 자르고, 토큰·비밀번호로 보이는 값(`token=…`, `Bearer …`, `sk-…`, `ghp_…`, `AKIA…` 등)은 `[REDACTED]`로 가립니다. 4KB가 넘는 결과 줄은 `invalid`입니다. 원문 로그는 저장하지 않습니다.
+  - 결과는 워커 기록 `lastRun`(`at`, `exitCode`, `result`, `reason`, `remaining`, `evidence`, `checked`)과 이벤트 `detail`(`exit code 0 · result missing`)에 남기고, stderr에 `steward: <slug> 실행 종료(exit N) · …` 한 줄로 알립니다. 워커가 보고한 값이라 **워커 상태(`status`)는 바꾸지 않습니다.** 완료·리뷰 전환은 사람이 결과를 확인한 뒤 `worker update`로 합니다.
+  - `worker start`(headless)는 지시문 끝에 이 형식을 안내하는 문단을 자동으로 덧붙입니다. `worker run`에 직접 넘기는 지시문에는 덧붙이지 않으니 필요하면 지시문에 같은 안내를 넣으세요(없으면 `missing`으로 확인 필요에 올라갑니다).
 - **PID 기록:** 워커 프로세스가 시작되면 그 worktree에 연결된 워커 기록에 PID를 남기고, 끝나면 지웁니다. `steward status`가 생존 여부를 표시합니다.
 - **환경 변수:** 워커에 넘기지 않는 변수가 두 종류 있습니다. 나머지(PATH, 인증, 사용자 설정)는 그대로 넘깁니다.
   - 저장소를 고르는 git 변수(`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` 등): 확인한 worktree가 아닌 저장소를 건드리지 않게 합니다.
@@ -775,6 +784,9 @@ cleanup records successful removals and pruning only.
 ReworkRatio 분모는 기간 안에 `worker_added`가 있는 작업 수다.
 `worker_removed` 뒤의 이벤트는 다음 `worker_added` 전까지 어느 작업에도 붙이지 않는다.
 실행 시작 실패는 별도로 세며 실행 실패율은 실패 수 / (시작된 실행 수 + 시작 실패 수)다.
+실행 실패율은 프로세스 종료 코드 기준이고, 작업 결과(워커 보고)는 따로 `results` 열과
+`Run results` 줄(JSON은 `runResults`)에 `done`·`partial`·`blocked`·`missing`·`invalid`별로 센다.
+종료 코드 0이어도 결과 줄이 없으면 `missing`이다. 결과가 없는 예전 이벤트와 대화형 실행은 세지 않는다.
 실행 시간 필드가 없는 예전 기록은 화면에 `-`로 표시한다.
 
 이벤트 로그는 회전하므로 지표는 남아 있는 기록 기준이다. 결과의 `oldestEventAt`은

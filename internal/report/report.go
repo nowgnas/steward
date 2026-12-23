@@ -3,6 +3,7 @@ package report
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/nowgnas/steward/internal/state"
@@ -20,12 +21,15 @@ type Task struct {
 	Blocked       int            `json:"blocked"`
 	Reviews       int            `json:"reviews"`
 	Interventions map[string]int `json:"interventions"`
-	DurationSec   float64        `json:"durationSec"`
-	Cleaned       string         `json:"cleaned"`
-	activeRuns    int
-	status        string
-	done          bool
-	selected      bool
+	// RunResults는 끝난 실행을 작업 결과(워커 보고)별로 센다: done·partial·blocked·missing·invalid.
+	// 프로세스 실패(Failures, 비0 종료)와 따로 센다. 이 기능 전 이벤트와 대화형 실행은 세지 않는다.
+	RunResults  map[string]int `json:"runResults"`
+	DurationSec float64        `json:"durationSec"`
+	Cleaned     string         `json:"cleaned"`
+	activeRuns  int
+	status      string
+	done        bool
+	selected    bool
 }
 type Summary struct {
 	StartFailures     int            `json:"startFailures"`
@@ -36,8 +40,11 @@ type Summary struct {
 	ReworkRatio       float64        `json:"reworkRatio"`
 	RunFailureRate    float64        `json:"runFailureRate"`
 	Interventions     map[string]int `json:"interventions"`
-	HookDenied        map[string]int `json:"hookDenied"`
-	CLICooldowns      map[string]int `json:"cliCooldowns"`
+	// RunResults는 기간 안에 끝난 실행의 작업 결과별 개수다(Task.RunResults의 합).
+	// RunFailureRate(프로세스 실패율)와 달리 종료 코드 0이어도 결과 줄이 없으면 missing으로 센다.
+	RunResults   map[string]int `json:"runResults"`
+	HookDenied   map[string]int `json:"hookDenied"`
+	CLICooldowns map[string]int `json:"cliCooldowns"`
 }
 type Report struct {
 	OldestEventAt *time.Time `json:"oldestEventAt"`
@@ -51,7 +58,7 @@ type Report struct {
 // Build uses [from,to). Tasks with activity in the window retain their prior
 // lifecycle context, while counters count only events inside the window.
 func Build(events []state.Event, from, to time.Time) Report {
-	r := Report{Version: 1, From: from, To: to, Tasks: []Task{}, Summary: Summary{HookDeniedByTool: map[string]int{}, Interventions: map[string]int{}, HookDenied: map[string]int{}, CLICooldowns: map[string]int{}}}
+	r := Report{Version: 1, From: from, To: to, Tasks: []Task{}, Summary: Summary{HookDeniedByTool: map[string]int{}, Interventions: map[string]int{}, RunResults: map[string]int{}, HookDenied: map[string]int{}, CLICooldowns: map[string]int{}}}
 	events = append([]state.Event(nil), events...)
 	sort.SliceStable(events, func(i, j int) bool { return events[i].At.Before(events[j].At) })
 	if len(events) > 0 {
@@ -80,7 +87,7 @@ func Build(events []state.Event, from, to time.Time) Report {
 		}
 		t := current[e.Slug]
 		if e.Type == state.EventWorkerAdded {
-			t = &Task{Slug: e.Slug, AddedAt: e.At, Interventions: map[string]int{}, Cleaned: "-"}
+			t = &Task{Slug: e.Slug, AddedAt: e.At, Interventions: map[string]int{}, RunResults: map[string]int{}, Cleaned: "-"}
 			current[e.Slug] = t
 			tasks = append(tasks, t)
 		}
@@ -117,6 +124,7 @@ func Build(events []state.Event, from, to time.Time) Report {
 			delete(current, e.Slug)
 		case state.EventWorkerRunFailed:
 			if inside {
+				countResult(&r, t, e.Detail)
 				t.Failures++
 				if t.activeRuns == 0 {
 					t.StartFailures++
@@ -132,6 +140,7 @@ func Build(events []state.Event, from, to time.Time) Report {
 				t.activeRuns--
 			}
 			if inside {
+				countResult(&r, t, e.Detail)
 				t.DurationSec += e.DurationSec
 				t.HasDuration = t.HasDuration || e.DurationKnown || e.DurationSec != 0
 			}
@@ -178,4 +187,25 @@ func Build(events []state.Event, from, to time.Time) Report {
 		r.Summary.RunFailureRate = float64(failures) / float64(runs)
 	}
 	return r
+}
+
+// RunResult는 worker_run_completed·worker_run_failed 이벤트 요약 끝의 " · result <값>"을 읽는다.
+// 없으면(이 기능 전 이벤트·대화형 실행·시작 실패) 빈 문자열이다.
+func RunResult(detail string) string {
+	_, after, ok := strings.Cut(detail, " · result ")
+	if !ok {
+		return ""
+	}
+	switch after {
+	case "done", "partial", "blocked", "missing", "invalid":
+		return after
+	}
+	return ""
+}
+
+func countResult(r *Report, t *Task, detail string) {
+	if res := RunResult(detail); res != "" {
+		t.RunResults[res]++
+		r.Summary.RunResults[res]++
+	}
 }

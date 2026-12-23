@@ -92,7 +92,7 @@ func TestWorkerStartWritableDirs(t *testing.T) {
 		{"claude headless", []string{"job2", "--prompt-file", prompt, "--dry-run"}, []string{
 			"명령:      claude -p '# 작업",
 			// --allowedTools 값 다음에 --add-dir가 온다.
-			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools 'Bash(git status),",
+			"줄바꿈" + worker.ResultInstruction + "' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools 'Bash(git status),",
 			",Bash(gofmt -l .)' --add-dir " + cmdDir + " --add-dir " + fixedDir + "\n",
 		}},
 		{"codex terminal", []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
@@ -295,7 +295,7 @@ func TestWorkerRunGitDirs(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 	code, out, stderr := run("codex", "--git-dirs", "--", "codex", "-m", "m", "지시문")
-	if code != exitOK || stderr != "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin\n" {
+	if code != exitOK || stderr != "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin\n"+missingResultLine("job", 0) {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
 	if !strings.HasPrefix(out, "[--add-dir]\n[") || !strings.HasSuffix(out, "/.git/logs]\n[-m]\n[m]\n[지시문]\n") ||
@@ -372,7 +372,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 		{"codex headless 모델 폴백", "", "", nil, []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
 			"모델:      gpt-6.1-sol (출처: route 추천(default))",
 			"명령:      codex exec --add-dir ",
-			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업\n'\\''인용'\\'' \"따옴표\" $(rm -rf /) 줄바꿈'",
+			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업\n'\\''인용'\\'' \"따옴표\" $(rm -rf /) 줄바꿈" + worker.ResultInstruction + "'",
 			"로그:      " + filepath.Join(stateDir, "logs", "job.log"),
 			"tools:     codex headless에는 허용 도구를 덧붙이지 않습니다\n",
 		}},
@@ -380,7 +380,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 			"모델:      claude-sonnet-5-5 (출처: 워커 기록)",
 			"tools:     " + strings.Join(worker.DefaultClaudeAllowedTools, ", ") + " (--allowedTools, 출처: 기본값)\n",
 			"명령:      claude -p '# 작업",
-			"줄바꿈' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools '" +
+			"줄바꿈" + worker.ResultInstruction + "' --model claude-sonnet-5-5 --permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools '" +
 				strings.Join(worker.DefaultClaudeAllowedTools, ",") + "'\n",
 		}},
 		{"codex terminal 기본 Terminal.app", "", "", none, []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
@@ -583,7 +583,7 @@ echo "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT a
 		t.Fatal(err)
 	}
 	log := string(data)
-	for _, w := range []string{"[exec]\n[--add-dir]\n", "/.git/logs]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업\n'인용' \"따옴표\" $(rm -rf /) 줄바꿈]", "/job\n", "model is not supported", "=== 종료 코드 1 ==="} {
+	for _, w := range []string{"[exec]\n[--add-dir]\n", "/.git/logs]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업\n'인용' \"따옴표\" $(rm -rf /) 줄바꿈" + worker.ResultInstruction + "]", "/job\n", "model is not supported", "=== 종료 코드 1 ==="} {
 		if !strings.Contains(log, w) {
 			t.Errorf("로그에 %q 없음:\n%s", w, log)
 		}
