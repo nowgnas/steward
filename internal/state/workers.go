@@ -27,6 +27,14 @@ type Worker struct {
 	// LastRun은 steward worker run(worker start 포함)이 마지막으로 끝난 실행의 결과다. 이 기능 전에 만든
 	// 기록에는 없다(없으면 결과를 모르는 것으로 보고 확인 필요로 올리지 않는다).
 	LastRun *WorkerRun `json:"lastRun,omitempty"`
+	// LastCheck는 steward worker doctor의 마지막 진단 요약이다(없으면 진단하지 않음).
+	LastCheck *WorkerCheck `json:"lastCheck,omitempty"`
+}
+
+// WorkerCheck는 워커 실행 환경 진단 요약이다. 문제가 있는 항목만 "종류 대상: 분류"로 남긴다(최대 8개).
+type WorkerCheck struct {
+	At     time.Time `json:"at"`
+	Issues []string  `json:"issues,omitempty"`
 }
 
 // WorkerRun은 실행 하나의 프로세스 상태(종료 코드)와 작업 결과(워커 보고)를 따로 담는다.
