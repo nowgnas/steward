@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -202,13 +204,22 @@ echo 'STEWARD_RESULT: {"status":"done","reason":"구현","evidence":"go test ./.
 		t.Fatalf("기록에 파일 이름이 남으면 안 됨: %s %v", raw, err)
 	}
 
-	// 이 실행 동안 관리 쪽 검증(worker intervene --kind test)이 기록되고 테스트 파일도 바뀜 → 어긋난 항목 없음.
+	// 실행 직전 같은 초에 남은 검증 기록(worker intervene --kind test)은 이번 실행의 기록으로 세지 않는다.
 	now = fixedNow.Add(2 * time.Minute)
-	if code, _, stderr := runAt(now, "worker", "intervene", "job", "--kind", "test"); code != exitOK {
+	if code, _, stderr := runAt(now, "worker", "intervene", "job", "--kind", "test", "--note", "go test ./..."); code != exitOK {
 		t.Fatalf("intervene: %s", stderr)
 	}
-	stderr = runWorker(now, `printf 'package app\n' > app_test.go
+	runWorker(now, `printf 'package app\n' > app_test.go
 echo 'STEWARD_RESULT: {"status":"done","evidence":"go test ./... ok"}'`)
+	if c = lastRun().EvidenceCheck; c == nil || c.CommandsRecorded || strings.Join(c.Findings, ",") != worker.FindingEvidenceUnrecorded {
+		t.Fatalf("같은 초의 실행 전 기록: evidenceCheck = %+v", c)
+	}
+
+	// 이 실행 동안 관리 쪽 검증이 기록되고 테스트 파일도 바뀜 → 어긋난 항목 없음.
+	events := filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "events.jsonl")
+	intervened := fmt.Sprintf(`printf '%%s\n' '{"version":1,"at":"%s","type":"worker_intervened","slug":"job","kind":"test","detail":"go test ./..."}' >> '%s'
+`, now.UTC().Format(time.RFC3339), events)
+	stderr = runWorker(now, intervened+`echo 'STEWARD_RESULT: {"status":"done","evidence":"go test ./... ok"}'`)
 	c = lastRun().EvidenceCheck
 	if c == nil || c.ChangedFiles != 2 || c.TestFilesChanged != 1 || !c.CommandsRecorded || len(c.Findings) != 0 {
 		t.Fatalf("evidenceCheck = %+v", c)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -151,6 +152,136 @@ func (s *Store) ListEvents(n int) ([]Event, error) {
 		out = out[len(out)-n:]
 	}
 	return out, nil
+}
+
+// EventMark는 어느 시점의 이벤트 로그 위치다(MarkEvents). 이벤트 시각은 초 단위라 같은 초의 앞뒤를 가르지
+// 못하므로, "이 시점 뒤에 더해진 이벤트"는 시각 대신 파일과 그 크기로 가른다.
+type EventMark struct {
+	ok  bool
+	cur eventFileMark // 표시 시점의 events.jsonl
+	old eventFileMark // 표시 시점의 events.jsonl.1
+}
+
+// eventFileMark는 표시 시점의 로그 파일 하나다. 회전이 여러 번 일어나면 지워진 파일의 inode 번호를 새 파일이
+// 다시 받을 수 있으므로, 같은 파일인지는 inode와 함께 표시 시점 크기·끝부분 내용으로 확인한다(로그는 덧붙이기만 함).
+type eventFileMark struct {
+	fi   os.FileInfo // 없으면 nil
+	size int64
+	tail []byte
+}
+
+// eventMarkTail은 같은 파일인지 확인할 때 대조하는 끝부분 길이다(마지막 이벤트 줄의 시각·종류를 담을 만큼).
+const eventMarkTail = 512
+
+// MarkEvents는 지금의 이벤트 로그 위치를 기억한다. 뒤에 ListEventsSince로 이 위치 뒤에 더해진 이벤트만 읽는다.
+func (s *Store) MarkEvents() (EventMark, error) {
+	m := EventMark{}
+	err := s.withLock(eventsFile, syscall.LOCK_SH, func() error {
+		path := filepath.Join(s.dir, eventsFile)
+		var err error
+		if m.cur, err = markEventFile(path); err != nil {
+			return err
+		}
+		m.old, err = markEventFile(path + ".1")
+		return err
+	})
+	if err != nil {
+		return EventMark{}, fmt.Errorf("이벤트 로그 위치를 읽을 수 없습니다: %w", err)
+	}
+	m.ok = true
+	return m, nil
+}
+
+func markEventFile(path string) (eventFileMark, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return eventFileMark{}, nil
+	}
+	if err != nil {
+		return eventFileMark{}, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return eventFileMark{}, err
+	}
+	tail, err := readTail(f, fi.Size())
+	if err != nil {
+		return eventFileMark{}, err
+	}
+	return eventFileMark{fi: fi, size: fi.Size(), tail: tail}, nil
+}
+
+// readTail은 파일의 [size-eventMarkTail, size) 부분을 읽는다.
+func readTail(f *os.File, size int64) ([]byte, error) {
+	from := max(size-eventMarkTail, 0)
+	buf := make([]byte, size-from)
+	if _, err := f.ReadAt(buf, from); err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
+
+// same은 연 파일 f(정보 fi)가 표시 시점의 그 파일(덧붙임만 했을 수 있음)인지다.
+func (m eventFileMark) same(f *os.File, fi os.FileInfo) bool {
+	if m.fi == nil || !os.SameFile(fi, m.fi) || fi.Size() < m.size {
+		return false
+	}
+	tail, err := readTail(f, m.size)
+	return err == nil && bytes.Equal(tail, m.tail)
+}
+
+// ListEventsSince는 m 뒤에 더해진 이벤트만 오래된 순으로 돌려준다. 그 사이 로그가 돌아갔어도(회전) 맞게 읽는다:
+//   - 표시 때의 events.jsonl과 같은 파일(지금 events.jsonl이든, 돌아간 events.jsonl.1이든)은 표시 때 크기 뒤만 읽는다.
+//   - 표시 때의 events.jsonl.1과 같은 파일은 읽지 않는다(전부 표시 전 이벤트).
+//   - 그 밖의 파일은 표시 뒤에 새로 생긴 것이라 전부 읽는다.
+//
+// 표시하지 않은 위치(MarkEvents 실패)면 아무것도 돌려주지 않는다(표시 전 이벤트를 섞지 않음).
+func (s *Store) ListEventsSince(m EventMark) ([]Event, error) {
+	if !m.ok {
+		return nil, nil
+	}
+	var out []Event
+	err := s.withLock(eventsFile, syscall.LOCK_SH, func() error {
+		path := filepath.Join(s.dir, eventsFile)
+		for _, p := range []string{path + ".1", path} {
+			data, err := readSinceMark(p, m)
+			if err != nil {
+				return err
+			}
+			out = append(out, parseEvents(data)...)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("이벤트 로그를 읽을 수 없습니다: %w", err)
+	}
+	return out, nil
+}
+
+// readSinceMark는 파일 하나에서 표시 뒤에 더해진 부분을 읽는다. 연 파일을 기준으로 판단한다.
+func readSinceMark(path string, m EventMark) ([]byte, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	var from int64
+	switch {
+	case m.cur.same(f, fi):
+		from = m.cur.size
+	case m.old.same(f, fi):
+		return nil, nil
+	}
+	// 표시 위치가 줄 중간이면(이전 쓰기가 끊김) 앞부분 조각은 parseEvents가 해석하지 못해 건너뛴다.
+	return io.ReadAll(io.NewSectionReader(f, from, fi.Size()-from))
 }
 
 func readIfExists(path string) ([]byte, error) {

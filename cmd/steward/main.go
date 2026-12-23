@@ -820,7 +820,12 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		fmt.Fprintln(x.stderr, "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin")
 	}
 	runStart := time.Now()
-	runStartAt := a.clock()
+	// 근거 대조는 이 실행 동안 남은 검증 기록만 본다. 이벤트 시각은 초 단위라 실행 직전 같은 초의 기록과
+	// 가르지 못하므로 시작 시점의 이벤트 로그 위치를 기억한다.
+	eventMark, markErr := state.Open(cfg.StateDir).MarkEvents()
+	if markErr != nil {
+		fmt.Fprintf(x.stderr, "steward: 경고: 근거 대조용 이벤트 위치를 읽지 못했습니다(이번 실행의 검증 기록은 보지 않음): %v\n", markErr)
+	}
 	res, err := worker.Run(ctx, worker.Options{
 		Argv: argv, Dir: x.dir, Stdin: stdin, Stdout: x.stdout, Stderr: x.stderr,
 		Interactive: interactive, StdinIsTerminal: stdinIsTerminal, Patterns: pats,
@@ -840,7 +845,7 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 	run := &state.WorkerRun{ExitCode: res.ExitCode, Result: res.Result,
 		Reason: res.Report.Reason, Remaining: res.Report.Remaining, Evidence: res.Report.Evidence}
 	if worker.ShouldCheckEvidence(res.Result) {
-		run.EvidenceCheck = a.checkEvidence(cfg, rec, eventSlugs, res, runStartAt)
+		run.EvidenceCheck = a.checkEvidence(cfg, rec, eventSlugs, res, eventMark)
 	}
 	a.finishWorker(cfg, rec, startedPID, run)
 	a.reportRunResult(x.stderr, eventSlugs, res)
@@ -896,19 +901,18 @@ func (a app) reportRunResult(w io.Writer, slugs []string, res worker.Result) {
 //
 // 지금 steward가 남기는 검증 실행 기록은 관리 쪽이 대신 검증했다는 worker intervene --kind test뿐이다.
 // 워커가 실행한 명령은 기록하지 않으므로, 근거에 적힌 검증은 대개 "기록에 없음(확인 못 함)"이 된다.
-func (a app) checkEvidence(cfg config.Config, rec state.Worktree, slugs []string, res worker.Result, since time.Time) *state.EvidenceCheck {
+func (a app) checkEvidence(cfg config.Config, rec state.Worktree, slugs []string, res worker.Result, since state.EventMark) *state.EvidenceCheck {
 	in := worker.EvidenceInput{Result: res.Result, Evidence: res.Report.Evidence}
 	in.Changes, in.ChangesErr = worktree.Changes(context.Background(), rec)
 	if in.ChangesErr != nil {
 		fmt.Fprintf(a.stderr, "steward: 경고: 근거 대조용 변경 파일을 읽지 못했습니다: %v\n", in.ChangesErr)
 	}
-	events, err := state.Open(cfg.StateDir).ListEvents(0)
+	events, err := state.Open(cfg.StateDir).ListEventsSince(since)
 	if err != nil {
 		fmt.Fprintf(a.stderr, "steward: 경고: 근거 대조용 이벤트 기록을 읽지 못했습니다: %v\n", err)
 	}
-	since = since.UTC().Truncate(time.Second)
 	for _, e := range events {
-		if e.Type == state.EventWorkerIntervened && e.Kind == "test" && !e.At.Before(since) && slices.Contains(slugs, e.Slug) {
+		if e.Type == state.EventWorkerIntervened && e.Kind == "test" && slices.Contains(slugs, e.Slug) {
 			in.VerificationRecorded = true
 		}
 	}

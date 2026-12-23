@@ -143,6 +143,90 @@ func TestEventsRotate(t *testing.T) {
 	}
 }
 
+func slugsOf(events []Event) string {
+	var out []string
+	for _, e := range events {
+		out = append(out, e.Slug)
+	}
+	return strings.Join(out, ",")
+}
+
+// TestListEventsSinceSameSecond는 표시 직전 같은 초에 남은 이벤트를 표시 뒤 이벤트로 세지 않는지 본다.
+func TestListEventsSinceSameSecond(t *testing.T) {
+	s := Open(t.TempDir())
+	at := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	if err := s.AppendEvent(Event{Type: EventWorkerIntervened, Slug: "before", Kind: "test", At: at}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.MarkEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendEvent(Event{Type: EventWorkerIntervened, Slug: "after", Kind: "test", At: at}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListEventsSince(m)
+	if err != nil || slugsOf(got) != "after" {
+		t.Fatalf("표시 뒤 이벤트 = %q, %v", slugsOf(got), err)
+	}
+}
+
+// TestListEventsSinceRotation은 표시 뒤 로그가 한 번·여러 번 돌아가도 표시 전 이벤트를 섞지 않고 표시 뒤
+// 이벤트(남아 있는 것)만 읽는지 본다. 표시 때 로그가 없었던 경우도 본다.
+func TestListEventsSinceRotation(t *testing.T) {
+	old := maxEventsBytes
+	maxEventsBytes = 400
+	t.Cleanup(func() { maxEventsBytes = old })
+	for _, tc := range []struct {
+		name          string
+		before, after int
+	}{
+		{"로그_없음", 0, 2},
+		{"회전_없음", 2, 1},
+		{"한_번_회전", 3, 3},
+		{"여러_번_회전", 3, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := Open(t.TempDir())
+			add := func(slug string) {
+				if err := s.AppendEvent(Event{Type: EventWorkerUpdated, Slug: slug}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := 0; i < tc.before; i++ {
+				add(fmt.Sprintf("b%d", i))
+			}
+			m, err := s.MarkEvents()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < tc.after; i++ {
+				add(fmt.Sprintf("a%d", i))
+			}
+			got, err := s.ListEventsSince(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, _ := s.ListEvents(0)
+			var want []string
+			for _, e := range all {
+				if strings.HasPrefix(e.Slug, "a") {
+					want = append(want, e.Slug)
+				}
+			}
+			if slugsOf(got) != strings.Join(want, ",") || len(want) == 0 {
+				t.Fatalf("표시 뒤 이벤트 = %q, want %q (전체 %q)", slugsOf(got), want, slugsOf(all))
+			}
+			if tc.after > 3 && !strings.HasSuffix(slugsOf(got), fmt.Sprintf("a%d", tc.after-1)) {
+				t.Fatalf("마지막 이벤트가 빠짐: %q", slugsOf(got))
+			}
+		})
+	}
+	if got, err := Open(t.TempDir()).ListEventsSince(EventMark{}); err != nil || len(got) != 0 {
+		t.Fatalf("표시하지 않은 위치 = %v, %v", got, err)
+	}
+}
+
 func TestWorkerPIDModelBackwardCompatible(t *testing.T) {
 	dir := t.TempDir()
 	old := `{"version":1,"workers":[{"slug":"a","cli":"claude","status":"running","worktree":"/w","repoRoot":"/r","branch":"steward/a","createdAt":"2026-12-21T05:00:00Z","updatedAt":"2026-12-21T05:00:00Z"}]}`
