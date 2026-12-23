@@ -36,10 +36,13 @@ var (
 func Parse(input []byte) (Findings, error) {
 	trimmed := bytes.TrimSpace(input)
 	if len(trimmed) > 0 && trimmed[0] == '{' {
-		// review format --json 출력(version 포함)도 다시 받는다.
+		// review format --json 출력(version, --slug의 risk·riskError 포함)도 다시 받는다. risk·riskError는
+		// 그 시점 worktree의 참고 표시라 읽지 않고 버린다. 그 밖의 모르는 필드는 오류로 본다.
 		var in struct {
 			Version *int `json:"version"`
 			Findings
+			Risk      json.RawMessage `json:"risk"`
+			RiskError json.RawMessage `json:"riskError"`
 		}
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.DisallowUnknownFields()

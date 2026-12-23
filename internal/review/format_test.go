@@ -2,6 +2,7 @@ package review
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -103,6 +104,22 @@ func TestParseAcceptsOwnJSONOutput(t *testing.T) {
 	}
 	if _, err := Parse([]byte(`{"version":2,"mustFix":[],"improve":[]}`)); err == nil {
 		t.Fatal("모르는 version은 오류")
+	}
+}
+
+// review format --slug --json 출력의 risk·riskError는 버리고 읽되, 그 밖의 모르는 필드는 계속 거부한다.
+func TestParseIgnoresRiskFieldsOnly(t *testing.T) {
+	for _, in := range []string{
+		`{"version":1,"mustFix":["a"],"improve":["b"],"risk":{"level":"high","score":5,"reasons":[]}}`,
+		`{"version":1,"mustFix":["a"],"improve":["b"],"riskError":"x의 worktree 기록이 없습니다"}`,
+	} {
+		f, err := Parse([]byte(in))
+		if err != nil || !slices.Equal(f.MustFix, []string{"a"}) || !slices.Equal(f.Improve, []string{"b"}) {
+			t.Fatalf("%s: %+v %v", in, f, err)
+		}
+	}
+	if _, err := Parse([]byte(`{"mustFix":[],"improve":[],"riskLevel":"high"}`)); err == nil {
+		t.Fatal("risk·riskError 외 모르는 필드는 오류여야 함")
 	}
 }
 

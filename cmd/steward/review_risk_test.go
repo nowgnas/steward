@@ -232,6 +232,24 @@ func TestReviewFormatShowsRisk(t *testing.T) {
 	}
 }
 
+// review format --slug --json 출력(risk·riskError 포함)을 다시 review format에 넣어도 같은 결과여야 한다.
+func TestReviewFormatSlugJSONRoundTrip(t *testing.T) {
+	wtPath, _ := riskEnv(t)
+	writeFiles(t, wtPath, false, map[string]string{"go.mod": "module x\n"})
+	in := "## 꼭 고칠 것\n- 하나\n## 개선할 것\n- 둘\n"
+	_, plain, _ := runStdinAt(fixedNow, in, "review", "format", "--json")
+	for _, slug := range []string{"job", "missing"} {
+		code, out, stderr := runStdinAt(fixedNow, in, "review", "format", "--slug", slug, "--json")
+		if code != exitOK || (!strings.Contains(out, `"risk":`) && !strings.Contains(out, `"riskError":`)) {
+			t.Fatalf("%s: code=%d out=%s stderr=%s", slug, code, out, stderr)
+		}
+		code, again, stderr := runStdinAt(fixedNow, out, "review", "format", "--json")
+		if code != exitOK || again != plain {
+			t.Fatalf("%s 왕복: code=%d out=%q want %q stderr=%s", slug, code, again, plain, stderr)
+		}
+	}
+}
+
 func TestReviewFormatRiskUnknownStillSaves(t *testing.T) {
 	isolate(t)
 	in := "### 꼭 고칠 것\n- 없음\n### 개선할 것\n- 없음\n"
