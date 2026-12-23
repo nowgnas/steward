@@ -50,6 +50,32 @@ type WorkerRun struct {
 	// Checked는 실행이 끝난 뒤 steward worker update로 워커 기록을 갱신했는지다(사람·관리 세션이 결과를 보고
 	// 상태를 정함). 참이면 status가 확인 필요로 올리지 않는다.
 	Checked bool `json:"checked,omitempty"`
+	// EvidenceCheck는 워커 보고(완료·부분 완료)의 근거를 steward가 기계적으로 대조한 결과다. 대조하지 않은
+	// 실행(대화형·결과 줄 없음·막힘 보고)과 이 기능 전 기록에는 없다.
+	EvidenceCheck *EvidenceCheck `json:"evidenceCheck,omitempty"`
+}
+
+// EvidenceCheck는 worktree 변경 통계와 기록된 검증 실행을 워커가 적은 근거(evidence)와 대조한 결과다.
+// 파일 이름·내용은 남기지 않고 개수와 줄 수만 남긴다.
+type EvidenceCheck struct {
+	// ChangesKnown은 기록된 기준 커밋 대비 변경을 읽었는지다. 거짓이면 아래 개수·줄 수는 모르는 값(0)이다.
+	ChangesKnown     bool `json:"changesKnown"`
+	ChangedFiles     int  `json:"changedFiles"`
+	TestFilesChanged int  `json:"testFilesChanged"`
+	Additions        int  `json:"additions"`
+	Deletions        int  `json:"deletions"`
+	// Commands는 evidence에서 찾은 검증 명령 이름(go test, make test 등)이다.
+	Commands []string `json:"commands,omitempty"`
+	// CommandsRecorded는 Commands가 있을 때 그 모든 명령을 이 실행 중의 검증 기록(events.jsonl)에서 찾았는지다.
+	CommandsRecorded bool `json:"commandsRecorded,omitempty"`
+	// CommandsConfirmed는 Commands 중 이 실행 중의 검증 기록에서 찾은 명령이다(기록 메모에 같은 명령 이름이 있음).
+	// 이 필드 전 기록에는 없다(그때는 CommandsRecorded가 참이면 모든 명령을 확인한 것으로 읽음).
+	CommandsConfirmed []string `json:"commandsConfirmed,omitempty"`
+	// VerificationUnspecified는 이 실행 중 명령 이름을 알 수 없는 검증 기록(메모 없는 worker intervene --kind test 등)이
+	// 있었는지다. 어떤 명령을 확인했는지 모르므로 Commands의 확인에는 쓰지 않는다.
+	VerificationUnspecified bool `json:"verificationUnspecified,omitempty"`
+	// Findings는 불일치·확인 못 함 항목의 코드다(worker.Finding* 상수).
+	Findings []string `json:"findings,omitempty"`
 }
 
 type workersDoc struct {

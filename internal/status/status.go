@@ -357,6 +357,9 @@ func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive fu
 //   - 워커가 완료 상태이거나, 다시 실행 중이거나, 막힘 상태(막힘 항목이 이미 올라감)
 //   - 실행이 끝난 뒤 steward worker update --status로 상태를 정함(Checked: 사람이 결과를 보고 정함)
 //
+// 완료 보고·종료 코드 0이어도 근거 대조(EvidenceCheck)에 불일치 항목이 있으면 올린다. "확인 못 함" 항목
+// (근거의 검증이 기록에 없음, 변경을 읽지 못함)만 있으면 올리지 않고 마지막 실행 줄에만 보인다.
+//
 // 이 기능 전에 만든 기록(LastRun 없음)은 결과를 모르므로 올리지 않는다.
 func runNeedsCheck(w state.Worker, running bool) bool {
 	r := w.LastRun
@@ -366,7 +369,7 @@ func runNeedsCheck(w state.Worker, running bool) bool {
 	if r.Result == worker.ResultUnchecked || r.Result == "" {
 		return false
 	}
-	return r.ExitCode != 0 || worker.NeedsCheck(r.Result)
+	return r.ExitCode != 0 || worker.NeedsCheck(r.Result) || worker.EvidenceMismatch(r.EvidenceCheck)
 }
 
 // runResultMessage는 확인이 필요한 실행 결과를 한 줄로 적는다(종료 코드와 작업 결과를 나눠 보인다).
@@ -378,7 +381,11 @@ func runResultMessage(r state.WorkerRun) string {
 	case worker.ResultInvalid:
 		msg = fmt.Sprintf("last run exited %d with a malformed result line; not treated as done", r.ExitCode)
 	case worker.ResultDone:
-		msg = fmt.Sprintf("worker reported done but exited %d", r.ExitCode)
+		if r.ExitCode == 0 {
+			msg = "worker reported done but the evidence check found mismatches"
+		} else {
+			msg = fmt.Sprintf("worker reported done but exited %d", r.ExitCode)
+		}
 	default:
 		msg = fmt.Sprintf("worker reported %s (exit %d)", r.Result, r.ExitCode)
 	}
@@ -391,7 +398,47 @@ func runResultMessage(r state.WorkerRun) string {
 	if r.Evidence != "" {
 		msg += " · evidence: " + r.Evidence
 	}
+	if c := evidenceCheckSummary(r.EvidenceCheck); c != "" {
+		msg += " · check: " + c
+	}
 	return msg
+}
+
+// evidenceFindingText는 근거 대조 항목 코드의 짧은 영어 표기다(status 화면은 영어).
+var evidenceFindingText = map[string]string{
+	worker.FindingNoTestChanges:      "no test changes",
+	worker.FindingDoneWithoutChanges: "done but no changes",
+	worker.FindingNoEvidence:         "no evidence",
+	worker.FindingEvidenceUnrecorded: "evidence commands not in records (unverified)",
+	worker.FindingChangesUnknown:     "changes unreadable (unverified)",
+}
+
+// evidenceCheckSummary는 근거 대조 결과를 짧게 적는다: 변경 통계, 기록으로 확인한 검증, 항목. 대조하지 않았으면 비운다.
+func evidenceCheckSummary(c *state.EvidenceCheck) string {
+	if c == nil {
+		return ""
+	}
+	var parts []string
+	if c.ChangesKnown {
+		parts = append(parts, fmt.Sprintf("%d files (%d test) +%d -%d", c.ChangedFiles, c.TestFilesChanged, c.Additions, c.Deletions))
+	}
+	if confirmed := worker.ConfirmedCommands(c); len(confirmed) > 0 {
+		parts = append(parts, "verification recorded ("+strings.Join(confirmed, ", ")+")")
+	}
+	if c.VerificationUnspecified {
+		parts = append(parts, "verification intervention recorded (command unspecified)")
+	}
+	for _, f := range c.Findings {
+		text, ok := evidenceFindingText[f]
+		if !ok {
+			text = f
+		}
+		parts = append(parts, text)
+	}
+	if len(c.Findings) == 0 {
+		parts = append(parts, "no mismatches")
+	}
+	return strings.Join(parts, " · ")
 }
 
 // markSilent는 PID가 살아 있는 활성 워커의 headless 로그가 staleIdle 넘게 바뀌지 않았으면 멈춤 의심으로 표시한다.

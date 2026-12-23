@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -819,6 +820,12 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		fmt.Fprintln(x.stderr, "steward: stdin(파이프)을 워커에 넘기지 않습니다. 넘기려면 --stdin")
 	}
 	runStart := time.Now()
+	// 근거 대조는 이 실행 동안 남은 검증 기록만 본다. 이벤트 시각은 초 단위라 실행 직전 같은 초의 기록과
+	// 가르지 못하므로 시작 시점의 이벤트 로그 위치를 기억한다.
+	eventMark, markErr := state.Open(cfg.StateDir).MarkEvents()
+	if markErr != nil {
+		fmt.Fprintf(x.stderr, "steward: 경고: 근거 대조용 이벤트 위치를 읽지 못했습니다(이번 실행의 검증 기록은 보지 않음): %v\n", markErr)
+	}
 	res, err := worker.Run(ctx, worker.Options{
 		Argv: argv, Dir: x.dir, Stdin: stdin, Stdout: x.stdout, Stderr: x.stderr,
 		Interactive: interactive, StdinIsTerminal: stdinIsTerminal, Patterns: pats,
@@ -837,8 +844,12 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 	a.recordWorkerResult(cfg, x.cli, eventSlugs, res, interactive)
 	run := &state.WorkerRun{ExitCode: res.ExitCode, Result: res.Result,
 		Reason: res.Report.Reason, Remaining: res.Report.Remaining, Evidence: res.Report.Evidence}
+	if worker.ShouldCheckEvidence(res.Result) {
+		run.EvidenceCheck = a.checkEvidence(cfg, rec, eventSlugs, res, eventMark)
+	}
 	a.finishWorker(cfg, rec, startedPID, run)
 	a.reportRunResult(x.stderr, eventSlugs, res)
+	a.reportEvidenceCheck(x.stderr, eventSlugs, run.EvidenceCheck)
 	typ := state.EventWorkerRunCompleted
 	if res.ExitCode != 0 {
 		typ = state.EventWorkerRunFailed
@@ -882,6 +893,65 @@ func (a app) reportRunResult(w io.Writer, slugs []string, res worker.Result) {
 		}
 		fmt.Fprintln(w, line)
 	}
+}
+
+// checkEvidence는 워커가 보고한 근거(evidence)를 worktree 변경(기록된 기준 커밋 대비)과 이 실행 동안 기록된
+// 검증 실행에 대조한다. 검증 명령을 워커 대신 실행하지 않는다(관리 쪽은 기록만 읽음). 읽기 실패는 경고만 내고
+// "확인 못 함" 항목으로 남긴다.
+//
+// 지금 steward가 남기는 검증 실행 기록은 관리 쪽이 대신 검증했다는 worker intervene --kind test뿐이다.
+// 그 메모(--note)에 적힌 검증 명령 이름만 근거의 같은 이름 명령을 확인한 것으로 본다. 메모에 명령이 없는 기록은
+// "검증 개입 기록 있음(명령 미확인)"으로만 표시한다. 워커가 실행한 명령은 기록하지 않으므로, 근거에 적힌 검증은
+// 대개 "기록에 없음(확인 못 함)"이 된다.
+func (a app) checkEvidence(cfg config.Config, rec state.Worktree, slugs []string, res worker.Result, since state.EventMark) *state.EvidenceCheck {
+	in := worker.EvidenceInput{Result: res.Result, Evidence: res.Report.Evidence}
+	in.Changes, in.ChangesErr = worktree.Changes(context.Background(), rec)
+	if in.ChangesErr != nil {
+		fmt.Fprintf(a.stderr, "steward: 경고: 근거 대조용 변경 파일을 읽지 못했습니다: %v\n", in.ChangesErr)
+	}
+	events, err := state.Open(cfg.StateDir).ListEventsSince(since)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "steward: 경고: 근거 대조용 이벤트 기록을 읽지 못했습니다: %v\n", err)
+	}
+	for _, e := range events {
+		if e.Type != state.EventWorkerIntervened || e.Kind != "test" || !slices.Contains(slugs, e.Slug) {
+			continue
+		}
+		cmds := worker.VerificationCommands(e.Detail)
+		if len(cmds) == 0 {
+			in.UnspecifiedRecord = true
+		}
+		in.RecordedCommands = append(in.RecordedCommands, cmds...)
+	}
+	return worker.CheckEvidence(in)
+}
+
+// reportEvidenceCheck는 근거 대조 결과를 한 줄로 알린다(대조하지 않았으면 아무것도 쓰지 않는다).
+func (a app) reportEvidenceCheck(w io.Writer, slugs []string, c *state.EvidenceCheck) {
+	if c == nil {
+		return
+	}
+	slug := "<slug>"
+	if len(slugs) == 1 {
+		slug = slugs[0]
+	}
+	parts := []string{}
+	if c.ChangesKnown {
+		parts = append(parts, fmt.Sprintf("변경 %d파일(테스트 %d) +%d -%d", c.ChangedFiles, c.TestFilesChanged, c.Additions, c.Deletions))
+	}
+	if confirmed := worker.ConfirmedCommands(c); len(confirmed) > 0 {
+		parts = append(parts, "근거의 검증 기록 있음("+strings.Join(confirmed, ", ")+")")
+	}
+	if c.VerificationUnspecified {
+		parts = append(parts, "검증 개입 기록 있음(명령 미확인)")
+	}
+	for _, f := range c.Findings {
+		parts = append(parts, worker.FindingLabel(f))
+	}
+	if len(c.Findings) == 0 {
+		parts = append(parts, "어긋난 항목 없음")
+	}
+	fmt.Fprintf(w, "steward: %s 근거 대조: %s\n", slug, strings.Join(parts, " · "))
 }
 
 // recordWorkerResult는 실행 결과를 쿨다운 기록에 반영한다. 기록 실패는 경고만 내고
