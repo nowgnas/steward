@@ -40,6 +40,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward hook pre-tool-use                 Claude Code PreToolUse 판정(stdin JSON)
   steward hook session-touch                Claude Code PostToolUse 등록 전용(판정 없음, 출력 없음, 항상 0)
                                             steward로 시작하는 Bash 명령을 쓴 세션을 hook 없는 관리 세션으로 기록
+  steward hook codex-session                Codex lifecycle hook 관리 세션 등록(stdin JSON, 출력 없음, 항상 0)
   steward route --task <fix|impl|review|read> [--impl <cli>] [--live] [--json]   (--impl은 review 전용)
                                             --live: 쿨다운 중인 CLI를 건너뛰고 고름
   steward route --table [--markdown]        작업 유형 × CLI 배정표
@@ -217,7 +218,7 @@ func (a app) fail(err error) int {
 
 func (a app) runHook(args []string) int {
 	if len(args) != 1 {
-		return a.usage("사용법: steward hook <pre-tool-use|session-touch>")
+		return a.usage("사용법: steward hook <pre-tool-use|session-touch|codex-session>")
 	}
 	switch args[0] {
 	case "pre-tool-use":
@@ -225,8 +226,11 @@ func (a app) runHook(args []string) int {
 	case "session-touch":
 		// PostToolUse용 등록 전용 hook. 어떤 입력에도 출력 없이 0으로 끝난다.
 		hook.SessionTouch(a.stdin, a.stdout, config.Load)
+	case "codex-session":
+		// Codex SessionStart·PostToolUse용 등록 전용 hook. 실패해도 CLI 동작을 막지 않는다.
+		hook.CodexSessionTouch(a.stdin, a.stdout, config.Load)
 	default:
-		return a.usage("사용법: steward hook <pre-tool-use|session-touch>")
+		return a.usage("사용법: steward hook <pre-tool-use|session-touch|codex-session>")
 	}
 	return exitOK
 }

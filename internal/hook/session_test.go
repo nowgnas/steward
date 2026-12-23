@@ -68,6 +68,26 @@ func TestHookRegistersManagerSession(t *testing.T) {
 	}
 }
 
+func TestCodexSessionTouchRegistersManagerSession(t *testing.T) {
+	env, transcript := sessionEnv(t)
+	env.cfg.SessionLogRoots = map[string]string{config.CLICodex: filepath.Dir(filepath.Dir(transcript))}
+	raw, err := json.Marshal(map[string]string{
+		"session_id": "thread-123", "transcript_path": transcript, "cwd": "/work/app", "model": "gpt-test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	CodexSessionTouch(bytes.NewReader(raw), &out, func() (config.Config, error) { return env.cfg, nil })
+	if out.Len() != 0 {
+		t.Fatalf("hook 출력 = %q", out.String())
+	}
+	list := listSessions(t, env.stateDir)
+	if len(list) != 1 || list[0].ID != "thread-123" || list[0].CLI != config.CLICodex || list[0].TranscriptPath != transcript || list[0].Cwd != "/work/app" || list[0].Enforced {
+		t.Fatalf("세션 기록 = %+v", list)
+	}
+}
+
 func TestHookSessionSkipsRewriteWithin60s(t *testing.T) {
 	env, transcript := sessionEnv(t)
 	raw := sessionPayload("Read", "sess-1", transcript, "/work/app")
