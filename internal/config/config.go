@@ -193,6 +193,9 @@ type Config struct {
 	WorkerAllowedTools       map[string][]string `json:"workerAllowedTools,omitempty"`
 	WorkerAllowedToolsMode   string              `json:"workerAllowedToolsMode,omitempty"`
 	WorkerAllowedToolsByRepo []WorkerToolsRepo   `json:"workerAllowedToolsByRepo,omitempty"`
+	// ReviewSensitivePathsByRepo는 review risk가 민감 경로로 볼 저장소별 경로 패턴이다. 기본 민감 경로에 더하며
+	// 저장소 경로(repo, 절대 경로 또는 glob)에 맞는 항목을 모두 합친다.
+	ReviewSensitivePathsByRepo []ReviewSensitiveRepo `json:"reviewSensitivePathsByRepo,omitempty"`
 	// Notify는 선택적 Slack 알림 설정이다. 기본은 꺼짐이다.
 	Notify Notify `json:"notify,omitempty"`
 	// SessionLogRoots는 CLI별 세션 기록(transcript·rollout) 루트다(키: claude·codex). 비면 기본 루트를 쓴다.
@@ -628,7 +631,8 @@ func LoadFile(path string) (Config, error) {
 	if err := cfg.normalize(path); err != nil {
 		return Config{}, fmt.Errorf("설정 값이 잘못되었습니다(%s): %w", path, err)
 	}
-	for _, warning := range append(cfg.WorkerRepoPatternWarnings(), cfg.ManagerCommandWarnings()...) {
+	warnings := append(cfg.WorkerRepoPatternWarnings(), cfg.ReviewRepoPatternWarnings()...)
+	for _, warning := range append(warnings, cfg.ManagerCommandWarnings()...) {
 		fmt.Fprintln(os.Stderr, "steward: 경고: "+warning)
 	}
 	return cfg, nil
@@ -720,6 +724,10 @@ func (c *Config) normalize(configPath string) error {
 		if err := validateWorkerToolList(fmt.Sprintf("workerAllowedToolsByRepo[%d].claude", i), rule.Claude, false); err != nil {
 			return err
 		}
+	}
+
+	if err := c.validateReviewSensitivePaths(); err != nil {
+		return err
 	}
 
 	if err := c.Notify.validate(); err != nil {
@@ -1170,15 +1178,33 @@ func (c Config) WorkerToolsKey(cli, repo string) string {
 func (c Config) WorkerRepoPatternWarnings() []string {
 	var warnings []string
 	for i, rule := range c.WorkerAllowedToolsByRepo {
-		prefix := rule.Repo
-		if n := strings.IndexAny(prefix, "*?[\\"); n >= 0 {
-			prefix = filepath.Dir(prefix[:n] + "_")
-		}
-		if resolved, err := filepath.EvalSymlinks(prefix); err == nil && resolved != prefix {
-			warnings = append(warnings, fmt.Sprintf("workerAllowedToolsByRepo[%d].repo의 경로 %q는 심볼릭 링크 해제 시 %q입니다. 실제 경로로 패턴을 수정하세요(자동으로 함께 매칭하지 않습니다)", i, prefix, resolved))
+		if w := repoPatternWarning(fmt.Sprintf("workerAllowedToolsByRepo[%d].repo", i), rule.Repo); w != "" {
+			warnings = append(warnings, w)
 		}
 	}
 	return warnings
+}
+
+// ReviewRepoPatternWarnings는 reviewSensitivePathsByRepo의 repo 패턴을 WorkerRepoPatternWarnings와 같은 방식으로 본다.
+func (c Config) ReviewRepoPatternWarnings() []string {
+	var warnings []string
+	for i, rule := range c.ReviewSensitivePathsByRepo {
+		if w := repoPatternWarning(fmt.Sprintf("reviewSensitivePathsByRepo[%d].repo", i), rule.Repo); w != "" {
+			warnings = append(warnings, w)
+		}
+	}
+	return warnings
+}
+
+func repoPatternWarning(key, pattern string) string {
+	prefix := pattern
+	if n := strings.IndexAny(prefix, "*?[\\"); n >= 0 {
+		prefix = filepath.Dir(prefix[:n] + "_")
+	}
+	if resolved, err := filepath.EvalSymlinks(prefix); err == nil && resolved != prefix {
+		return fmt.Sprintf("%s의 경로 %q는 심볼릭 링크 해제 시 %q입니다. 실제 경로로 패턴을 수정하세요(자동으로 함께 매칭하지 않습니다)", key, prefix, resolved)
+	}
+	return ""
 }
 
 // WorkerToolsCandidates는 저장소 조회 전 명령 형식 검사에만 쓰는 승인 후보의 합집합이다.
