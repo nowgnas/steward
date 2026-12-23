@@ -50,3 +50,45 @@ func LookupWorker(ctx context.Context, dir, stateDir string) (state.Worktree, er
 	}
 	return rec, nil
 }
+
+// RecordForSlug는 slug의 변경을 읽을 worktree 기록을 고른다. 워커 기록(workers)에 이 slug의 worktree 경로가
+// 있으면 그 경로의 기록을, 없으면 slug가 같은 기록이 하나뿐일 때 그것을 쓴다(status와 review 명령이 같은 기준).
+func RecordForSlug(slug string, workers []state.Worker, records []state.Worktree) (state.Worktree, error) {
+	path := ""
+	for _, w := range workers {
+		if w.Slug == slug && w.Worktree != "" {
+			path = w.Worktree
+			break
+		}
+	}
+	var matches []state.Worktree
+	for _, r := range records {
+		if path != "" {
+			if samePath(r.Path, path) {
+				matches = append(matches, r)
+			}
+			continue
+		}
+		if r.Slug == slug {
+			matches = append(matches, r)
+		}
+	}
+	switch {
+	case len(matches) == 1:
+		return matches[0], nil
+	case path != "" && len(matches) == 0:
+		return state.Worktree{}, fmt.Errorf("%s 워커의 worktree(%s)가 steward worktree 기록에 없습니다", slug, path)
+	case len(matches) == 0:
+		return state.Worktree{}, fmt.Errorf("slug %s의 worktree 기록이 없습니다. steward wt create %s로 먼저 만드세요", slug, slug)
+	}
+	return state.Worktree{}, fmt.Errorf("같은 slug(%s)의 worktree 기록이 여러 개(%d개)라 변경을 읽을 worktree를 정할 수 없습니다", slug, len(matches))
+}
+
+func samePath(a, b string) bool {
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	if err1 != nil || err2 != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return ra == rb
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nowgnas/steward/internal/handoff"
+	"github.com/nowgnas/steward/internal/review"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worker"
@@ -152,6 +153,9 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 	}
 	for i, line := range tableLines(p, nil, rows) {
 		b.WriteString(line)
+		if a := s.Attention[i]; a.Risk != "" {
+			writeWrapped(b, p, 6, "risk ", StripControl(riskLine(a)), riskColor(a.Risk))
+		}
 		if next := s.Attention[i].Next; next != "" {
 			writeWrapped(b, p, 6, "→ ", StripControl(next), colorDim)
 		}
@@ -743,4 +747,28 @@ func DisplayWidth(s string) int {
 		}
 	}
 	return n
+}
+
+// riskLine은 Attention의 위험도 한 줄이다. 계산한 경우 RiskReason이 "high (score 13): ..." 형식이다.
+func riskLine(a Attention) string {
+	if a.Risk == RiskUnknown {
+		if a.RiskReason != "" {
+			return "unknown (" + a.RiskReason + ")"
+		}
+		return "unknown"
+	}
+	if a.RiskReason != "" {
+		return a.RiskReason
+	}
+	return a.Risk
+}
+
+func riskColor(level string) string {
+	switch level {
+	case review.RiskHigh:
+		return colorRed
+	case review.RiskMedium:
+		return colorYellow
+	}
+	return colorDim
 }

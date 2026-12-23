@@ -84,6 +84,7 @@ func (a app) runStatus(args []string) int {
 	}
 	// --watch는 매 프레임 같은 캐시를 써서 크기·수정 시각이 바뀌지 않은 세션 기록을 다시 읽지 않는다.
 	sessionCache := session.NewCache()
+	riskCache := status.NewRiskCache()
 	logRoots := map[string]string{
 		config.CLIClaude: cfg.SessionLogRoot(config.CLIClaude),
 		config.CLICodex:  cfg.SessionLogRoot(config.CLICodex),
@@ -95,7 +96,7 @@ func (a app) runStatus(args []string) int {
 			MaxWorkers: cfg.MaxWorkers, Grades: cfg.ModelGrades, Now: a.clock(),
 			SessionLogRoots: logRoots, ContextWindows: cfg.ContextWindows,
 			ContextWarnPercent: cfg.ContextWarnPercent, ContextAttentionPercent: cfg.ContextAttentionPercent,
-			SessionCache: sessionCache,
+			SessionCache: sessionCache, RiskPatterns: cfg.ReviewSensitivePaths, RiskCache: riskCache,
 		})
 	}
 

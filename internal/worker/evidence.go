@@ -234,6 +234,9 @@ var codeExts = map[string]bool{
 	".dart": true, ".vue": true, ".svelte": true, ".sql": true,
 }
 
+// HasCodeExt는 경로가 소스 코드 확장자(codeExts)인지 본다. 테스트 경로 여부는 보지 않는다.
+func HasCodeExt(p string) bool { return codeExts[strings.ToLower(path.Ext(p))] }
+
 // IsCodePath는 테스트가 아닌 소스 코드 파일인지 확장자로 본다.
 func IsCodePath(p string) bool {
 	return !IsTestPath(p) && codeExts[strings.ToLower(path.Ext(p))]

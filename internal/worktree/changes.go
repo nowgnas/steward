@@ -37,7 +37,7 @@ var (
 )
 
 // Changes는 기록된 worktree의 변경 파일을 만들 때 기록한 기준 커밋 대비로 읽는다. 커밋된 변경, 커밋하지 않은 추적 파일
-// 변경(스테이징 여부 무관), 무시되지 않은 미추적 파일을 모두 담는다. 서브모듈은 보지 않는다.
+// 변경(스테이징 여부 무관), 무시되지 않은 미추적 파일을 모두 담는다. 서브모듈은 보지 않는다(SubmoduleChanges).
 //
 // 워커가 저장소 설정을 바꿀 수 있으므로 git은 safegit 방식(외부 diff·textconv·filter·fsmonitor·훅·원격 전송
 // 끔)으로, replace ref를 따르지 않고 실행한다. 기준은 기록된 기준 커밋(BaseCommit)이다(changeBase).
@@ -81,6 +81,75 @@ func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 		changes = append(changes, untrackedChange(wt.Path, p, &budget))
 	}
 	return changes, nil
+}
+
+// SubmoduleChanges는 기록된 기준 커밋 대비 서브모듈(gitlink) 경로가 바뀐 곳을 돌려준다. Changes는 서브모듈을
+// 보지 않아(--ignore-submodules=all) 워커가 서브모듈을 다른 커밋으로 바꿔도 변경 목록에 나오지 않으므로, 위험도
+// 계산은 이 함수로 따로 읽는다. 이전·이후 mode 중 하나가 160000인 경로(포인터 변경, 추가·삭제, 일반 파일과의
+// 전환)를 담고, 체크아웃된 서브모듈의 HEAD가 기록과 다른 것도 포인터 변경으로 나온다. git은 Changes와 같은
+// safegit 방식으로 실행한다.
+//
+// 기준 커밋을 HEAD(커밋된 변경)·index(--cached)·작업 트리와 각각 비교해 합친다. 작업 트리 비교는 체크아웃되지
+// 않은 서브모듈의 포인터 변경을 index와 같다고 보고 숨기고, index는 워커가 되돌려 둘 수 있기 때문이다.
+//
+// --ignore-submodules=none은 쓰지 않는다: 서브모듈 안 작업 트리 변경을 보려고 git이 서브모듈 안에서 git status를
+// 실행하는데, 그때 워커가 서브모듈 설정에 둔 filter 등이 실행될 수 있다. dirty는 서브모듈 HEAD만 비교한다.
+func SubmoduleChanges(ctx context.Context, wt state.Worktree) ([]string, error) {
+	if wt.Path == "" {
+		return nil, errors.New("worktree 경로가 기록에 없습니다")
+	}
+	if fi, err := os.Stat(wt.Path); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("worktree가 없습니다: %s", wt.Path)
+	}
+	base, err := changeBase(ctx, wt)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	seen := map[string]bool{}
+	for _, target := range [][]string{{"HEAD"}, {"--cached"}, nil} {
+		args := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--no-renames", "--raw", "-z"}, target...)
+		out, err := safeGitRaw(ctx, wt.Path, append(args, base, "--")...)
+		if err != nil {
+			return nil, err
+		}
+		got, err := parseRawGitlinks(out)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range got {
+			if !seen[p] {
+				seen[p] = true
+				paths = append(paths, p)
+			}
+		}
+	}
+	return paths, nil
+}
+
+// gitlinkMode는 git 트리에서 서브모듈(gitlink) 항목의 mode다.
+const gitlinkMode = "160000"
+
+// parseRawGitlinks는 `git diff --raw -z --no-renames` 출력(":이전mode 이후mode 이전id 이후id 상태\0경로\0")에서
+// 이전·이후 mode 중 하나가 gitlink인 경로를 고른다.
+func parseRawGitlinks(out string) ([]string, error) {
+	fields := strings.Split(out, "\x00")
+	var paths []string
+	for i := 0; i < len(fields); i++ {
+		meta := fields[i]
+		if meta == "" {
+			continue
+		}
+		parts := strings.Fields(meta)
+		if !strings.HasPrefix(meta, ":") || len(parts) != 5 || i+1 >= len(fields) || fields[i+1] == "" {
+			return nil, fmt.Errorf("git diff 목록을 읽지 못했습니다: %q", meta)
+		}
+		i++
+		if strings.TrimPrefix(parts[0], ":") == gitlinkMode || parts[1] == gitlinkMode {
+			paths = append(paths, fields[i])
+		}
+	}
+	return paths, nil
 }
 
 // untrackedArgs는 무시되지 않은 미추적 파일을 나열하는 git 인자다. --exclude-standard는 쓰지 않는다:

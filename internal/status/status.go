@@ -79,6 +79,10 @@ type Input struct {
 	ContextAttentionPercent int
 	// SessionCache는 --watch에서 바뀌지 않은 기록을 다시 읽지 않게 한다. 비면 매번 읽는다.
 	SessionCache *session.Cache
+	// RiskPatterns는 메인 저장소 경로별 추가 민감 경로 패턴(설정 reviewSensitivePathsByRepo)이다. 비면 기본값만.
+	RiskPatterns func(repo string) []string
+	// RiskCache는 --watch에서 위험도를 프레임마다 다시 계산하지 않게 한다. 비면 매번 계산한다.
+	RiskCache *RiskCache
 }
 
 // Snapshot은 한 시점의 전체 상태다(`steward status --json` 출력).
@@ -110,6 +114,10 @@ type Attention struct {
 	Message string `json:"message"`
 	// Next는 이 항목을 풀기 위한 다음 할 일(명령) 안내다.
 	Next string `json:"next,omitempty"`
+	// Risk·RiskReason은 사람 리뷰 대기(review) 항목에만 붙는 변경 위험도(low·medium·high·unknown)와 이유 한 줄이다.
+	// 표시용이며 자동 머지·차단에 쓰지 않는다.
+	Risk       string `json:"risk,omitempty"`
+	RiskReason string `json:"riskReason,omitempty"`
 }
 
 // Worker는 워커 기록 하나의 표시용 값이다.
@@ -271,6 +279,7 @@ func Collect(ctx context.Context, in Input) Snapshot {
 	s.buildAttention(events, now, hintInput{
 		stateDir: in.StateDir, reviews: activeReviews(reviews), table: review.NewTable(grades),
 	})
+	s.attachRisk(ctx, in, store)
 	return s
 }
 
