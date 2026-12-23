@@ -15,7 +15,7 @@ import (
 const (
 	// FindingNoTestChanges: 코드(테스트가 아닌 소스) 변경은 있는데 테스트 파일 변경이 없음.
 	FindingNoTestChanges = "no_test_changes"
-	// FindingDoneWithoutChanges: 완료(done) 보고인데 기준 브랜치 대비 변경 파일이 하나도 없음.
+	// FindingDoneWithoutChanges: 완료(done) 보고인데 기록된 기준 커밋 대비 변경 파일이 하나도 없음.
 	FindingDoneWithoutChanges = "done_without_changes"
 	// FindingNoEvidence: 근거(evidence)가 비어 있음.
 	FindingNoEvidence = "no_evidence"
@@ -86,7 +86,7 @@ func ConfirmedCommands(c *state.EvidenceCheck) []string {
 type EvidenceInput struct {
 	Result   string
 	Evidence string
-	// Changes는 기준 브랜치 대비 변경 파일이다. ChangesErr가 있으면 쓰지 않는다.
+	// Changes는 기록된 기준 커밋 대비 변경 파일이다. ChangesErr가 있으면 쓰지 않는다.
 	Changes    []worktree.FileChange
 	ChangesErr error
 	// RecordedCommands는 이 실행 동안 기록(events.jsonl)에 남은 검증 개입(worker intervene --kind test)의 메모에서

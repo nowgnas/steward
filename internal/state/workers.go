@@ -58,7 +58,7 @@ type WorkerRun struct {
 // EvidenceCheck는 worktree 변경 통계와 기록된 검증 실행을 워커가 적은 근거(evidence)와 대조한 결과다.
 // 파일 이름·내용은 남기지 않고 개수와 줄 수만 남긴다.
 type EvidenceCheck struct {
-	// ChangesKnown은 기준 브랜치 대비 변경을 읽었는지다. 거짓이면 아래 개수·줄 수는 모르는 값(0)이다.
+	// ChangesKnown은 기록된 기준 커밋 대비 변경을 읽었는지다. 거짓이면 아래 개수·줄 수는 모르는 값(0)이다.
 	ChangesKnown     bool `json:"changesKnown"`
 	ChangedFiles     int  `json:"changedFiles"`
 	TestFilesChanged int  `json:"testFilesChanged"`

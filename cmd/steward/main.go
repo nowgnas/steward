@@ -895,7 +895,7 @@ func (a app) reportRunResult(w io.Writer, slugs []string, res worker.Result) {
 	}
 }
 
-// checkEvidence는 워커가 보고한 근거(evidence)를 worktree 변경(기준 브랜치 대비)과 이 실행 동안 기록된
+// checkEvidence는 워커가 보고한 근거(evidence)를 worktree 변경(기록된 기준 커밋 대비)과 이 실행 동안 기록된
 // 검증 실행에 대조한다. 검증 명령을 워커 대신 실행하지 않는다(관리 쪽은 기록만 읽음). 읽기 실패는 경고만 내고
 // "확인 못 함" 항목으로 남긴다.
 //
