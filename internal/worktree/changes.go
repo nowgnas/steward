@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nowgnas/steward/internal/safegit"
@@ -26,8 +27,14 @@ type FileChange struct {
 	Binary    bool
 }
 
-// maxUntrackedCountBytes는 미추적 파일의 줄 수를 셀 때 읽는 최대 크기다. 넘으면 줄 수를 세지 않는다.
-const maxUntrackedCountBytes = 1 << 20
+// 미추적 파일 줄 수 세기의 상한이다. 파일 하나가 maxUntrackedCountBytes를 넘거나, 이미 maxUntrackedCountFiles개를
+// 읽었거나, 읽은 바이트 합이 maxUntrackedTotalBytes를 넘게 되면 그 파일의 줄 수는 세지 않는다(Binary로 표시).
+// 워커가 미추적 파일을 대량으로 만들어 관리 쪽 읽기를 오래 붙잡지 못하게 한다(변수: 테스트에서 줄임).
+var (
+	maxUntrackedCountBytes int64 = 1 << 20
+	maxUntrackedCountFiles       = 1000
+	maxUntrackedTotalBytes int64 = 16 << 20
+)
 
 // Changes는 기록된 worktree의 변경 파일을 기준 브랜치 대비로 읽는다. 커밋된 변경, 커밋하지 않은 추적 파일
 // 변경(스테이징 여부 무관), 무시되지 않은 미추적 파일을 모두 담는다. 서브모듈은 보지 않는다.
@@ -64,12 +71,13 @@ func Changes(ctx context.Context, wt state.Worktree) ([]FileChange, error) {
 	if err != nil {
 		return nil, err
 	}
+	budget := untrackedBudget{files: maxUntrackedCountFiles, bytes: maxUntrackedTotalBytes}
 	for _, p := range strings.Split(out, "\x00") {
 		if p == "" || seen[p] {
 			continue
 		}
 		seen[p] = true
-		changes = append(changes, untrackedChange(wt.Path, p))
+		changes = append(changes, untrackedChange(wt.Path, p, &budget))
 	}
 	return changes, nil
 }
@@ -184,32 +192,77 @@ func parseNumstat(out string) ([]FileChange, error) {
 	return changes, nil
 }
 
-// untrackedChange는 미추적 파일의 추가 줄 수를 센다. 일반 파일만 읽고(심볼릭 링크는 따라가지 않음),
-// 크거나 이진(NUL 포함)이면 세지 않는다. 내용은 세기만 하고 남기지 않는다.
-func untrackedChange(root, rel string) FileChange {
-	c := FileChange{Path: rel}
-	p := filepath.Join(root, filepath.FromSlash(rel))
-	fi, err := os.Lstat(p)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxUntrackedCountBytes {
-		c.Binary = true
+// untrackedBudget은 미추적 파일 줄 수 세기에 남은 파일 수·바이트다.
+type untrackedBudget struct {
+	files int
+	bytes int64
+}
+
+// untrackedChange는 미추적 파일의 추가 줄 수를 센다. worktree 안의 일반 파일만 읽고, 크거나 이진(NUL 포함)이거나
+// 상한(budget)을 넘거나 읽는 도중 파일이 바뀌면 세지 않는다(Binary). 내용은 세기만 하고 남기지 않는다.
+func untrackedChange(root, rel string, budget *untrackedBudget) FileChange {
+	c := FileChange{Path: rel, Binary: true}
+	if budget.files <= 0 {
 		return c
 	}
-	f, err := os.Open(p)
-	if err != nil {
-		c.Binary = true
-		return c
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxUntrackedCountBytes+1))
-	if err != nil || len(data) > maxUntrackedCountBytes || bytes.IndexByte(data, 0) >= 0 {
-		c.Binary = true
-		return c
-	}
-	c.Additions = bytes.Count(data, []byte{'\n'})
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		c.Additions++
+	budget.files--
+	n, ok := countUntrackedLines(root, rel, budget)
+	if ok {
+		c.Binary, c.Additions = false, n
 	}
 	return c
+}
+
+// countUntrackedLines는 root 아래 rel 파일의 줄 수를 센다. 워커가 같은 worktree에서 계속 파일을 바꿀 수 있으므로
+// 확인과 열기 사이에 바뀌는 경우를 막는다: 중간 경로 요소는 심볼릭 링크가 아닌 폴더여야 하고, 마지막 요소는
+// O_NOFOLLOW(심볼릭 링크면 실패)·O_NONBLOCK(FIFO에서 멈추지 않음)으로 연 뒤 fstat으로 일반 파일인지 다시
+// 보고, 연 파일이 경로의 파일과 같은지 확인한다.
+func countUntrackedLines(root, rel string, budget *untrackedBudget) (int, bool) {
+	if rel == "" || filepath.IsAbs(rel) {
+		return 0, false
+	}
+	parts := strings.Split(rel, "/")
+	dir := root
+	for _, seg := range parts[:len(parts)-1] {
+		if seg == "" || seg == "." || seg == ".." {
+			return 0, false
+		}
+		dir = filepath.Join(dir, seg)
+		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+			return 0, false // 심볼릭 링크는 Lstat에서 폴더가 아니다.
+		}
+	}
+	last := parts[len(parts)-1]
+	if last == "" || last == "." || last == ".." {
+		return 0, false
+	}
+	p := filepath.Join(dir, last)
+	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() || fi.Size() > maxUntrackedCountBytes || fi.Size() > budget.bytes {
+		return 0, false
+	}
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxUntrackedCountBytes || fi.Size() > budget.bytes {
+		return 0, false
+	}
+	if again, err := os.Lstat(p); err != nil || !os.SameFile(fi, again) {
+		return 0, false
+	}
+	limit := min(maxUntrackedCountBytes, budget.bytes)
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	budget.bytes -= int64(len(data))
+	if err != nil || int64(len(data)) > limit || bytes.IndexByte(data, 0) >= 0 {
+		return 0, false
+	}
+	n := bytes.Count(data, []byte{'\n'})
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		n++
+	}
+	return n, true
 }
 
 // safeGitRaw는 safeGitAt과 같은 방식으로 git을 실행하되 출력을 다듬지 않고 돌려준다(-z 출력의 경로 앞뒤 공백 보존).

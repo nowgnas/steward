@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nowgnas/steward/internal/state"
 )
@@ -205,5 +207,100 @@ func TestChangesIgnoresPlantedPrograms(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("변경 확인이 저장소 설정의 프로그램을 실행함")
+	}
+}
+
+// TestUntrackedLinksAndSpecialFiles는 미추적 심볼릭 링크(파일·중간 폴더)와 FIFO를 따라가거나 읽다 멈추지 않고
+// 줄 수를 세지 않는지 본다.
+func TestUntrackedLinksAndSpecialFiles(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	writeFile(t, outside, "a\nb\nc\n")
+	if err := os.Symlink(outside, filepath.Join(root, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(root, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "ok", "plain.txt"), "1\n2\n")
+
+	done := make(chan map[string]FileChange, 1)
+	go func() {
+		out := map[string]FileChange{}
+		budget := untrackedBudget{files: 100, bytes: 1 << 20}
+		for _, rel := range []string{"link.txt", "linkdir/secret.txt", "pipe", "ok/plain.txt", "../escape", "ok/../ok/plain.txt"} {
+			out[rel] = untrackedChange(root, rel, &budget)
+		}
+		done <- out
+	}()
+	var got map[string]FileChange
+	select {
+	case got = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("미추적 파일 읽기가 멈춤(FIFO)")
+	}
+	for _, rel := range []string{"link.txt", "linkdir/secret.txt", "pipe", "../escape", "ok/../ok/plain.txt"} {
+		if c := got[rel]; !c.Binary || c.Additions != 0 {
+			t.Errorf("%s는 세지 않아야 함: %+v", rel, c)
+		}
+	}
+	if c := got["ok/plain.txt"]; c.Binary || c.Additions != 2 {
+		t.Errorf("일반 파일 = %+v", c)
+	}
+}
+
+// TestUntrackedCountLimits는 미추적 파일 수·총 읽기 바이트 상한을 넘은 파일의 줄 수를 세지 않는지 본다.
+func TestUntrackedCountLimits(t *testing.T) {
+	root := t.TempDir()
+	for _, n := range []string{"a.txt", "b.txt", "c.txt"} {
+		writeFile(t, filepath.Join(root, n), "1\n2\n3\n4\n") // 8바이트
+	}
+	budget := untrackedBudget{files: 2, bytes: 1 << 20}
+	var counted []string
+	for _, n := range []string{"a.txt", "b.txt", "c.txt"} {
+		if c := untrackedChange(root, n, &budget); !c.Binary {
+			counted = append(counted, n)
+		}
+	}
+	if strings.Join(counted, ",") != "a.txt,b.txt" {
+		t.Fatalf("파일 수 상한: 센 파일 = %q", counted)
+	}
+
+	budget = untrackedBudget{files: 100, bytes: 12}
+	counted = nil
+	for _, n := range []string{"a.txt", "b.txt", "c.txt"} {
+		if c := untrackedChange(root, n, &budget); !c.Binary {
+			counted = append(counted, n)
+		}
+	}
+	if strings.Join(counted, ",") != "a.txt" {
+		t.Fatalf("바이트 상한: 센 파일 = %q", counted)
+	}
+
+	// Changes도 같은 상한을 쓴다.
+	repo := newRepo(t, "main")
+	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	res, err := m.Create(context.Background(), "job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"a.txt", "b.txt", "c.txt"} {
+		writeFile(t, filepath.Join(res.Path, n), "x\n")
+	}
+	old := maxUntrackedCountFiles
+	maxUntrackedCountFiles = 1
+	t.Cleanup(func() { maxUntrackedCountFiles = old })
+	got := changesByPath(t, state.Worktree{Path: res.Path, Base: res.Base, BaseRef: res.BaseRef, BaseCommit: res.BaseCommit})
+	binary := 0
+	for _, c := range got {
+		if c.Binary {
+			binary++
+		}
+	}
+	if len(got) != 3 || binary != 2 {
+		t.Fatalf("상한 초과 = %+v", got)
 	}
 }
