@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -34,6 +35,43 @@ type Session struct {
 	Cwd            string    `json:"cwd"`
 	FirstSeen      time.Time `json:"firstSeen"`
 	LastSeen       time.Time `json:"lastSeen"`
+	// Enforced는 PreToolUse hook(steward hook pre-tool-use)이 쓰기를 막는 세션이라는 뜻이다.
+	// 등록만 하는 session-touch hook으로 남은 세션은 false다. 한 번 true로 기록된 세션은 false로 덮지 않는다.
+	// JSON에서는 false일 때만 "enforced": false를 쓰고, 필드가 없으면(이 필드가 생기기 전 기록 포함) true로 읽는다.
+	Enforced bool `json:"-"`
+}
+
+// sessionJSON은 Session의 저장 형식이다. enforced는 false일 때만 남긴다.
+type sessionJSON struct {
+	ID             string    `json:"id"`
+	Role           string    `json:"role"`
+	CLI            string    `json:"cli"`
+	TranscriptPath string    `json:"transcriptPath"`
+	Cwd            string    `json:"cwd"`
+	FirstSeen      time.Time `json:"firstSeen"`
+	LastSeen       time.Time `json:"lastSeen"`
+	Enforced       *bool     `json:"enforced,omitempty"`
+}
+
+// MarshalJSON은 enforced 세션이면 enforced 필드를 생략한다(예전 기록과 같은 모양).
+func (s Session) MarshalJSON() ([]byte, error) {
+	out := sessionJSON{ID: s.ID, Role: s.Role, CLI: s.CLI, TranscriptPath: s.TranscriptPath, Cwd: s.Cwd, FirstSeen: s.FirstSeen, LastSeen: s.LastSeen}
+	if !s.Enforced {
+		f := false
+		out.Enforced = &f
+	}
+	return json.Marshal(out)
+}
+
+// UnmarshalJSON은 enforced 필드가 없으면 true로 읽는다.
+func (s *Session) UnmarshalJSON(data []byte) error {
+	var in sessionJSON
+	if err := json.Unmarshal(data, &in); err != nil {
+		return err
+	}
+	*s = Session{ID: in.ID, Role: in.Role, CLI: in.CLI, TranscriptPath: in.TranscriptPath, Cwd: in.Cwd, FirstSeen: in.FirstSeen, LastSeen: in.LastSeen,
+		Enforced: in.Enforced == nil || *in.Enforced}
+	return nil
 }
 
 type sessionsDoc struct {
@@ -56,6 +94,7 @@ func (s *Store) ListSessions() ([]Session, error) {
 
 // TouchSession은 세션을 기록하거나 lastSeen을 now로 바꾼다. 같은 id·경로를 SessionTouchInterval 안에
 // 이미 기록했으면 쓰지 않고 false를 돌려준다. 잠금은 기다리지 않는다(다른 곳이 잡고 있으면 ErrSessionBusy).
+// 같은 id가 이미 Enforced로 기록돼 있으면 in.Enforced가 false여도 true로 남긴다.
 // hook에서 부르므로 호출하는 쪽은 오류를 무시해야 한다.
 func (s *Store) TouchSession(in Session, now time.Time) (bool, error) {
 	if in.ID == "" || in.Role == "" || in.CLI == "" {
@@ -90,6 +129,7 @@ func (s *Store) TouchSession(in Session, now time.Time) (bool, error) {
 			if !cur.FirstSeen.IsZero() {
 				in.FirstSeen = cur.FirstSeen
 			}
+			in.Enforced = in.Enforced || cur.Enforced
 			continue
 		}
 		if now.Sub(cur.LastSeen) <= sessionKeep {
@@ -108,9 +148,11 @@ func (s *Store) TouchSession(in Session, now time.Time) (bool, error) {
 }
 
 // fresh는 같은 세션(id·경로·cwd)을 SessionTouchInterval 안에 기록했는지 본다.
+// 기록이 enforced가 아닌데 in이 enforced면 바로 올려야 하므로 fresh가 아니다.
 func fresh(list []Session, in Session, now time.Time) bool {
 	for _, cur := range list {
-		if cur.ID == in.ID && cur.TranscriptPath == in.TranscriptPath && cur.Cwd == in.Cwd && cur.Role == in.Role && cur.CLI == in.CLI {
+		if cur.ID == in.ID && cur.TranscriptPath == in.TranscriptPath && cur.Cwd == in.Cwd && cur.Role == in.Role && cur.CLI == in.CLI &&
+			(cur.Enforced || !in.Enforced) {
 			d := now.Sub(cur.LastSeen)
 			return d >= 0 && d <= SessionTouchInterval
 		}

@@ -143,3 +143,100 @@ func TestWorkerStartSessionShowsInStatus(t *testing.T) {
 		t.Fatalf("id 없이 추정 = job2 %d, job %d", *got["job2"].ContextTokens, *got["job"].ContextTokens)
 	}
 }
+
+// hook 없이 연 관리 세션이 session-touch(PostToolUse)로 등록되어 status에 구분되어 나오는지 확인한다.
+func TestSessionTouchShowsInStatus(t *testing.T) {
+	isolate(t)
+	home := os.Getenv("HOME")
+	transcript := filepath.Join(home, ".claude", "projects", "-work-steward", "sess-2.jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"assistant","message":{"model":"claude-sonnet-4-5","content":[{"type":"text","text":"BODY"}],"usage":{"input_tokens":150000}}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload := func(tool, command string) string {
+		in, _ := json.Marshal(map[string]any{"tool_name": tool, "tool_input": map[string]string{"command": command},
+			"session_id": "sess-2", "transcript_path": transcript, "cwd": "/work/steward"})
+		return string(in)
+	}
+	outside := t.TempDir()
+
+	// steward가 아닌 명령·다른 도구는 등록하지 않는다.
+	for _, in := range []string{payload("Bash", "ls"), payload("Bash", "git status"), payload("Read", "steward status")} {
+		if code, out, stderr := runApp(in, "hook", "session-touch"); code != exitOK || out != "" || stderr != "" {
+			t.Fatalf("session-touch: code=%d out=%q stderr=%q", code, out, stderr)
+		}
+	}
+	if _, out, _ := runApp("", "status", "--repo", outside, "--events", "0"); !strings.Contains(out, "Sessions (0)") {
+		t.Fatalf("등록되면 안 됨:\n%s", out)
+	}
+
+	if code, out, stderr := runApp(payload("Bash", "steward status"), "hook", "session-touch"); code != exitOK || out != "" || stderr != "" {
+		t.Fatalf("session-touch: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	code, out, _ := runApp("", "status", "--repo", outside, "--events", "0")
+	if code != exitOK || !strings.Contains(out, "Sessions (1)") || !strings.Contains(out, "manager (no hook)") ||
+		!strings.Contains(out, "[███████░░░] 75% (150k/200k)") || strings.Contains(out, "BODY") {
+		t.Fatalf("status: code=%d out=%s", code, out)
+	}
+	if code, out, _ := runApp("", "status", "--compact", "--repo", outside); code != exitOK || !strings.HasSuffix(out, " | ctx 75% no-hook\n") {
+		t.Fatalf("compact: code=%d out=%q", code, out)
+	}
+	_, out, _ = runApp("", "status", "--json", "--repo", outside)
+	var snap struct {
+		Sessions []struct {
+			Role     string `json:"role"`
+			Percent  *int   `json:"percent"`
+			Enforced *bool  `json:"enforced"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal([]byte(out), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Sessions) != 1 || snap.Sessions[0].Role != "manager" || snap.Sessions[0].Enforced == nil || *snap.Sessions[0].Enforced ||
+		*snap.Sessions[0].Percent != 75 {
+		t.Fatalf("json sessions = %s", out)
+	}
+
+	// 같은 세션이 PreToolUse hook으로도 오면 enforced가 이기고 한 줄로만 보인다. 이후 session-touch가 와도 그대로다.
+	if code, out, _ := runApp(payload("Bash", "steward status"), "hook", "pre-tool-use"); code != exitOK || out != "" {
+		t.Fatalf("pre-tool-use: code=%d out=%q", code, out)
+	}
+	runApp(payload("Bash", "steward status"), "hook", "session-touch")
+	code, out, _ = runApp("", "status", "--repo", outside, "--events", "0")
+	if code != exitOK || !strings.Contains(out, "Sessions (1)") || strings.Contains(out, "no hook") {
+		t.Fatalf("enforced 우선: code=%d out=%s", code, out)
+	}
+}
+
+func TestSessionTouchExitsZeroSilently(t *testing.T) {
+	isolate(t)
+	file := filepath.Join(os.Getenv("HOME"), "state-file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ stdin, stateDir, config string }{
+		"깨진 JSON":         {stdin: `not json`},
+		"빈 입력":            {stdin: ``},
+		"루트 밖 transcript": {stdin: `{"tool_name":"Bash","tool_input":{"command":"steward status"},"session_id":"s","transcript_path":"/etc/passwd","cwd":"/w"}`},
+		"상태 폴더 쓰기 불가":     {stdin: `{"tool_name":"Bash","tool_input":{"command":"steward status"},"session_id":"s","transcript_path":"/x.jsonl","cwd":"/w"}`, stateDir: file},
+		"상대 상태 폴더":        {stdin: `{"tool_name":"Bash","tool_input":{"command":"steward status"}}`, stateDir: "rel"},
+		"깨진 설정 파일":        {stdin: `{"tool_name":"Bash","tool_input":{"command":"steward status"}}`, config: "{"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.stateDir != "" {
+				t.Setenv("STEWARD_STATE_DIR", tc.stateDir)
+			}
+			if tc.config != "" {
+				cfg := filepath.Join(t.TempDir(), "config.json")
+				os.WriteFile(cfg, []byte(tc.config), 0o600)
+				t.Setenv("STEWARD_CONFIG", cfg)
+			}
+			if code, out, stderr := runApp(tc.stdin, "hook", "session-touch"); code != exitOK || out != "" || stderr != "" {
+				t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
+			}
+		})
+	}
+}

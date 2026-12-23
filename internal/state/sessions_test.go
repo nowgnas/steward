@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -95,5 +96,100 @@ func TestTouchSessionUnwritableStateDir(t *testing.T) {
 	}
 	if _, err := Open(file).TouchSession(Session{ID: "s1", Role: SessionRoleManager, CLI: "claude"}, time.Now()); err == nil {
 		t.Fatal("상태 폴더가 파일이면 오류")
+	}
+}
+
+// TestTouchSessionEnforcedSticky는 hook이 쓰기를 막는 세션(enforced)으로 한 번 기록되면
+// 등록만 하는 경로(enforced=false)가 덮어쓰지 않는지 본다.
+func TestTouchSessionEnforcedSticky(t *testing.T) {
+	s := Open(t.TempDir())
+	t0 := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	enforced := Session{ID: "s1", Role: SessionRoleManager, CLI: "claude", TranscriptPath: "/logs/s1.jsonl", Cwd: "/work", Enforced: true}
+	touchOnly := enforced
+	touchOnly.Enforced = false
+
+	if _, err := s.TouchSession(enforced, t0); err != nil {
+		t.Fatal(err)
+	}
+	// 60초 안: 쓰지 않는다.
+	if wrote, err := s.TouchSession(touchOnly, t0.Add(10*time.Second)); err != nil || wrote {
+		t.Fatalf("60초 안 등록 전용 기록: %v %v", wrote, err)
+	}
+	// 60초 뒤: lastSeen은 갱신하되 enforced는 그대로.
+	if wrote, err := s.TouchSession(touchOnly, t0.Add(90*time.Second)); err != nil || !wrote {
+		t.Fatalf("60초 뒤 등록 전용 기록: %v %v", wrote, err)
+	}
+	list, err := s.ListSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || !list[0].Enforced || !list[0].LastSeen.Equal(t0.Add(90*time.Second)) {
+		t.Fatalf("enforced가 false로 덮이면 안 됨 = %+v", list)
+	}
+
+	// 반대로 등록 전용으로 먼저 남은 세션은 enforced 기록이 오면 60초 안이어도 바로 올린다.
+	other := Session{ID: "s2", Role: SessionRoleManager, CLI: "claude", TranscriptPath: "/logs/s2.jsonl", Cwd: "/work2"}
+	if _, err := s.TouchSession(other, t0); err != nil {
+		t.Fatal(err)
+	}
+	other.Enforced = true
+	if wrote, err := s.TouchSession(other, t0.Add(5*time.Second)); err != nil || !wrote {
+		t.Fatalf("enforced로 올리는 기록은 60초 안이어도 써야 함: %v %v", wrote, err)
+	}
+	list, _ = s.ListSessions()
+	for _, v := range list {
+		if !v.Enforced {
+			t.Fatalf("모두 enforced여야 함 = %+v", list)
+		}
+	}
+}
+
+// TestSessionsEnforcedJSON은 enforced 필드가 없는 예전 sessions.json을 enforced로 읽고,
+// 쓸 때는 enforced 세션은 필드를 생략하고 등록 전용 세션만 false를 남기는지 본다.
+func TestSessionsEnforcedJSON(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{"version":1,"sessions":[` +
+		`{"id":"old","role":"manager","cli":"claude","transcriptPath":"/l/old.jsonl","cwd":"/w","firstSeen":"2026-12-21T05:00:00Z","lastSeen":"2026-12-21T05:00:00Z"},` +
+		`{"id":"touch","role":"manager","cli":"claude","transcriptPath":"/l/t.jsonl","cwd":"/t","firstSeen":"2026-12-21T04:00:00Z","lastSeen":"2026-12-21T04:00:00Z","enforced":false}]}`
+	if err := os.WriteFile(filepath.Join(dir, sessionsFile), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(dir)
+	list, err := s.ListSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].ID != "old" || !list[0].Enforced || list[1].ID != "touch" || list[1].Enforced {
+		t.Fatalf("예전 기록 읽기 = %+v", list)
+	}
+
+	// 다른 세션을 기록해 파일을 다시 쓰게 한다. 기존 두 기록의 enforced 값이 유지되어야 한다.
+	if _, err := s.TouchSession(Session{ID: "new", Role: SessionRoleManager, CLI: "claude", Enforced: true}, time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, sessionsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Sessions []map[string]json.RawMessage `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, item := range doc.Sessions {
+		var id string
+		_ = json.Unmarshal(item["id"], &id)
+		got[id] = string(item["enforced"])
+	}
+	if got["new"] != "" || got["old"] != "" || got["touch"] != "false" {
+		t.Fatalf("enforced 필드 쓰기 = %v (%s)", got, raw)
+	}
+	list, _ = s.ListSessions()
+	for _, v := range list {
+		if v.Enforced != (v.ID != "touch") {
+			t.Fatalf("다시 읽은 enforced = %+v", list)
+		}
 	}
 }
