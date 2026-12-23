@@ -115,6 +115,8 @@ var defaultSensitive = []sensitiveRule{
 		"Pipfile.lock", "poetry.lock", "pyproject.toml", "uv.lock", "Gemfile", "Gemfile.lock", "composer.json",
 		"composer.lock", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile", "*.csproj",
 		"packages.lock.json", "Directory.Packages.props", "mix.lock", "pubspec.yaml", "pubspec.lock",
+		// 서브모듈 목록(URL·경로)과 포인터(SubmoduleChanges)는 외부 코드를 끌어오는 경계다.
+		".gitmodules",
 	}},
 	{rule: RuleSensitiveMigrate, points: 5, words: []string{"migration", "migrations", "migrate", "alembic", "flyway", "liquibase"}},
 }
@@ -186,6 +188,12 @@ func sizeFilePoints(files int) int {
 // AssessRisk는 변경 목록을 결정적 규칙으로 점수화한다. extra는 저장소별 민감 경로 패턴(검사를 통과한 값)이다.
 // 모델을 호출하지 않고 파일 내용을 보지 않는다(경로·줄 수만).
 func AssessRisk(changes []worktree.FileChange, extra []string) Risk {
+	return assessRisk(changes, nil, extra)
+}
+
+// assessRisk는 AssessRisk에 서브모듈(gitlink) 변경 경로를 더해 점수화한다. 서브모듈 변경은 외부 코드를 통째로
+// 바꾸는 것이라 의존성 파일(sensitive_deps)로 세고, 변경 파일 수에도 넣는다(이미 목록에 있으면 한 번만).
+func assessRisk(changes []worktree.FileChange, submodules []string, extra []string) Risk {
 	r := Risk{Reasons: []RiskReason{}}
 	sensitive := make([]RiskReason, len(defaultSensitive))
 	for i, s := range defaultSensitive {
@@ -193,7 +201,10 @@ func AssessRisk(changes []worktree.FileChange, extra []string) Risk {
 	}
 	repo := RiskReason{Rule: RuleSensitiveRepo, Points: 5}
 	repoPatterns := map[string]bool{}
+	seen := map[string]bool{}
+	deps := map[string]bool{}
 	for _, c := range changes {
+		seen[c.Path] = true
 		r.Files++
 		if c.Binary {
 			r.BinaryFiles++
@@ -212,6 +223,9 @@ func AssessRisk(changes []worktree.FileChange, extra []string) Risk {
 		for i, s := range defaultSensitive {
 			if s.matches(c.Path, words) {
 				addPath(&sensitive[i], c.Path)
+				if s.rule == RuleSensitiveDeps {
+					deps[c.Path] = true
+				}
 			}
 		}
 		matched := false
@@ -226,6 +240,21 @@ func AssessRisk(changes []worktree.FileChange, extra []string) Risk {
 		}
 		if matched {
 			addPath(&repo, c.Path)
+		}
+	}
+	for _, p := range submodules {
+		if !seen[p] {
+			seen[p] = true
+			r.Files++
+		}
+		if deps[p] {
+			continue
+		}
+		deps[p] = true
+		for i := range sensitive {
+			if sensitive[i].Rule == RuleSensitiveDeps {
+				addPath(&sensitive[i], p)
+			}
 		}
 	}
 	r.Lines = r.Additions + r.Deletions
@@ -261,13 +290,23 @@ func AssessRisk(changes []worktree.FileChange, extra []string) Risk {
 	return r
 }
 
-// AssessWorktree는 worktree 기록의 변경(worktree.Changes: 기록된 기준 커밋 대비)을 읽어 점수화한다.
+// AssessWorktree는 worktree 기록의 변경(worktree.Changes와 서브모듈 변경 worktree.SubmoduleChanges: 기록된 기준
+// 커밋 대비)을 읽어 점수화한다. 먼저 worktree가 기록된 메인 저장소의 linked worktree인지 확인한다
+// (worktree.VerifyGitDirs): 워커가 .git 파일·gitdir 메타데이터를 고쳐 다른 트리를 읽게 하면 변경 목록을 비워
+// 위험도를 낮출 수 있기 때문이다. 확인하지 못하거나 무엇이든 읽지 못하면 위험도를 내지 않고 오류다.
 func AssessWorktree(ctx context.Context, wt state.Worktree, extra []string) (Risk, error) {
+	if err := worktree.VerifyGitDirs(ctx, wt); err != nil {
+		return Risk{}, err
+	}
 	changes, err := worktree.Changes(ctx, wt)
 	if err != nil {
 		return Risk{}, err
 	}
-	return AssessRisk(changes, extra), nil
+	submodules, err := worktree.SubmoduleChanges(ctx, wt)
+	if err != nil {
+		return Risk{}, fmt.Errorf("서브모듈 변경을 확인하지 못했습니다: %w", err)
+	}
+	return assessRisk(changes, submodules, extra), nil
 }
 
 // countsAsTestChange는 테스트 경로의 변경이 no_test_changes를 피하는 테스트 변경인지다. 추가한 줄이 있을 때만

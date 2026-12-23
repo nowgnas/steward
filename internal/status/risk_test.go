@@ -18,8 +18,8 @@ import (
 )
 
 // riskState는 상태 폴더에 사람 리뷰 대기 워커(rev: worktree 기록 있음, lost: 기록 없음)와 막힘 워커(blk)를 만든다.
-// rev의 worktree에는 기준 커밋 뒤 hook 파일 변경과 ops/ 파일 변경이 있다.
-func riskState(t *testing.T) (stateDir, repo string) {
+// rev의 worktree(repo, mainRepo의 linked worktree)에는 기준 커밋 뒤 hook 파일 변경과 ops/ 파일 변경이 있다.
+func riskState(t *testing.T) (stateDir, mainRepo, repo string) {
 	t.Helper()
 	gitEnv(t)
 	repo = t.TempDir()
@@ -34,6 +34,11 @@ func riskState(t *testing.T) (stateDir, repo string) {
 	run("init", "-q", "-b", "main")
 	run("commit", "-q", "--allow-empty", "-m", "init")
 	base := run("rev-parse", "HEAD")
+	// 위험도 계산은 기록된 메인 저장소의 linked worktree만 받는다(steward wt create와 같은 구조).
+	mainRepo = repo
+	wt := filepath.Join(t.TempDir(), "rev")
+	run("worktree", "add", "-q", "-b", "steward/rev", wt)
+	repo = wt
 	for rel, body := range map[string]string{"internal/hook/guard.go": "package hook\n", "internal/hook/guard_test.go": "package hook\n", "ops/run.txt": "x\n"} {
 		p := filepath.Join(repo, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -45,7 +50,7 @@ func riskState(t *testing.T) (stateDir, repo string) {
 	}
 	stateDir = t.TempDir()
 	st := state.Open(stateDir)
-	if err := st.PutWorktree(state.Worktree{Slug: "rev", Branch: "steward/rev", Path: repo, RepoRoot: repo, Base: "main", BaseCommit: base}); err != nil {
+	if err := st.PutWorktree(state.Worktree{Slug: "rev", Branch: "steward/rev", Path: repo, RepoRoot: mainRepo, Base: "main", BaseCommit: base}); err != nil {
 		t.Fatal(err)
 	}
 	err := st.UpdateWorkers(func([]state.Worker) ([]state.Worker, error) {
@@ -58,7 +63,7 @@ func riskState(t *testing.T) (stateDir, repo string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return stateDir, repo
+	return stateDir, mainRepo, repo
 }
 
 func attentionFor(t *testing.T, s Snapshot, kind, slug string) Attention {
@@ -73,7 +78,7 @@ func attentionFor(t *testing.T, s Snapshot, kind, slug string) Attention {
 }
 
 func TestStatusReviewAttentionShowsRisk(t *testing.T) {
-	stateDir, _ := riskState(t)
+	stateDir, _, _ := riskState(t)
 	snap := Collect(context.Background(), baseInput(stateDir, t.TempDir()))
 	rev := attentionFor(t, snap, AttentionReview, "rev")
 	if rev.Risk != "high" || rev.RiskReason != "high (score 5): hook 2" {
@@ -115,7 +120,7 @@ func TestStatusReviewAttentionShowsRisk(t *testing.T) {
 }
 
 func TestStatusRiskUsesRepoPatterns(t *testing.T) {
-	stateDir, repo := riskState(t)
+	stateDir, repo, _ := riskState(t)
 	in := baseInput(stateDir, t.TempDir())
 	in.RiskPatterns = func(r string) []string {
 		if r == repo {
@@ -130,7 +135,7 @@ func TestStatusRiskUsesRepoPatterns(t *testing.T) {
 }
 
 func TestStatusRiskTimeoutIsUnknown(t *testing.T) {
-	stateDir, _ := riskState(t)
+	stateDir, _, _ := riskState(t)
 	old := riskStatusTimeout
 	riskStatusTimeout = time.Nanosecond
 	t.Cleanup(func() { riskStatusTimeout = old })
@@ -147,7 +152,7 @@ func TestStatusRiskTimeoutIsUnknown(t *testing.T) {
 }
 
 func TestStatusRiskCacheReusesResult(t *testing.T) {
-	stateDir, repo := riskState(t)
+	stateDir, _, repo := riskState(t)
 	in := baseInput(stateDir, t.TempDir())
 	in.RiskCache = NewRiskCache()
 	if rev := attentionFor(t, Collect(context.Background(), in), AttentionReview, "rev"); rev.Risk != "high" {
@@ -203,5 +208,21 @@ func TestStatusRiskLimitsConcurrency(t *testing.T) {
 	}
 	if a := attentionFor(t, snap, AttentionReview, "w11"); a.Risk != review.RiskLow {
 		t.Fatalf("w11 = %+v", a)
+	}
+}
+
+// worktree의 .git 파일을 다른 저장소로 바꾸면 위험도를 계산하지 않고 unknown이다.
+func TestStatusRiskTamperedGitDirIsUnknown(t *testing.T) {
+	stateDir, _, repo := riskState(t)
+	other := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", other).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".git"), []byte("gitdir: "+filepath.Join(other, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rev := attentionFor(t, Collect(context.Background(), baseInput(stateDir, t.TempDir())), AttentionReview, "rev")
+	if rev.Risk != RiskUnknown || rev.RiskReason != "could not read changes" {
+		t.Fatalf("rev = %+v", rev)
 	}
 }

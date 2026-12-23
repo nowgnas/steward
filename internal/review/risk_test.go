@@ -111,6 +111,7 @@ func TestAssessRiskEachSensitiveCategory(t *testing.T) {
 		{"GEMINI.md", RuleSensitiveSecurity},
 		{".gitattributes", RuleSensitiveSecurity},
 		{".gitconfig", RuleSensitiveSecurity},
+		{".gitmodules", RuleSensitiveDeps},
 	} {
 		r := AssessRisk([]worktree.FileChange{{Path: tc.path, Additions: 1}}, nil)
 		if !slices.Contains(reasonRules(r), tc.rule) {
@@ -172,6 +173,25 @@ func TestAssessRiskDeletedTestsDoNotCount(t *testing.T) {
 	}
 }
 
+// 서브모듈(gitlink) 변경은 의존성 파일 근거로 세고, 이미 근거에 있는 경로는 한 번만 센다.
+func TestAssessRiskSubmodules(t *testing.T) {
+	r := assessRisk(nil, []string{"vendor/lib"}, nil)
+	if r.Level != RiskHigh || r.Score != 5 || r.Files != 1 || !slices.Equal(reasonRules(r), []string{RuleSensitiveDeps}) {
+		t.Fatalf("서브모듈만 바뀜: %+v", r)
+	}
+	if !slices.Equal(r.Reasons[0].Paths, []string{"vendor/lib"}) || r.Reasons[0].Count != 1 {
+		t.Fatalf("근거 경로: %+v", r.Reasons[0])
+	}
+	r = assessRisk([]worktree.FileChange{{Path: ".gitmodules", Additions: 3}, {Path: "go.mod", Additions: 1}}, []string{"go.mod", "vendor/lib", "vendor/lib"}, nil)
+	if deps := r.Reasons[0]; r.Score != 5 || deps.Rule != RuleSensitiveDeps || deps.Count != 3 ||
+		!slices.Equal(deps.Paths, []string{".gitmodules", "go.mod", "vendor/lib"}) || r.Files != 3 {
+		t.Fatalf("중복 없이 합침: %+v", r)
+	}
+	if got := AssessRisk(nil, nil); got.Level != RiskLow || got.Files != 0 {
+		t.Fatalf("AssessRisk는 서브모듈 없음: %+v", got)
+	}
+}
+
 func TestAssessRiskRepoPatterns(t *testing.T) {
 	changes := []worktree.FileChange{
 		{Path: "infra/prod/main.go", Additions: 1},
@@ -217,20 +237,7 @@ func TestPathWords(t *testing.T) {
 // TestAssessWorktreeReadsChangesWithoutContent는 실제 git worktree 기록에서 worktree.Changes로 읽은 변경을
 // 점수화하고, JSON에 파일 내용이 들어가지 않는지 본다.
 func TestAssessWorktreeReadsChangesWithoutContent(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	dir := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	git("init", "-q", "-b", "main")
-	git("commit", "-q", "--allow-empty", "-m", "init")
-	base := git("rev-parse", "HEAD")
+	repo, dir, base, git := linkedWorktree(t)
 	const secret = "TOP-SECRET-CONTENT"
 	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
 		t.Fatal(err)
@@ -243,7 +250,7 @@ func TestAssessWorktreeReadsChangesWithoutContent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r, err := AssessWorktree(context.Background(), state.Worktree{Path: dir, BaseCommit: base}, nil)
+	r, err := AssessWorktree(context.Background(), state.Worktree{Path: dir, RepoRoot: repo, BaseCommit: base}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +261,58 @@ func TestAssessWorktreeReadsChangesWithoutContent(t *testing.T) {
 	if strings.Contains(string(data), secret) {
 		t.Fatalf("파일 내용이 들어감: %s", data)
 	}
-	if _, err := AssessWorktree(context.Background(), state.Worktree{Path: dir}, nil); err == nil {
+	if _, err := AssessWorktree(context.Background(), state.Worktree{Path: dir, RepoRoot: repo}, nil); err == nil {
 		t.Fatal("기준 커밋이 없으면 오류여야 함")
+	}
+}
+
+// linkedWorktree는 메인 저장소(repo)에 빈 커밋(base)을 만들고 git worktree add로 linked worktree(dir)를 만든다.
+// git은 worktree에서 실행하는 함수다.
+func linkedWorktree(t *testing.T) (repo, dir, base string, git func(args ...string) string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo = t.TempDir()
+	dir = filepath.Join(t.TempDir(), "wt")
+	gitAt := func(at string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", at, "-c", "user.name=t", "-c", "user.email=t@example.com",
+			"-c", "protocol.file.allow=always"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	gitAt(repo, "init", "-q", "-b", "main")
+	gitAt(repo, "commit", "-q", "--allow-empty", "-m", "init")
+	base = gitAt(repo, "rev-parse", "HEAD")
+	gitAt(repo, "worktree", "add", "-q", "-b", "steward/job", dir)
+	return repo, dir, base, func(args ...string) string { t.Helper(); return gitAt(dir, args...) }
+}
+
+// TestAssessWorktreeSubmoduleAndGitDirs는 서브모듈 포인터 추가가 의존성 근거로 높음이 되고, worktree의 .git을
+// 다른 저장소로 바꾸면 위험도를 내지 않고 오류인지 본다.
+func TestAssessWorktreeSubmoduleAndGitDirs(t *testing.T) {
+	repo, dir, base, git := linkedWorktree(t)
+	git("update-index", "--add", "--cacheinfo", "160000,"+base+",vendor/lib")
+	git("commit", "-q", "-m", "add submodule")
+	wt := state.Worktree{Path: dir, RepoRoot: repo, BaseCommit: base}
+	r, err := AssessWorktree(context.Background(), wt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Level != RiskHigh || !slices.Equal(reasonRules(r), []string{RuleSensitiveDeps}) || !slices.Equal(r.Reasons[0].Paths, []string{"vendor/lib"}) {
+		t.Fatalf("서브모듈 추가 = 높음(의존성): %+v", r)
+	}
+
+	if _, err := AssessWorktree(context.Background(), state.Worktree{Path: dir, BaseCommit: base}, nil); err == nil {
+		t.Fatal("기록된 메인 저장소가 없으면 오류여야 함")
+	}
+	other, _, otherBase, _ := linkedWorktree(t)
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.Join(other, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AssessWorktree(context.Background(), state.Worktree{Path: dir, RepoRoot: repo, BaseCommit: otherBase}, nil); err == nil {
+		t.Fatal(".git이 다른 저장소를 가리키면 오류여야 함")
 	}
 }

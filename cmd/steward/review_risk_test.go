@@ -318,3 +318,98 @@ func TestStatusShowsRiskForHumanReview(t *testing.T) {
 		t.Fatalf("status 화면: %d\n%s", code, out)
 	}
 }
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// 기준 커밋 대비 서브모듈 포인터만 바꾼 worktree는 다른 파일 변경이 없어도 높음(의존성 파일)이다.
+func TestReviewRiskSubmodulePointerIsHigh(t *testing.T) {
+	isolate(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := t.TempDir()
+	sub, repo := filepath.Join(root, "sub"), filepath.Join(root, "repo")
+	gitIn(t, root, "init", "-q", "-b", "main", sub)
+	gitIn(t, sub, "commit", "-q", "--allow-empty", "-m", "one")
+	first := gitIn(t, sub, "rev-parse", "HEAD")
+	gitIn(t, sub, "commit", "-q", "--allow-empty", "-m", "two")
+	second := gitIn(t, sub, "rev-parse", "HEAD")
+	gitIn(t, root, "init", "-q", "-b", "main", repo)
+	gitIn(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+first+",vendor/lib")
+	gitIn(t, repo, "commit", "-q", "-m", "submodule")
+	code, out, stderr := runApp("", "wt", "create", "job", "--repo", repo, "--json")
+	if code != exitOK {
+		t.Fatalf("wt create: %d %s", code, stderr)
+	}
+	var res struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := runAt(fixedNow, "review", "risk", "job", "--json"); code != exitOK || riskJSON(t, out).Level != review.RiskLow {
+		t.Fatalf("새 worktree = 낮음: %d %s", code, out)
+	}
+	gitIn(t, res.Path, "update-index", "--cacheinfo", "160000,"+second+",vendor/lib")
+	gitIn(t, res.Path, "commit", "-q", "-m", "bump")
+
+	code, out, stderr = runAt(fixedNow, "review", "risk", "job", "--json")
+	r := riskJSON(t, out)
+	if code != exitOK || r.Level != review.RiskHigh || !slices.Equal(riskRules(r.Risk), []string{review.RuleSensitiveDeps}) ||
+		!slices.Equal(r.Reasons[0].Paths, []string{"vendor/lib"}) {
+		t.Fatalf("서브모듈 포인터 변경: code=%d out=%s stderr=%s", code, out, stderr)
+	}
+	if code, out, _ := runAt(fixedNow, "review", "risk", "job"); code != exitOK || !strings.Contains(out, "의존성 파일 +5: vendor/lib") {
+		t.Fatalf("사람용 출력: %d %s", code, out)
+	}
+}
+
+// worktree의 .git 파일을 다른 저장소나 같은 저장소의 다른 worktree gitdir로 바꾸면 위험도를 내지 않는다:
+// review risk는 실행 오류, review format은 "확인 못 함"이다.
+func TestReviewRiskRejectsTamperedGitDir(t *testing.T) {
+	wtPath, rec := riskEnv(t)
+	dotGit := filepath.Join(wtPath, ".git")
+	orig, err := os.ReadFile(dotGit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runAt(fixedNow, "review", "risk", "job"); code != exitOK {
+		t.Fatalf("steward wt create로 만든 worktree는 통과: %d %s", code, stderr)
+	}
+
+	other := filepath.Join(t.TempDir(), "other")
+	gitIn(t, filepath.Dir(other), "init", "-q", "-b", "main", other)
+	otherWt := filepath.Join(t.TempDir(), "other-wt")
+	gitIn(t, rec.RepoRoot, "worktree", "add", "-q", "-b", "steward/other", otherWt)
+	otherDotGit, err := os.ReadFile(filepath.Join(otherWt, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"다른 저장소":      "gitdir: " + filepath.Join(other, ".git") + "\n",
+		"다른 worktree": string(otherDotGit),
+	} {
+		if err := os.WriteFile(dotGit, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, stderr := runAt(fixedNow, "review", "risk", "job"); code != exitError || !strings.Contains(stderr, "위험도를 계산할 수 없습니다") {
+			t.Errorf("%s: code=%d out=%q stderr=%q", name, code, out, stderr)
+		}
+		in := "## 꼭 고칠 것\n- 없음\n## 개선할 것\n- 없음\n"
+		if code, out, _ := runStdinAt(fixedNow, in, "review", "format", "--slug", "job"); code != exitOK || !strings.Contains(out, "- 확인 못 함: ") {
+			t.Errorf("%s: review format: code=%d out=%q", name, code, out)
+		}
+	}
+	if err := os.WriteFile(dotGit, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runAt(fixedNow, "review", "risk", "job"); code != exitOK {
+		t.Fatalf("되돌린 뒤: %d %s", code, stderr)
+	}
+}
