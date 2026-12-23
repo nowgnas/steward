@@ -43,6 +43,8 @@ type RenderOptions struct {
 	Width int
 	// Keys는 watch가 키 입력(스크롤·Done 접기·q 종료)을 받는지다. 머리글 안내가 바뀐다.
 	Keys bool
+	// OpenKey면 키 안내에 o(worktree를 IDE로 열기)를 더한다.
+	OpenKey bool
 	// HideDone이면 Done 워커를 표에서 빼고 "Done N collapsed" 한 줄로 접는다.
 	HideDone bool
 }
@@ -85,6 +87,8 @@ func renderHeader(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 	title := " steward status "
 	line := "Time " + s.GeneratedAt.In(route.KST).Format("2006-01-02 15:04:05 KST")
 	switch {
+	case o.Watch && o.Keys && o.OpenKey:
+		line += fmt.Sprintf(" · refresh every %s · j/k scroll · d done · o open in IDE · q quit", o.Interval)
 	case o.Watch && o.Keys:
 		line += fmt.Sprintf(" · refresh every %s · j/k scroll · d done · q quit", o.Interval)
 	case o.Watch:

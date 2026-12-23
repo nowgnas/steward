@@ -131,12 +131,23 @@ func (a app) runStatus(args []string) int {
 		defer signal.Stop(resize)
 		wo.Resize = resize
 	}
-	opts := status.RenderOptions{Color: color, Watch: true, Interval: interval, Keys: wo.Keys != nil}
+	// o 메뉴는 마지막으로 그린 프레임의 worktree 목록을 쓴다. frame과 Worktrees는 WatchView 안 같은 고루틴에서 불린다.
+	var worktrees []status.Worktree
+	if wo.Keys != nil {
+		wo.Worktrees = func() []status.Worktree { return worktrees }
+		wo.OpenIDE = a.openIDE
+		if wo.OpenIDE == nil {
+			wo.OpenIDE = status.IDELauncher{}.Open
+		}
+	}
+	opts := status.RenderOptions{Color: color, Watch: true, Interval: interval, Keys: wo.Keys != nil, OpenKey: wo.OpenIDE != nil}
 	err = status.WatchView(ctx, a.stdout, wo, func(v status.View) string {
 		var b strings.Builder
 		opts.Width = width()
 		opts.HideDone = wo.Keys != nil && !v.ShowDone
-		_ = status.Render(&b, collect(ctx), opts) // strings.Builder 쓰기는 실패하지 않는다
+		snap := collect(ctx)
+		worktrees = snap.Worktrees
+		_ = status.Render(&b, snap, opts) // strings.Builder 쓰기는 실패하지 않는다
 		return b.String()
 	})
 	if err != nil {
