@@ -760,3 +760,36 @@ func TestWorkerWritableDirsSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestWorktreeBaseConfig(t *testing.T) {
+	setEnv(t, t.TempDir())
+	for _, tc := range []struct {
+		body, want string
+		invalid    bool
+	}{
+		{`{}`, "remote", false},
+		{`{"worktreeBase":"local"}`, "local", false},
+		{`{"worktreeBase":"remote"}`, "remote", false},
+		{`{"worktreeBase":"other"}`, "", true},
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadFile(p)
+		if tc.invalid {
+			if err == nil || !strings.Contains(err.Error(), "worktreeBase") {
+				t.Fatalf("설정 오류 필요: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		} else {
+			data, _ := json.Marshal(cfg)
+			var fields map[string]any
+			json.Unmarshal(data, &fields)
+			if fields["worktreeBase"] != tc.want {
+				t.Fatalf("worktreeBase = %v, want %s", fields["worktreeBase"], tc.want)
+			}
+		}
+	}
+}

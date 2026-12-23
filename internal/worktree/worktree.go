@@ -37,6 +37,7 @@ func ValidSlug(slug string) bool { return slugPattern.MatchString(slug) }
 // Options는 모든 wt 명령의 공통 입력이다.
 type Options struct {
 	Repo        string // 저장소 안의 아무 경로. 비면 현재 디렉토리
+	BaseFrom    string // remote(기본) 또는 local
 	Base        string // 기본 브랜치. 비면 자동 판별
 	WorktreeDir string // worktree 상위 폴더. 비면 ../<repo>-wt
 	StateDir    string
@@ -47,6 +48,7 @@ type Options struct {
 type Manager struct {
 	mainRoot string // 메인 worktree 경로(심볼릭 링크 해제)
 	base     string
+	baseFrom string
 	baseRefs []string // 머지 판단에 쓰는 ref: <base>, origin/<base>(있으면)
 	wtDir    string
 	store    *state.Store
@@ -67,7 +69,13 @@ func Open(ctx context.Context, opts Options) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{mainRoot: mainRoot, now: opts.Now}
+	if opts.BaseFrom == "" {
+		opts.BaseFrom = "remote"
+	}
+	if opts.BaseFrom != "remote" && opts.BaseFrom != "local" {
+		return nil, fmt.Errorf("base-from은 remote 또는 local이어야 합니다: %q", opts.BaseFrom)
+	}
+	m := &Manager{mainRoot: mainRoot, now: opts.Now, baseFrom: opts.BaseFrom}
 	if m.now == nil {
 		m.now = time.Now
 	}
@@ -160,6 +168,8 @@ func (m *Manager) resolveCommit(ctx context.Context, ref string) (string, error)
 
 // CreateResult는 `wt create` 결과다.
 type CreateResult struct {
+	BaseRef    string   `json:"baseRef"`
+	Fetched    bool     `json:"fetched"`
 	Slug       string   `json:"slug"`
 	Branch     string   `json:"branch"`
 	Path       string   `json:"path"`
@@ -191,7 +201,7 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 		}
 	}
 
-	baseRef := m.baseRefs[0]
+	baseRef, fetched, warnings := m.creationBase(ctx)
 	baseCommit, err := m.resolveCommit(ctx, baseRef)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("기본 브랜치 커밋을 찾을 수 없습니다(%s): %w", baseRef, err)
@@ -206,14 +216,16 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		path = real
 	}
-	res := CreateResult{Slug: slug, Branch: branch, Path: path, Base: m.base, BaseCommit: baseCommit}
-	if w := m.staleBaseWarning(ctx, baseRef, baseCommit); w != "" {
-		res.Warnings = append(res.Warnings, w)
+	res := CreateResult{Slug: slug, Branch: branch, Path: path, Base: m.base, BaseRef: displayRef(baseRef), BaseCommit: baseCommit, Fetched: fetched, Warnings: warnings}
+	if m.baseFrom == "local" {
+		if w := m.staleBaseWarning(ctx, baseRef, baseCommit); w != "" {
+			res.Warnings = append(res.Warnings, w)
+		}
 	}
 	if m.store != nil {
 		err := m.store.PutWorktree(state.Worktree{
 			Slug: slug, Branch: branch, Path: path, RepoRoot: m.mainRoot,
-			Base: m.base, BaseCommit: baseCommit, CreatedAt: m.now().UTC(),
+			Base: m.base, BaseRef: res.BaseRef, BaseCommit: baseCommit, CreatedAt: m.now().UTC(),
 		})
 		if err != nil {
 			return res, fmt.Errorf("worktree는 만들었지만 상태 기록에 실패했습니다: %w", err)
@@ -223,6 +235,48 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 		}
 	}
 	return res, nil
+}
+
+// creationBase는 메인 저장소에서만 fetch하고 실패하면 마지막 원격 ref 또는 로컬을 쓴다.
+func (m *Manager) creationBase(ctx context.Context) (string, bool, []string) {
+	local := "refs/heads/" + m.base
+	remote := "refs/remotes/origin/" + m.base
+	if m.baseFrom == "local" {
+		return m.baseRefs[0], false, nil
+	}
+	remotes, err := git(ctx, m.mainRoot, "remote")
+	if err != nil {
+		return m.baseRefs[0], false, []string{"origin 확인 실패: " + err.Error()}
+	}
+	hasOrigin := false
+	for _, name := range strings.Split(remotes, "\n") {
+		if name == "origin" {
+			hasOrigin = true
+		}
+	}
+	if !hasOrigin {
+		return local, false, nil
+	}
+
+	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	_, err = git(fetchCtx, m.mainRoot, "fetch", "--no-tags", "origin", "+refs/heads/"+m.base+":"+remote)
+	if err == nil {
+		return remote, true, nil
+	}
+	reason := err.Error()
+	if fetchCtx.Err() != nil {
+		reason = fetchCtx.Err().Error() + ": " + reason
+	}
+	fallback := local
+	if m.refExists(ctx, remote) {
+		fallback = remote
+	}
+	return fallback, false, []string{fmt.Sprintf("origin/%s fetch 실패: %s; %s 기준을 사용합니다", m.base, reason, displayRef(fallback))}
+}
+
+func displayRef(ref string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(ref, "refs/heads/"), "refs/remotes/")
 }
 
 // staleBaseWarning은 로컬 기본 브랜치가 마지막으로 받은 origin보다 뒤처졌으면 경고 문장을 돌려준다.

@@ -45,7 +45,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward worker run --cli <claude|codex|agy|cursor> [--dir <worktree>] [--writable-dirs] [--git-dirs] [--stdin] -- <명령...>
                                             기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
                                             (종료 코드는 워커 명령의 값을 그대로 돌려줌. 모델 미지원 오류는 한도와 구분해 알림)
-  steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--dry-run]
+  steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--base-from remote|local] [--dry-run]
                                             워커 기록의 CLI·모델·worktree로 지시문 파일을 넘겨 워커를 띄움
                                             (모델이 비면 route 추천 모델. headless: worker run 경로로 실행, 출력은
                                             상태 폴더 logs/<slug>.log. terminal: 설정 terminal의 새 탭, 기본 macOS Terminal.app)
@@ -68,7 +68,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             리뷰 모델이 다른 계열·동급 이상인지 확인(통과 0, 판단 불가 4, 불통과 5)
   steward review format [--file <경로>] [--slug <slug>] [--json]
                                             리뷰 결과(Markdown·JSON)를 '꼭 고칠 것'·'개선할 것'으로 정리(stdin)
-  steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--json]
+  steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--base-from remote|local] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--repo <경로>] [--base <브랜치>] [--json]
   steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
@@ -407,6 +407,7 @@ func (a app) runWorktree(args []string) int {
 	fs := newFlagSet("wt " + sub)
 	repo := fs.String("repo", "", "")
 	base := fs.String("base", "", "")
+	baseFrom := fs.String("base-from", "", "")
 	asJSON := fs.Bool("json", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
 	apply := fs.Bool("apply", false, "")
@@ -419,6 +420,15 @@ func (a app) runWorktree(args []string) int {
 	rest, err := parseInterspersed(fs, args[1:])
 	if err != nil {
 		return a.usage("%s", flagError(err))
+	}
+	baseFromSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "base-from" {
+			baseFromSet = true
+		}
+	})
+	if baseFromSet && (sub != "create" || (*baseFrom != "remote" && *baseFrom != "local")) {
+		return a.usage("--base-from은 wt create에서 remote 또는 local로 지정하세요")
 	}
 	if sub != "clean" && (*dryRun || *apply || *includeFresh) {
 		return a.usage("--dry-run, --apply, --include-fresh는 wt clean에서만 씁니다")
@@ -440,9 +450,12 @@ func (a app) runWorktree(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	if baseFromSet {
+		cfg.WorktreeBase = *baseFrom
+	}
 	ctx := context.Background()
 	m, err := worktree.Open(ctx, worktree.Options{
-		Repo: *repo, Base: *base, WorktreeDir: cfg.WorktreeDir, StateDir: cfg.StateDir,
+		Repo: *repo, Base: *base, BaseFrom: cfg.WorktreeBase, WorktreeDir: cfg.WorktreeDir, StateDir: cfg.StateDir,
 	})
 	if err != nil {
 		return a.fail(err)
@@ -469,8 +482,8 @@ func (a app) wtCreate(ctx context.Context, m *worktree.Manager, slug string, asJ
 	if asJSON {
 		return a.writeJSON(res)
 	}
-	fmt.Fprintf(a.stdout, "worktree를 만들었습니다\n  경로:   %s\n  브랜치: %s\n  기준:   %s (%s)\n",
-		res.Path, res.Branch, res.Base, shortSHA(res.BaseCommit))
+	fmt.Fprintf(a.stdout, "worktree를 만들었습니다\n  경로:   %s\n  브랜치: %s\n  기준:   %s (%s)\n  fetch:  %t\n",
+		res.Path, res.Branch, res.BaseRef, shortSHA(res.BaseCommit), res.Fetched)
 	for _, w := range res.Warnings {
 		fmt.Fprintf(a.stderr, "steward: 경고: %s\n", w)
 	}

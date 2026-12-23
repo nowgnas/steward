@@ -821,3 +821,29 @@ i=0; while [ ! -e "$STEWARD_TEST_RELEASE" ] && [ $i -lt 300 ]; do sleep 0.1; i=$
 		t.Fatalf("종료 후 다시 시작: code=%d stderr=%q", code, stderr)
 	}
 }
+
+func TestWorkerStartBaseFrom(t *testing.T) {
+	_, _, prompt := startEnv(t)
+	for _, tc := range []struct{ cfg, flag, want string }{
+		{"remote", "local", "local"},
+		{"local", "remote", "remote"},
+		{"local", "", "local"},
+		{"remote", "", "remote"},
+	} {
+		writeTestConfig(t, `{"worktreeBase":"`+tc.cfg+`"}`)
+		args := []string{"job", "--prompt-file", prompt, "--dry-run"}
+		if tc.flag != "" {
+			args = append(args, "--base-from", tc.flag)
+		}
+		code, out, stderr := runStart(nil, args...)
+		if code != exitOK || !strings.Contains(out, "base-from: "+tc.want) {
+			t.Fatalf("code=%d stderr=%s\n%s", code, stderr, out)
+		}
+	}
+	for _, invalid := range []string{"bad", ""} {
+		code, _, stderr := runStart(nil, "job", "--prompt-file", prompt, "--dry-run", "--base-from", invalid)
+		if code != exitUsage {
+			t.Fatalf("잘못된 mode: code=%d stderr=%s", code, stderr)
+		}
+	}
+}

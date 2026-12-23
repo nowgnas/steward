@@ -164,9 +164,10 @@ const DefaultCooldownMinutes = 30
 
 // Config는 steward 설정이다. 경로 값은 절대 경로이거나 `~/`로 시작해야 한다.
 type Config struct {
-	StateDir    string `json:"stateDir,omitempty"`
-	WorktreeDir string `json:"worktreeDir,omitempty"`
-	MaxWorkers  int    `json:"maxWorkers,omitempty"`
+	WorktreeBase string `json:"worktreeBase,omitempty"`
+	StateDir     string `json:"stateDir,omitempty"`
+	WorktreeDir  string `json:"worktreeDir,omitempty"`
+	MaxWorkers   int    `json:"maxWorkers,omitempty"`
 	// AllowedTools는 관리 세션 hook이 추가로 허용할 도구 이름이다(워커 CLI에 넘기는 WorkerAllowedTools와 별개).
 	AllowedTools        []string `json:"allowedTools,omitempty"`
 	AllowedWritePaths   []string `json:"allowedWritePaths,omitempty"`
@@ -518,6 +519,12 @@ func LoadFile(path string) (Config, error) {
 // 상태 폴더는 STEWARD_STATE_DIR 환경 변수가 설정 파일 값보다 우선한다.
 // configPath는 이 설정 파일의 경로로, 쓰기 허용 루트와 겹치는지 검사하는 데 쓴다.
 func (c *Config) normalize(configPath string) error {
+	if c.WorktreeBase == "" {
+		c.WorktreeBase = "remote"
+	}
+	if c.WorktreeBase != "remote" && c.WorktreeBase != "local" {
+		return fmt.Errorf("worktreeBase는 remote 또는 local이어야 합니다: %q", c.WorktreeBase)
+	}
 	if c.MaxWorkers == 0 {
 		c.MaxWorkers = DefaultMaxWorkers
 	}

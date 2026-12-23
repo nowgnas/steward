@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,7 +19,7 @@ import (
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
-const workerStartUsage = "사용법: steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--dry-run]"
+const workerStartUsage = "사용법: steward worker start <slug> --prompt-file <notes/ 아래 경로> [--mode headless|terminal] [--base-from remote|local] [--dry-run]"
 
 // promptsDirName은 terminal 탭이 읽을 지시문 사본 폴더다(상태 폴더 아래, 관리 세션은 쓸 수 없는 곳).
 // headless 워커 출력 로그 경로는 status도 읽으므로 config.WorkerLogPath에 둔다.
@@ -26,6 +27,7 @@ const promptsDirName = "prompts"
 
 // startPlan은 worker start가 조립한 실행 계획이다.
 type startPlan struct {
+	baseFrom    string
 	w           state.Worker
 	model       string
 	modelSource string
@@ -60,6 +62,7 @@ func (a app) workerStart(args []string) int {
 	fs := newFlagSet("worker start")
 	promptFile := fs.String("prompt-file", "", "")
 	mode := fs.String("mode", worker.ModeHeadless, "")
+	baseFrom := fs.String("base-from", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -71,9 +74,21 @@ func (a app) workerStart(args []string) int {
 	if *mode != worker.ModeHeadless && *mode != worker.ModeTerminal {
 		return a.usage("--mode는 %s 또는 %s입니다: %q", worker.ModeHeadless, worker.ModeTerminal, *mode)
 	}
+	baseFromSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "base-from" {
+			baseFromSet = true
+		}
+	})
+	if baseFromSet && *baseFrom != "remote" && *baseFrom != "local" {
+		return a.usage("--base-from은 remote 또는 local이어야 합니다: %q", *baseFrom)
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return a.fail(err)
+	}
+	if baseFromSet {
+		cfg.WorktreeBase = *baseFrom
 	}
 	p, err := a.planStart(cfg, rest[0], *promptFile, *mode, *dryRun)
 	if err != nil {
@@ -102,7 +117,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if err != nil {
 		return startPlan{}, err
 	}
-	var p startPlan
+	p := startPlan{baseFrom: cfg.WorktreeBase}
 	found := false
 	for _, w := range list {
 		if w.Slug == slug {
@@ -325,6 +340,7 @@ func (a app) printPlan(p startPlan) {
 	fmt.Fprintf(a.stdout, "워커:     %s (%s)\n", p.w.Slug, p.w.CLI)
 	fmt.Fprintf(a.stdout, "모델:     %s (출처: %s)\n", p.model, p.modelSource)
 	fmt.Fprintf(a.stdout, "worktree: %s\n", p.w.Worktree)
+	fmt.Fprintf(a.stdout, "base-from: %s (기존 worktree의 생성 기준은 변경하지 않음)\n", p.baseFrom)
 	fmt.Fprintf(a.stdout, "지시문:   %s (%d바이트)\n", p.promptPath, len(p.prompt))
 	switch {
 	case p.sessionID != "":

@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -606,7 +607,10 @@ func TestCreateWarnsWhenBaseBehindOrigin(t *testing.T) {
 	run(t, repo, "update-ref", "refs/remotes/origin/main", run(t, repo, "rev-parse", "HEAD"))
 	run(t, repo, "reset", "-q", "--hard", old)
 
-	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	m, err := Open(context.Background(), Options{Repo: repo, StateDir: filepath.Join(t.TempDir(), "state"), BaseFrom: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	res, err := m.Create(context.Background(), "stale")
 	if err != nil {
 		t.Fatal(err)
@@ -887,5 +891,105 @@ func TestGitStatusIgnoresPlantedPrograms(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("worktree 변경 확인이 저장소 설정의 프로그램을 실행함")
+	}
+}
+
+// A clone stays behind while another checkout advances the bare origin.
+func remoteClone(t *testing.T) (repo, source, old, latest string) {
+	t.Helper()
+	source = newRepo(t, "main")
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	run(t, source, "clone", "--bare", source, bare)
+	repo = filepath.Join(t.TempDir(), "clone")
+	run(t, source, "clone", bare, repo)
+	old = run(t, repo, "rev-parse", "main")
+	commitIn(t, source, "remote.txt", "remote only\n")
+	latest = run(t, source, "rev-parse", "HEAD")
+	run(t, source, "push", bare, "main")
+	return
+}
+
+func TestCreateUsesLatestRemoteWithoutMovingMain(t *testing.T) {
+	repo, _, old, latest := remoteClone(t)
+	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+	res, err := m.Create(context.Background(), "remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.BaseRef != "origin/main" || !res.Fetched || len(res.Warnings) != 0 || res.BaseCommit != latest || run(t, res.Path, "rev-parse", "HEAD") != latest {
+		t.Fatalf("원격 최신 커밋 %s에서 시작해야 함: %+v", latest, res)
+	}
+	rec, ok, err := m.store.GetWorktree(m.MainRoot(), res.Branch)
+	if err != nil || !ok || rec.BaseRef != "origin/main" {
+		t.Fatalf("상태 기록: %+v %v", rec, err)
+	}
+	if got := run(t, repo, "rev-parse", "main"); got != old {
+		t.Fatalf("로컬 main 변경: %s", got)
+	}
+}
+
+func TestCreateRemoteFallback(t *testing.T) {
+	for _, scenario := range []string{"no-origin", "cached-origin", "local-only"} {
+		t.Run(scenario, func(t *testing.T) {
+			repo, _, old, latest := remoteClone(t)
+			wantRef := "origin/main"
+			switch scenario {
+			case "no-origin":
+				run(t, repo, "fetch", "origin")
+				run(t, repo, "remote", "remove", "origin")
+				run(t, repo, "update-ref", "refs/remotes/origin/main", latest)
+				wantRef = "main"
+			case "local-only":
+				run(t, repo, "update-ref", "-d", "refs/remotes/origin/main")
+				wantRef = "main"
+			}
+			if scenario != "no-origin" {
+				run(t, repo, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
+			}
+			m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
+			res, err := m.Create(context.Background(), "fallback")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.BaseCommit != old {
+				t.Fatalf("fallback commit: %+v", res)
+			}
+			wantWarnings := 1
+			if scenario == "no-origin" {
+				wantWarnings = 0
+			}
+			if len(res.Warnings) != wantWarnings {
+				t.Fatalf("warnings: %+v", res)
+			}
+			if wantWarnings > 0 && !strings.Contains(res.Warnings[0], "fetch") {
+				t.Fatalf("fetch 실패 이유 없음: %+v", res)
+			}
+			data, _ := json.Marshal(res)
+			var fields map[string]any
+			json.Unmarshal(data, &fields)
+			if fields["baseRef"] != wantRef || fields["fetched"] != false {
+				t.Fatalf("결과: %s", data)
+			}
+		})
+	}
+}
+
+func TestCreateRemoteFromLinkedWorktreeUsesMainConfig(t *testing.T) {
+	repo, _, old, latest := remoteClone(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	run(t, repo, "worktree", "add", "-b", "linked", linked, old)
+	run(t, repo, "config", "extensions.worktreeConfig", "true")
+	// This URL must never be used by Create's fetch.
+	run(t, linked, "config", "--worktree", "remote.origin.url", filepath.Join(t.TempDir(), "missing.git"))
+	m := newManager(t, linked, filepath.Join(t.TempDir(), "state"))
+	res, err := m.Create(context.Background(), "from-linked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Fetched || res.BaseCommit != latest || len(res.Warnings) != 0 {
+		t.Fatalf("메인 설정으로 fetch해야 함: %+v", res)
+	}
+	if got := run(t, repo, "rev-parse", "main"); got != old {
+		t.Fatalf("로컬 main 변경: %s", got)
 	}
 }

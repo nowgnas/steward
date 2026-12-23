@@ -183,3 +183,15 @@ func TestConcurrentPut(t *testing.T) {
 		t.Fatalf("동시 쓰기 유실: %d개 기록, want %d", len(list), n)
 	}
 }
+
+func TestReadWorktreeWithoutBaseRef(t *testing.T) {
+	dir := t.TempDir()
+	body := `{"version":1,"worktrees":[{"slug":"old","branch":"steward/old","path":"/tmp/wt/old","repoRoot":"/tmp/repo","base":"main","baseCommit":"abc","createdAt":"2026-01-01T00:00:00Z"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "worktrees.json"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok, err := Open(dir).GetWorktree("/tmp/repo", "steward/old")
+	if err != nil || !ok || rec.BaseCommit != "abc" || rec.BaseRef != "" {
+		t.Fatalf("기존 기록: %+v %v", rec, err)
+	}
+}
