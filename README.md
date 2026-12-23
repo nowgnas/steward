@@ -85,6 +85,7 @@ cd steward
 | --- | --- | --- |
 | `stateDir` | 위 규칙 | 상태 폴더. 관리 세션은 이 안의 `notes/`에만 쓸 수 있고 나머지(`worktrees.json` 등)는 `steward` 명령만 씁니다 |
 | `worktreeDir` | `../<repo>-wt` | worktree 상위 폴더 |
+| `worktreeBase` | `"remote"` | 생성 기준: `remote`(origin 최신 fetch) 또는 `local`(기존 로컬 우선). 다른 값은 설정 오류 |
 | `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4). `steward worker add`가 진행·에이전트 리뷰·사람 리뷰·막힘 개수로 적용합니다 |
 | `allowedTools` | 없음 | 관리 세션 hook이 추가로 허용할 도구 이름(워커 CLI에 넘기는 `workerAllowedTools`와 별개) |
 | `allowedWritePaths` | 없음 | hook이 추가로 쓰기를 허용할 폴더. 설정 폴더나 상태 폴더(메모 폴더 밖)를 덮으면 설정 오류 |
@@ -315,6 +316,7 @@ steward worker start fix-login --prompt-file ~/.local/state/steward/notes/fix-lo
 - **세션 id(claude·codex):** `workers.json`의 워커 `session`에 세션 id를 자동으로 남겨 `status` Sessions가 추정 없이 그 세션의 컨텍스트 사용량을 읽게 합니다. 바꾸는 값은 그 워커의 `session`과 갱신 시각뿐이고(상태·PID 등은 그대로), 그 사이 워커 기록이 지워졌으면 쓰지 않습니다. 기록 실패는 경고만 남기고 워커 실행·종료 코드에 영향을 주지 않습니다.
   - claude: 실행할 때마다 새 UUID v4를 만들어 `--session-id <uuid>`로 넘기고, headless는 워커 프로세스가 시작된 직후, terminal은 탭을 연 직후 기록합니다. `worker run`은 claude의 `--session-id` 값이 UUID가 아니면(경로·옵션 등) 사용법 오류(2)로 거부합니다.
   - codex: id를 지정하는 옵션이 없어, 실행 직전에 codex 세션 기록 루트의 rollout 목록을 찍어 두고 그 뒤에 생긴(수정 시각도 실행 시작 이후인) rollout 중 첫 줄 `session_meta.cwd`가 worktree인 파일의 `session_meta.id`를 기록합니다. 실행 전부터 있던 같은 worktree의 이전 rollout은 고르지 않습니다. headless는 워커가 도는 동안 0.5초마다 찾고 워커가 끝난 직후 한 번 더 확인합니다. terminal은 탭을 연 뒤 최대 8초만 찾고, 못 찾아도 실패가 아닙니다(`status`가 worktree 기준으로 추정).
+- **`--base-from remote|local`:** 설정 `worktreeBase`보다 우선하며 플래그를 지정한 경우에만 dry-run에 선택값을 표시합니다. `worker start`는 이미 생성·등록된 worktree를 실행하므로 기존 생성 기준은 변경하지 않습니다. 새 기준이 필요하면 `wt create --base-from`에서 선택하세요.
 - **`--dry-run`:** 워커를 실행하거나 파일을 쓰지 않고(`workers.json`의 세션 id도 쓰지 않음) 모델 출처, 넘길 세션 id(`세션:` 줄. codex는 실행 후 자동 기록 안내), 덧붙일 추가 쓰기 경로(`쓰기:` 줄, `workerWritableDirs`의 명령은 실행함)·git 쓰기 경로(`git:` 줄), 덧붙일 허용 도구와 출처(`tools:` 줄, 기본값 또는 설정. 넓은 설정 항목은 그 아래 `경고:` 줄), 조립된 명령만 출력합니다.
 
 ```text
@@ -489,6 +491,12 @@ steward wt clean --include-fresh --apply # 커밋 없이 끝난 작업(리포트
 
 - slug는 소문자·숫자·하이픈만 쓰고, 하이픈으로 시작할 수 없으며 63자 이하입니다.
 - 다른 worktree 안에서 실행해도 메인 저장소 기준 위치를 씁니다.
+- `wt create --base-from remote|local` > 설정 `worktreeBase` > 기본 `remote` 순서로 기준 모드를 선택합니다. 브랜치 이름은 `--base` > `origin/HEAD` > `main` > `master` 순서입니다.
+- `remote`는 메인 저장소에서만 `git fetch --no-tags --no-recurse-submodules origin +refs/heads/<base>:refs/remotes/origin/<base>`를 실행합니다(30초 제한, 터미널 인증 질문 없음). 성공하면 `origin/<base>`의 SHA에서 생성합니다. 실패하면 마지막 `origin/<base>`, 그것도 없으면 로컬 `<base>`를 쓰고 실패 이유를 경고합니다. `origin` 자체가 없으면 경고 없이 로컬 우선, 없으면 기존 `origin/<base>` 기준입니다. 로컬 브랜치와 메인 체크아웃은 갱신하지 않습니다.
+- `local`은 fetch 없이 로컬 `<base>` 우선, 없으면 기존 `origin/<base>`를 씁니다. 로컬이 마지막 원격 추적 ref보다 뒤처진 경고는 이 모드에서만 표시합니다.
+- 생성 결과는 기준 ref(`baseRef`), 커밋 SHA(`baseCommit`), fetch 성공 여부(`fetched`)를 텍스트·JSON으로 출력하며, 상태 기록에도 `baseRef`를 남깁니다. 기존 상태 파일도 읽습니다.
+- fetch는 메인 저장소 `.git/config`의 remote URL·credential helper를 사용합니다. 워커가 메인 `.git/config`에 쓸 수 없어야 한다는 전제이며, 이슈 #38의 3번 gitdir 검증과 관련됩니다.
+- fetch 실패 시에는 워커가 쓸 수 있는 refs 아래의 기존 `refs/remotes/origin/<base>`를 기준으로 사용하므로, 로컬 `refs/heads/<base>`와 같은 수준의 변조 위험이 남습니다.
 - `clean`은 아래를 **모두** 만족할 때만 삭제합니다.
   1. `steward/` 브랜치이고 메인 worktree가 아님
   2. 잠기지 않음(`git worktree lock`)

@@ -110,19 +110,19 @@ func TestWorkerStartSessionDryRun(t *testing.T) {
 		want []string
 	}{
 		{"claude headless", []string{"job2", "--prompt-file", prompt, "--dry-run"}, []string{
-			"세션:     " + testSessionID + " (--session-id로 지정, 실행하면 workers.json에 기록)\n",
+			"세션:      " + testSessionID + " (--session-id로 지정, 실행하면 workers.json에 기록)\n",
 			"--permission-mode acceptEdits --session-id " + testSessionID + " --allowedTools '",
 		}},
 		{"claude terminal", []string{"job2", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-			"세션:     " + testSessionID + " (",
+			"세션:      " + testSessionID + " (",
 			`-- claude --model claude-sonnet-5-5 "$(cat '`,
 			`.md')" --session-id ` + testSessionID + "\n",
 		}},
 		{"codex headless", []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
-			"세션:     실행 후 새 rollout의 session_meta.id를 찾아 workers.json에 자동 기록\n",
+			"세션:      실행 후 새 rollout의 session_meta.id를 찾아 workers.json에 자동 기록\n",
 		}},
 		{"codex terminal", []string{"job", "--prompt-file", prompt, "--mode", "terminal", "--dry-run"}, []string{
-			"세션:     실행 후 새 rollout의 session_meta.id를 찾아 workers.json에 자동 기록\n",
+			"세션:      실행 후 새 rollout의 session_meta.id를 찾아 workers.json에 자동 기록\n",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

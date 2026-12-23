@@ -23,6 +23,7 @@ type Worktree struct {
 	Path       string    `json:"path"`
 	RepoRoot   string    `json:"repoRoot"`
 	Base       string    `json:"base"`
+	BaseRef    string    `json:"baseRef,omitempty"`
 	BaseCommit string    `json:"baseCommit"`
 	CreatedAt  time.Time `json:"createdAt"`
 }

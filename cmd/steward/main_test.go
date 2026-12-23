@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1256,5 +1257,84 @@ func TestNotifyOnTransition(t *testing.T) {
 	_, stderr = run(fixedNow.Add(6*time.Minute), "worker", "update", "job", "--status", "review", "--force")
 	if !strings.Contains(stderr, "STEWARD_TEST_SLACK") {
 		t.Fatalf("변수 이름을 알려야 함: %q", stderr)
+	}
+}
+
+func TestWTBaseFromOverridesConfig(t *testing.T) {
+	wt, _ := workerEnv(t)
+	// Obtain the actual main root from the existing worktree's common git directory.
+	common, err := exec.Command("git", "-C", wt, "rev-parse", "--git-common-dir").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Dir(strings.TrimSpace(string(common)))
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	old := git("rev-parse", "main")
+	git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "new")
+	latest := git("rev-parse", "HEAD")
+	git("update-ref", "refs/remotes/origin/main", latest)
+	git("reset", "--hard", old)
+	git("remote", "add", "origin", filepath.Join(t.TempDir(), "missing.git"))
+	for i, tc := range []struct{ cfg, flag, want string }{
+		{"remote", "local", "main"},
+		{"local", "remote", "origin/main"},
+		{"local", "", "main"},
+		{"remote", "", "origin/main"},
+	} {
+		writeTestConfig(t, `{"worktreeBase":"`+tc.cfg+`"}`)
+		args := []string{"wt", "create", fmt.Sprintf("base-%d", i), "--repo", repo, "--json"}
+		if tc.flag != "" {
+			args = append(args, "--base-from", tc.flag)
+		}
+		code, out, stderr := runApp("", args...)
+		if code != exitOK {
+			t.Fatalf("code=%d: %s", code, stderr)
+		}
+		var result struct {
+			BaseRef, BaseCommit string
+			Fetched             bool
+			Warnings            []string
+		}
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatal(err)
+		}
+		wantCommit := old
+		if tc.want == "origin/main" {
+			wantCommit = latest
+		}
+		if len(result.Warnings) != 1 {
+			t.Fatalf("warnings: %s", out)
+		}
+		if result.BaseRef != tc.want || result.BaseCommit != wantCommit || result.Fetched {
+			t.Fatalf("result: %s", out)
+		}
+		args[2] = fmt.Sprintf("base-text-%d", i)
+		textArgs := make([]string, 0, len(args))
+		for _, arg := range args {
+			if arg != "--json" {
+				textArgs = append(textArgs, arg)
+			}
+		}
+		code, out, stderr = runApp("", textArgs...)
+		if code != exitOK {
+			t.Fatalf("text code=%d: %s", code, stderr)
+		}
+		if tc.want == "main" {
+			if !strings.Contains(out, "(local 모드)") || strings.Contains(out, "fetch:") {
+				t.Fatalf("local 텍스트 출력: %s", out)
+			}
+		} else if !strings.Contains(out, "fetch:  false") {
+			t.Fatalf("remote fallback 텍스트 출력: %s", out)
+		}
+	}
+	if code, _, _ := runApp("", "wt", "create", "invalid", "--repo", repo, "--base-from", "bad"); code != exitUsage {
+		t.Fatalf("invalid flag exit=%d", code)
 	}
 }
