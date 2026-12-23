@@ -365,7 +365,7 @@ func pathWords(p string) map[string]bool {
 }
 
 // Summary는 위험도 한 줄 요약이다. english가 참이면 status용 영어, 아니면 한국어다.
-// 예: "높음 (점수 13): CI·인프라 1개, hook 2개, 테스트 변경 없음"
+// 예: "높음 (점수 12): hook 2개, CI·인프라 1개, 테스트 변경 없음"
 func (r Risk) Summary(english bool) string {
 	parts := make([]string, 0, len(r.Reasons))
 	for _, reason := range r.Reasons {
