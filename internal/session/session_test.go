@@ -465,3 +465,71 @@ func TestCacheSkipsUnchangedFile(t *testing.T) {
 		t.Fatalf("nil 캐시도 읽어야 함: %+v %v", got, err)
 	}
 }
+
+// ResolvePending은 있는 경로는 Resolve와 같게, 아직 없는 경로는 root 아래인지만 판정하고 경로를 돌려주지 않는다.
+func TestResolvePending(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "sessions")
+	inside := filepath.Join(root, "2026", "a.jsonl")
+	if err := os.MkdirAll(filepath.Dir(inside), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inside, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "other", "b.jsonl")
+	if err := os.MkdirAll(filepath.Dir(outside), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// root 안에서 밖을 가리키는 링크
+	if err := os.Symlink(filepath.Join(base, "other"), filepath.Join(root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	rootLink := filepath.Join(base, "rootlink")
+	if err := os.Symlink(root, rootLink); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok, err := ResolvePending(root, inside); err != nil || !ok || got != inside {
+		t.Fatalf("있는 안쪽 경로 = %q %v %v", got, ok, err)
+	}
+	for _, p := range []string{
+		filepath.Join(root, "2026", "new.jsonl"),        // 아직 없는 파일
+		filepath.Join(root, "2027", "12", "new.jsonl"),  // 아직 없는 폴더 아래
+		filepath.Join(rootLink, "2026", "x", "n.jsonl"), // 링크를 거친 root 안
+	} {
+		if got, ok, err := ResolvePending(root, p); err != nil || ok || got != "" {
+			t.Fatalf("아직 없는 안쪽 경로 %s = %q %v %v", p, got, ok, err)
+		}
+	}
+	for _, p := range []string{
+		outside, // 있는 바깥 경로
+		filepath.Join(base, "other", "new.jsonl"),  // 아직 없는 바깥 경로
+		filepath.Join(root, "escape", "new.jsonl"), // 밖을 가리키는 링크 아래 새 파일
+		root + "/../other/new.jsonl",               // .. 로 빠져나감
+		root + "/escape/../new.jsonl",              // 밖을 가리키는 링크 뒤의 ..(어휘적으로는 root 안)
+		root + "/2026/../2026/new.jsonl",           // 아직 없는 경로의 ..는 모두 거부
+		root,                                       // root 자체
+		"relative/a.jsonl",
+	} {
+		if _, _, err := ResolvePending(root, p); !errors.Is(err, ErrOutsideRoot) {
+			t.Fatalf("바깥 경로 %s: err = %v", p, err)
+		}
+	}
+	if _, _, err := ResolvePending("", inside); !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("빈 root: %v", err)
+	}
+	// root가 아직 없어도(처음 실행) 그 아래의 새 경로는 안쪽으로, 밖은 바깥으로 본다.
+	if got, ok, err := ResolvePending(filepath.Join(base, "none"), filepath.Join(base, "none", "y", "a.jsonl")); err != nil || ok || got != "" {
+		t.Fatalf("없는 root 아래: %q %v %v", got, ok, err)
+	}
+	if _, _, err := ResolvePending(filepath.Join(base, "none"), filepath.Join(base, "other", "new.jsonl")); !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("없는 root 밖: %v", err)
+	}
+}

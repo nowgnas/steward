@@ -702,8 +702,9 @@ Codex의 전역 `~/.codex/hooks.json`에서 `SessionStart`와 `PostToolUse`가 `
 - `/path/to/steward`는 설치한 실행 파일 경로로 바꿉니다. hook은 현재 `~/.codex/hooks.json` 내용을 보존해 기존 이벤트 항목에 추가해야 합니다.
 - 등록 전용 hook이며 도구 실행을 막지 않습니다. 입력·설정·기록 오류에도 출력 없이 0으로 끝납니다.
 - 활성 steward 워커 세션은 manager로 중복 등록하지 않습니다. transcript는 설정의 `sessionLogRoots.codex` 아래인지 확인한 뒤에만 기록합니다.
+- 세션 시작 때 `transcript_path`가 비었거나(null 포함) rollout 파일이 아직 없으면, 기록 경로 없이 세션만 등록해 context는 `unknown`으로 보입니다. 아직 없는 경로는 가장 가까운 실재 상위 폴더 기준으로 `sessionLogRoots.codex` 아래인지만 확인하고 저장하지 않습니다(`..` 구간이 있으면 거부). 이후 hook(도구 사용 뒤)에서 파일이 확인되면 그때 경로를 기록하고 context가 채워집니다. 한 번 기록된 경로는 뒤에 빈 값이 오거나 파일이 잠시 보이지 않아도 지우지 않습니다. 루트 밖 경로를 받으면(파일이 있든 없든) 세션을 등록하지 않습니다.
 - Codex transcript 형식은 안정 인터페이스가 아니므로, Codex가 사용량 정보를 기록하지 않는 버전에서는 세션은 보여도 context 값이 비어 있을 수 있습니다.
-- hook을 추가한 뒤 Codex 세션을 다시 시작해야 설정이 적용됩니다. 시작한 직후에는 Sessions 칸에 manager 행이 나타나고, hook이 전달한 transcript 사용량을 읽을 수 있으면 context도 표시됩니다.
+- hook을 추가한 뒤 Codex 세션을 다시 시작해야 설정이 적용됩니다. 시작한 직후에는 Sessions 칸에 manager 행이 나타나고(rollout 파일이 아직 없으면 context는 `unknown`), hook이 전달한 transcript 사용량을 읽을 수 있으면 context도 표시됩니다.
 
 스킬은 `scripts/install.sh`가 `skills/cos/SKILL.md`를 Claude Code 스킬 폴더 `~/.claude/skills/cos/`에 설치합니다(스킬 이름 `cos`).
 

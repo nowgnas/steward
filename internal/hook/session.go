@@ -101,15 +101,34 @@ func touchCodexSession(cfg config.Config, raw []byte, now time.Time) {
 	if json.Unmarshal(raw, &in) != nil || !session.SafeID(in.SessionID) || workerSession(cfg, in) {
 		return
 	}
-	transcript, err := session.Resolve(cfg.SessionLogRoot(config.CLICodex), in.TranscriptPath)
-	if err != nil {
-		return
+	// SessionStart 때는 transcript 경로가 비었거나 rollout 파일이 아직 없을 수 있다. 그때는 기록 경로 없이 등록해
+	// status가 context를 모름으로 보이게 하고, 다음 hook(PostToolUse)에서 파일이 생기면 경로를 채운다
+	// (경로가 바뀌면 TouchSession이 60초 스로틀과 관계없이 다시 쓴다). 루트 밖 경로를 받으면 등록하지 않는다.
+	transcript := ""
+	if in.TranscriptPath != "" {
+		real, _, err := session.ResolvePending(cfg.SessionLogRoot(config.CLICodex), in.TranscriptPath)
+		if err != nil {
+			return
+		}
+		transcript = real
+	}
+	st := state.Open(cfg.StateDir)
+	if transcript == "" {
+		// 이미 기록된 경로는 빈 값으로 지우지 않는다(이벤트마다 값이 다르거나 파일이 잠시 안 보일 수 있음).
+		if list, err := st.ListSessions(); err == nil {
+			for _, cur := range list {
+				if cur.ID == in.SessionID && cur.CLI == config.CLICodex && cur.TranscriptPath != "" {
+					transcript = cur.TranscriptPath
+					break
+				}
+			}
+		}
 	}
 	cwd := ""
 	if filepath.IsAbs(in.Cwd) {
 		cwd = filepath.Clean(in.Cwd)
 	}
-	_, _ = state.Open(cfg.StateDir).TouchSession(state.Session{
+	_, _ = st.TouchSession(state.Session{
 		ID: in.SessionID, Role: state.SessionRoleManager, CLI: config.CLICodex, TranscriptPath: transcript, Cwd: cwd,
 	}, now)
 }
