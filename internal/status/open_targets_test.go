@@ -112,8 +112,69 @@ func TestIDEMenuTargets(t *testing.T) {
 	}
 	m.handle(keyEnter)
 	for h := 1; h <= 5; h++ {
-		if got := m.lines(h, 0); len(got) > h {
-			t.Errorf("높이 %d: %q", h, got)
+		if got := m.lines(h, 0); len(got) > h || !containsLine(got, "Cannot open nowt: no worktree recorded") {
+			t.Errorf("높이 %d: 높이를 넘거나 이유가 안 보임 %q", h, got)
 		}
+	}
+}
+
+// TestIDEMenuReasonFillsScreen은 항목이 화면을 채워도 열 수 없는 이유가 보이고, 자리가 없는 낮은 화면에서는
+// 이번 한 번만 안내 줄 대신 보이는지 본다.
+func TestIDEMenuReasonFillsScreen(t *testing.T) {
+	var many []OpenTarget
+	for i := 0; i < 10; i++ {
+		many = append(many, OpenTarget{Slug: string(rune('a' + i)), Path: "/wt", Status: "done", Unavailable: unavailableMissing})
+	}
+	for h := 1; h <= 12; h++ {
+		m := &ideMenu{targets: many, ides: IDEs}
+		m.handle(keyEnd)
+		m.handle(keyEnter)
+		got := m.lines(h, 0)
+		if len(got) > h || !containsLine(got, "Cannot open j: worktree folder is gone") {
+			t.Fatalf("높이 %d: %q", h, got)
+		}
+		if h >= 2 && !strings.HasPrefix(got[len(got)-1], "Cannot open") && !strings.Contains(got[len(got)-1], menuHint) {
+			t.Fatalf("높이 %d: 마지막 줄 = %q", h, got[len(got)-1])
+		}
+		if h >= 5 && (!strings.Contains(got[len(got)-1], menuHint) || got[len(got)-2] != "Cannot open j: worktree folder is gone") {
+			t.Fatalf("높이 %d: 이유와 안내가 함께 보여야 함 %q", h, got)
+		}
+		if h >= 2 && !containsLine(got, "> j  done  /wt (worktree folder is gone)") {
+			t.Fatalf("높이 %d: 고른 항목이 안 보임 %q", h, got)
+		}
+		// 다음 키에서 이유가 지워지고 안내 줄이 돌아온다.
+		m.handle(keyUp)
+		if got := m.lines(h, 0); h >= 2 && !strings.Contains(got[len(got)-1], menuHint) {
+			t.Fatalf("높이 %d: 안내 줄이 돌아와야 함 %q", h, got)
+		}
+	}
+}
+
+// TestIDEMenuNarrowReason은 좁은 폭에서 열 수 없는 이유가 잘리지 않고, 저장소·상태 칸을 차례로 빼는지 본다.
+func TestIDEMenuNarrowReason(t *testing.T) {
+	targets := []OpenTarget{
+		{Slug: "impl + impl-review", Path: "/long/path/to/wt/impl", Status: "running·reviewing", Repo: "app"},
+		{Slug: "gone", Path: "/long/path/to/wt/gone", Status: "done", Repo: "app", Unavailable: unavailableMissing},
+	}
+	for _, w := range []int{100, 70, 60, 50} {
+		m := &ideMenu{targets: targets, ides: IDEs}
+		got := m.lines(0, w)
+		line := got[3]
+		if DisplayWidth(line) > w || !strings.HasSuffix(line, "(worktree folder is gone)") {
+			t.Fatalf("폭 %d: 이유가 잘림 %q", w, line)
+		}
+	}
+	m := &ideMenu{targets: targets, ides: IDEs}
+	for w, want := range map[int]string{
+		100: "  gone                done               app  /long/path/to/wt/gone (worktree folder is gone)",
+		80:  "  gone                done               app  …wt/gone (worktree folder is gone)",
+		70:  "  gone                done               (worktree folder is gone)",
+	} {
+		if got := m.lines(0, w)[3]; got != want {
+			t.Fatalf("폭 %d = %q", w, got)
+		}
+	}
+	if got := m.lines(0, 50)[3]; got != "  gone                (worktree folder is gone)" {
+		t.Fatalf("좁은 폭은 저장소·상태 칸을 빼야 함 = %q", got)
 	}
 }

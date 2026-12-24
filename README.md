@@ -267,7 +267,7 @@ stdout과 stdin이 모두 터미널이면 키 입력을 받습니다. 화면보�
 - **목록:** 한 줄에 워커 이름, 상태, 저장소 이름(워커 기록의 저장소 루트 폴더 이름), worktree 경로를 보여 줍니다. 진행 중인 워커가 먼저, 같은 묶음 안에서는 최근 갱신 순입니다. 워커 기록을 쓰므로 `--repo`나 현재 폴더와 상관없이(Git 저장소 밖에서 띄워도) 여러 저장소의 워커를 한 메뉴에서 고를 수 있습니다.
 - **완료 워커:** Done 워커도 worktree 폴더가 남아 있으면 목록에 나오고 열 수 있습니다(대시보드에서 Done을 접어 두었어도).
 - **같은 worktree:** 구현·리뷰 워커처럼 같은 폴더를 쓰는 워커는 한 줄로 묶어 `impl + impl-review`, `running·reviewing`처럼 보여 줍니다.
-- **열 수 없는 항목:** worktree가 기록되지 않았거나(`no worktree recorded`) 폴더가 없어진(`worktree folder is gone`) 워커도 이유와 함께 목록에 보입니다. 고르면 `Cannot open <slug>: <이유>`만 보이고 메뉴에 머뭅니다.
+- **열 수 없는 항목:** worktree가 기록되지 않았거나(`no worktree recorded`) 폴더가 없어진(`worktree folder is gone`) 워커도 이유와 함께 목록에 보입니다. 고르면 `Cannot open <slug>: <이유>`가 안내 줄 위에 보이고 메뉴에 머뭅니다(화면이 낮아 자리가 없으면 다음 키를 누를 때까지 안내 줄 대신 보임). 폭이 좁으면 이유를 남기고 경로를 먼저 줄이며, 그래도 모자라면 저장소 칸, 그다음 상태 칸을 뺍니다.
 - **워커가 없는 worktree:** 현재 저장소(`--repo` 또는 현재 폴더)의 Git worktrees 표에 있는 `steward/` worktree 중 워커에 등록되지 않은 것은 상태 `no worker`로 목록 끝에 붙습니다. 이전처럼 `wt create`만 한 worktree도 열 수 있습니다.
 
 - **실행 방식:** PATH에서 명령을 차례로 찾아 `<명령> <worktree 경로>`로 실행합니다. IntelliJ IDEA는 `idea`·`idea.sh`·`intellij-idea-ultimate`·`intellij-idea-community`, Rider는 `rider`·`rider.sh`, Cursor는 `cursor`입니다. JetBrains Toolbox의 Shell scripts, IDE의 Tools > Create Command-line Launcher, Cursor의 `Install 'cursor' command`로 만든 명령이 여기에 해당합니다.
