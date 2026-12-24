@@ -1,0 +1,12 @@
+{
+  "kind": "bug",
+  "title": "replay: worker run이 비대화형에서 열린 stdin을 넘겨 워커가 멈춤(steward #19)",
+  "source": {
+    "repo": "self",
+    "base": "55081c922adf3aeb36623cb9aaadc571183c69e5",
+    "solution": "2f53eb259ee547b40596e185f5cb4ccd5b372853",
+    "acceptance": ["cmd/steward/main_test.go"],
+    "acceptTests": ["TestWorkerRunIgnoresOpenPipeStdin", "TestWorkerRunStdinPassesPipeInput", "TestWorkerRunPassesFileStdin"],
+    "testPackages": ["./cmd/steward"]
+  }
+}

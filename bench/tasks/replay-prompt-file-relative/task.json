@@ -1,0 +1,12 @@
+{
+  "kind": "bug",
+  "title": "replay: worker start --prompt-file 상대 경로를 notes 폴더 기준으로 풀기(steward #39)",
+  "source": {
+    "repo": "self",
+    "base": "dea3f94c5a70ad768ab51acd59b02b303aaa7d34",
+    "solution": "1db8f4c43af50c57071f3c07a0f0f08d2bdbba73",
+    "acceptance": ["internal/worker/start_test.go", "cmd/steward/start_cmd_test.go"],
+    "acceptTests": ["TestReadPromptPaths", "TestReadPromptErrorHint", "TestWorkerStartPromptPaths"],
+    "testPackages": ["./internal/worker", "./cmd/steward"]
+  }
+}

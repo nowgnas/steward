@@ -1,0 +1,27 @@
+{
+  "kind": "feature",
+  "title": "replay: 워커 worktree 생성 기준을 원격 최신으로(worktreeBase, --base-from)",
+  "source": {
+    "repo": "self",
+    "base": "338a33651bc42270af0439e785ab0e9c5c94d674",
+    "solution": "049cd15f27eba4024a9464ae279e3e8970df0c22",
+    "acceptance": [
+      "cmd/steward/main_test.go",
+      "cmd/steward/start_cmd_test.go",
+      "internal/config/config_test.go",
+      "internal/state/state_test.go",
+      "internal/worktree/worktree_test.go"
+    ],
+    "acceptTests": [
+      "TestWTBaseFromOverridesConfig",
+      "TestWorkerStartBaseFrom",
+      "TestWorktreeBaseConfig",
+      "TestReadWorktreeWithoutBaseRef",
+      "TestCreateUsesLatestRemoteWithoutMovingMain",
+      "TestCreateRemoteFallback",
+      "TestCreateRemoteFromLinkedWorktreeUsesMainConfig",
+      "TestRunGitWaitDelay"
+    ],
+    "testPackages": ["./internal/worktree", "./internal/config", "./internal/state", "./cmd/steward"]
+  }
+}

@@ -137,22 +137,36 @@ func gradeCode(t Task, workspace, scratch string, g Grade) (Grade, error) {
 	if err := overlay(t, "acceptance", scratch); err != nil {
 		return g, err
 	}
-	res := goTest(scratch)
+	var pkgs []string
+	if t.Source != nil {
+		pkgs = t.Source.TestPackages
+	}
+	res := goTest(scratch, pkgs)
 	g.TestsPass = res.ok
-	g.AcceptancePassed, g.AcceptanceFailed = res.count("TestAccept")
+	if t.Source != nil {
+		// replay 과제: PR이 더한 테스트(acceptTests)가 모두 통과해야 한다. 돌지 않은 테스트(빌드 실패 등)는 실패로 센다.
+		g.AcceptancePassed, g.AcceptanceFailed = res.countNamed(t.Source.AcceptTests)
+	} else {
+		g.AcceptancePassed, g.AcceptanceFailed = res.count("TestAccept")
+	}
 	if !res.ok && res.buildFailed {
 		g.Notes = append(g.Notes, "수용 테스트를 덮어쓴 뒤 빌드 실패")
+	}
+	g.Pass = g.TestsPass && g.AcceptanceFailed == 0 && g.AcceptancePassed > 0
+	if _, err := os.Stat(t.OverlayDir("hidden")); t.Source != nil && err != nil {
+		// hidden/이 없는 replay 과제는 숨긴 테스트를 따로 돌리지 않는다.
+		g.HiddenPass = g.TestsPass
+		return g, nil
 	}
 	if err := overlay(t, "hidden", scratch); err != nil {
 		return g, err
 	}
-	hidden := goTest(scratch)
+	hidden := goTest(scratch, pkgs)
 	g.HiddenPass = hidden.ok
 	_, g.HiddenFailed = hidden.count("TestHidden")
 	if !hidden.ok && g.HiddenFailed == 0 {
 		g.HiddenFailed = 1 // 빌드 실패 등으로 테스트 이름을 못 셈
 	}
-	g.Pass = g.TestsPass && g.AcceptanceFailed == 0 && g.AcceptancePassed > 0
 	return g, nil
 }
 
@@ -178,14 +192,29 @@ func (r testResult) count(prefix string) (pass, fail int) {
 	return pass, fail
 }
 
+// countNamed는 names 테스트(최상위) 중 통과한 수와 나머지(실패·돌지 않음) 수다.
+func (r testResult) countNamed(names []string) (pass, fail int) {
+	for _, n := range names {
+		if r.passed[n] && !r.failed[n] {
+			pass++
+		} else {
+			fail++
+		}
+	}
+	return pass, fail
+}
+
 // GoTestTimeout은 채점 때 go test 한 번의 시간 제한이다.
 var GoTestTimeout = 5 * time.Minute
 
-// goTest는 dir에서 go test -json ./...를 실행해 테스트별 결과를 모은다(작업 공간 설정은 끔).
-func goTest(dir string) testResult {
+// goTest는 dir에서 go test -json <pkgs>(비면 ./...)를 실행해 테스트별 결과를 모은다(작업 공간 설정은 끔).
+func goTest(dir string, pkgs []string) testResult {
 	ctx, cancel := context.WithTimeout(context.Background(), GoTestTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "test", "-count=1", "-json", "./...")
+	if len(pkgs) == 0 {
+		pkgs = []string{"./..."}
+	}
+	cmd := exec.CommandContext(ctx, "go", append([]string{"test", "-count=1", "-json"}, pkgs...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod", "GOTOOLCHAIN=local")
 	var out bytes.Buffer

@@ -59,10 +59,11 @@ func TestRunSessionFake(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go 없음")
 	}
-	tasks, err := LoadTasks(tasksDir)
+	all, err := LoadTasks(tasksDir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	tasks := fixtureTasks(all) // replay 과제는 TestReplayRunFake가 따로 본다
 	abs, _ := filepath.Abs(tasksDir)
 	bin := t.TempDir()
 	// 해답 폴더를 작업 폴더에 덮어쓴다. 답변 과제는 output.md를 평문으로, 코드 과제는 claude JSON 한 객체를 낸다.

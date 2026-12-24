@@ -54,6 +54,92 @@ func (d Defect) Found(text string) bool {
 	return false
 }
 
+// Source는 replay 과제(#45)의 시작점과 기준 해답이다. 예제 저장소 대신 실제 저장소의 지난 작업(머지된 PR 하나)을
+// 다시 풀게 한다. 작업 폴더는 Base 커밋의 파일만 받는다(이력 없음). 기준 해답은 Base..Solution 변경이다.
+//
+//	repo          "self"(bench 폴더가 든 저장소) 또는 로컬 저장소의 절대 경로(~ 허용). 네트워크는 쓰지 않는다
+//	base          시작점 커밋(PR의 부모, 전체 SHA)
+//	solution      기준 해답 커밋(PR 머지 결과, 전체 SHA)
+//	acceptance    채점 때 Solution 시점 내용으로 덮어쓸 테스트 파일(저장소 루트 기준 경로, _test.go)
+//	acceptTests   수용 테스트로 볼 테스트 함수 이름(PR이 더한 테스트). 모두 통과해야 통과
+//	testPackages  채점 때 go test에 넘길 패키지(기본 ./...). 오래 걸리거나 환경을 타는 패키지를 뺄 때 쓴다
+type Source struct {
+	Repo         string   `json:"repo"`
+	Base         string   `json:"base"`
+	Solution     string   `json:"solution"`
+	Acceptance   []string `json:"acceptance"`
+	AcceptTests  []string `json:"acceptTests"`
+	TestPackages []string `json:"testPackages,omitempty"`
+
+	repoPath string
+}
+
+// RepoPath는 Repo를 푼 로컬 저장소 경로다.
+func (s *Source) RepoPath() string { return s.repoPath }
+
+var (
+	shaPattern      = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	testNamePattern = regexp.MustCompile(`^Test[A-Za-z0-9_]*$`)
+)
+
+// checkSource는 replay 과제의 source 형식을 확인하고 저장소 경로를 푼다. tasksDir는 "self"를 풀 때 쓴다.
+func checkSource(s *Source, tasksDir string) error {
+	if !shaPattern.MatchString(s.Base) || !shaPattern.MatchString(s.Solution) {
+		return errors.New("source.base·source.solution은 40자리 커밋 SHA여야 합니다")
+	}
+	if len(s.Acceptance) == 0 || len(s.AcceptTests) == 0 {
+		return errors.New("source.acceptance와 source.acceptTests가 필요합니다")
+	}
+	for _, p := range s.Acceptance {
+		if !cleanRelPath(p) || !strings.HasSuffix(p, "_test.go") {
+			return fmt.Errorf("source.acceptance %q는 저장소 루트 기준 _test.go 경로여야 합니다", p)
+		}
+	}
+	for _, n := range s.AcceptTests {
+		if !testNamePattern.MatchString(n) {
+			return fmt.Errorf("source.acceptTests %q는 테스트 함수 이름이어야 합니다", n)
+		}
+	}
+	for _, p := range s.TestPackages {
+		rel, ok := strings.CutPrefix(p, "./")
+		if p != "./..." && (!ok || !cleanRelPath(strings.TrimSuffix(rel, "/..."))) {
+			return fmt.Errorf("source.testPackages %q는 ./로 시작하는 패키지 경로여야 합니다", p)
+		}
+	}
+	switch {
+	case s.Repo == "self":
+		out, err := git(tasksDir, "rev-parse", "--show-toplevel")
+		if err != nil {
+			return fmt.Errorf("source.repo self: bench 폴더가 git 저장소 안에 있어야 합니다: %w", err)
+		}
+		s.repoPath = strings.TrimSpace(out)
+	case strings.HasPrefix(s.Repo, "~/"):
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		s.repoPath = filepath.Join(home, s.Repo[2:])
+	case filepath.IsAbs(s.Repo):
+		s.repoPath = filepath.Clean(s.Repo)
+	default:
+		return errors.New(`source.repo는 "self"나 로컬 저장소의 절대 경로여야 합니다(URL은 받지 않음, 미리 클론해 두세요)`)
+	}
+	return nil
+}
+
+// cleanRelPath는 p가 "..", 절대 경로, 역슬래시 없이 정리된 상대 경로인지 본다.
+func cleanRelPath(p string) bool {
+	if p == "" || filepath.IsAbs(p) || strings.Contains(p, `\`) || filepath.Clean(p) != p {
+		return false
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == ".." || part == "." || part == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // Task는 과제 하나다. bench/tasks/<id>/ 폴더 구조:
 //
 //	task.json     {"kind", "title", "defects"(review만)}
@@ -62,11 +148,15 @@ func (d Defect) Found(text string) bool {
 //	acceptance/   (코드 과제) 채점 때 덮어쓸 수용 테스트. 테스트 이름은 TestAccept로 시작
 //	hidden/       (코드 과제) 채점 때 덮어쓸 숨긴 테스트. 수용 테스트 밖 결함을 본다. 이름은 TestHidden으로 시작
 //	solution/     기준 해답. 코드 과제는 덮어쓸 파일, 리뷰·모호 과제는 output.md(기대 답변 예시)
+//
+// replay 과제(task.json에 source)는 예제 저장소 대신 source의 저장소·커밋에서 시작하고, acceptance/·solution/
+// 폴더 없이 source가 가리키는 커밋에서 수용 테스트와 기준 해답을 꺼낸다. hidden/은 선택이다.
 type Task struct {
 	ID      string   `json:"-"`
 	Kind    string   `json:"kind"`
 	Title   string   `json:"title"`
 	Defects []Defect `json:"defects,omitempty"`
+	Source  *Source  `json:"source,omitempty"`
 
 	Dir    string `json:"-"`
 	Prompt string `json:"-"`
@@ -130,6 +220,21 @@ func loadTask(dir string) (Task, error) {
 		return err == nil && fi.IsDir()
 	}
 	switch {
+	case t.Source != nil:
+		if t.Kind != KindBug && t.Kind != KindFeature {
+			return Task{}, errors.New("source(replay 과제)는 bug·feature 과제에만 씁니다")
+		}
+		if has("acceptance") || has("solution") || has("setup") || len(t.Defects) > 0 {
+			return Task{}, errors.New("replay 과제는 acceptance/·solution/·setup/·defects 없이 source로 채점합니다")
+		}
+		if has("hidden") {
+			if err := checkTestNames(t.OverlayDir("hidden"), "TestHidden"); err != nil {
+				return Task{}, err
+			}
+		}
+		if err := checkSource(t.Source, filepath.Dir(dir)); err != nil {
+			return Task{}, err
+		}
 	case CodeKind(t.Kind):
 		if !has("acceptance") || !has("hidden") || !has("solution") {
 			return Task{}, errors.New("코드 과제에는 acceptance/·hidden/·solution/이 필요합니다")
