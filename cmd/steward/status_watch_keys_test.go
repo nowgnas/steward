@@ -214,3 +214,85 @@ func TestStatusWatchOpenIDE(t *testing.T) {
 		t.Fatalf("q로 0이어야 함: %d %s", code, errb.String())
 	}
 }
+
+// TestStatusWatchOpenWorkerOtherRepo는 이슈 #81 수용 기준을 명령 단위로 확인한다: --repo로 고른 저장소와 다른
+// 저장소에 있는 완료 워커의 worktree도, Git 저장소 밖에서 띄워도, o 메뉴에 상태·저장소 이름과 함께 보이고 그 폴더를 열 수 있다.
+func TestStatusWatchOpenWorkerOtherRepo(t *testing.T) {
+	isolate(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	base := t.TempDir()
+	here, other := filepath.Join(base, "here"), filepath.Join(base, "other")
+	for _, repo := range []string{here, other} {
+		for _, args := range [][]string{
+			{"init", "-q", "-b", "main", repo},
+			{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"},
+		} {
+			if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+	}
+	code, out, stderr := runApp("", "wt", "create", "far", "--repo", other, "--json")
+	if code != exitOK {
+		t.Fatalf("wt create: %d %s", code, stderr)
+	}
+	var wt struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &wt); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"worker", "add", "far", "--cli", "claude", "--worktree", wt.Path},
+		{"worker", "update", "far", "--status", "done"},
+	} {
+		if code, _, stderr := runApp("", args...); code != exitOK {
+			t.Fatalf("%v: %d %s", args, code, stderr)
+		}
+	}
+
+	// 저장소 안(here)과 Git 저장소가 아닌 폴더(plain) 양쪽에서 같은 메뉴가 나와야 한다.
+	plain := filepath.Join(base, "plain")
+	if err := os.Mkdir(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{here, plain} {
+		keysR, keysW := io.Pipe()
+		t.Cleanup(func() { keysW.Close() })
+		var stdout lockedBuffer
+		var errb bytes.Buffer
+		a := statusApp(fixedNow, &stdout, &errb)
+		a.tty = func(io.Writer) bool { return true }
+		a.watchInput = keysR
+		a.termHeight = func() int { return 60 }
+		opened := make(chan string, 1)
+		a.openIDE = func(ide status.IDE, path string) error {
+			opened <- ide.Name + " " + path
+			return nil
+		}
+		done := make(chan int, 1)
+		go func() {
+			done <- a.run([]string{"status", "-w", "--interval", "20ms", "--no-color", "--width", "160", "--repo", dir})
+		}()
+		waitFor(t, func() bool { return strings.Contains(screenAfter(stdout.String()), "o open in IDE") }, "o 안내")
+		keysW.Write([]byte("o"))
+		waitFor(t, func() bool {
+			s := screenAfter(stdout.String())
+			return strings.Contains(s, "choose a worktree") && strings.Contains(s, "> far  done  other  ")
+		}, "다른 저장소의 완료 워커")
+		keysW.Write([]byte("\r\r"))
+		select {
+		case got := <-opened:
+			if got != "IntelliJ IDEA "+wt.Path {
+				t.Fatalf("연 요청 = %q, 기대 %s", got, wt.Path)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("IDE를 열지 않음")
+		}
+		keysW.Write([]byte("q"))
+		if code := waitExit(t, done); code != exitOK {
+			t.Fatalf("q로 0이어야 함: %d %s", code, errb.String())
+		}
+	}
+}

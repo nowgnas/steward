@@ -128,6 +128,7 @@ type Worker struct {
 	Model          string    `json:"model,omitempty"`
 	Branch         string    `json:"branch,omitempty"`
 	Worktree       string    `json:"worktree,omitempty"`
+	RepoRoot       string    `json:"repoRoot,omitempty"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 	ElapsedSeconds int64     `json:"elapsedSeconds"`
@@ -336,7 +337,7 @@ func (s *Snapshot) addError(what string, err error) {
 
 func workerView(w state.Worker, now time.Time, staleIdle time.Duration, alive func(int) bool) Worker {
 	v := Worker{
-		Slug: w.Slug, Status: w.Status, CLI: w.CLI, Model: w.Model, Branch: w.Branch, Worktree: w.Worktree,
+		Slug: w.Slug, Status: w.Status, CLI: w.CLI, Model: w.Model, Branch: w.Branch, Worktree: w.Worktree, RepoRoot: w.RepoRoot,
 		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt, PID: w.PID,
 		ElapsedSeconds: nonNegative(now.Sub(w.CreatedAt)), IdleSeconds: nonNegative(now.Sub(w.UpdatedAt)),
 	}
