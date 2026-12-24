@@ -846,7 +846,7 @@ skills/cos/         Chief of Staff 스킬(설치 이름 cos, 토큰 절감 규�
 routing.md          배정표(사람이 읽는 기준)
 scripts/install.sh  macOS·Linux 설치(steward + steward-open + cos 스킬, --dry-run 지원)
 scripts/steward-open  관리 세션·대시보드·워커를 새 터미널 탭으로 여는 zsh 도우미(설정 terminal)
-docs/               설정 문서
+docs/               설정·CI·공통 규약 문서
 ```
 
 ## 원칙
@@ -854,6 +854,8 @@ docs/               설정 문서
 - 외부 의존성을 추가하지 않습니다.
 - 비공개 코드·비밀값은 로컬 밖으로 옮기지 않습니다.
 - 변경은 PR과 merge commit으로만 반영합니다.
+
+레포 구조·CLI·경로·종료 코드·협업 규칙 등 공통 규약은 [`docs/conventions.md`](docs/conventions.md)에 모아 두었습니다.
 
 ## 계획
 
