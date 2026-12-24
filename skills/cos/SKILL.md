@@ -13,7 +13,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 ## 할 수 있는 것
 
 - 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`·`branch`·`tag` 목록·`worktree list`·`remote` 이름 목록)는 평범한 형태 그대로 쓴다. 워커가 설정을 심었을 수 있는 저장소에서 외부 프로그램을 끈 채로 보려면 `steward git <하위 명령> [인자]`를 쓴다(예: `steward git status --short`). 쓰기·위험 작업(commit·push·reset 등과 임의 `-c`, `--output`, `--ext-diff`·`--textconv`·`--show-signature`)은 승인 대상이다.
-- 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format`, `steward wt create|list|clean`, `steward repos [--json]`, `steward status [--compact|--json]`, 설정 `managerCommands`로 허용한 명령(첫 인자가 그 항목의 하위 명령일 때만)
+- 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|list|stale|remove`, `steward review record|check|format|risk`, `steward wt create|list|clean`, `steward repos [--json]`, `steward status [--compact|--json]`, 설정 `managerCommands`로 허용한 명령(첫 인자가 그 항목의 하위 명령일 때만)
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다
 
 ## 흐름
@@ -130,11 +130,30 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 보고는 세 가지일 때만, 짧게 한다.
 
-- **완료**: 무엇이 끝났는지, PR 링크, 검증 결과 한 줄
+- **완료**: 아래 "완료 보고 칸"대로 쓴다
 - **승인 필요**: 결정할 내용과 선택지, 추천안
 - **막힘**: 무엇이 막혔는지, 필요한 것
 
 진행 중 경과는 묻기 전에는 보고하지 않는다.
+
+### 완료 보고 칸
+
+완료 보고는 매번 같은 칸을 같은 순서로 쓴다. 칸마다 한두 줄이고, 해당 내용이 없으면 칸을 빼지 말고 `없음`이라고 쓴다(빈 칸과 빠뜨린 칸을 구분하려는 것).
+
+```
+**완료: <slug> — <한 줄 요약>** (<PR 링크 또는 "PR 없음: 이유">)
+- 무엇을·왜: <바꾼 것>, <바꾼 이유(요청·이슈 번호)>
+- 전과 후: 전: <이전 동작> / 후: <바뀐 동작>
+- 검증: <실행한 명령과 결과>, 근거: <worktree 변경·테스트 확인, status의 check: 줄>
+- 사람이 볼 것: <사람이 직접 확인해야 할 항목, 없으면 없음>
+- 위험도: <low|medium|high|unknown> (<이유>)
+```
+
+- **전과 후**는 사용자가 보는 동작으로 쓴다(코드 구조 설명이 아니라 명령 출력·화면·동작 차이). 동작 변화가 없는 작업(리팩터링·문서)은 "동작 변화 없음"과 무엇이 달라졌는지 쓴다.
+- **검증**은 관리 세션이 직접 확인한 것과 워커의 주장을 구분한다. 워커 결과 줄(`done`)만 있고 확인하지 못했으면 "워커 보고만 있음, 확인 못 함"이라고 쓴다. 대신 검증했으면 `worker intervene`에 남긴 것과 같은 명령을 적는다.
+- **사람이 볼 것**은 에이전트가 확인할 수 없거나 사람이 판단해야 하는 것만 추린다: 실제 환경에서만 볼 수 있는 동작, 바뀐 설정·권한·외부 연동, 리뷰의 "개선할 것" 중 남겨 둔 항목, `tools:` 아래 `경고:` 줄. 전체 변경 목록을 다시 옮기지 않는다.
+- **위험도**는 `steward review risk <slug>`(또는 `review format --slug`의 `## 변경 위험도` 줄) 등급과 이유를 그대로 옮긴다. 계산하지 못했으면 `unknown`과 그 이유를 쓴다. 스스로 등급을 낮춰 적지 않는다.
+- 여러 작업이 한 번에 끝나면 작업마다 이 칸을 하나씩 쓴다.
 
 ## 하지 않는 것
 
