@@ -88,6 +88,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             겹친 slug·여러 작성자(충돌, 종료 코드 5)와 오래된 메모·승인 대기(주의)를 찾음
   steward task check <slug> [--json]        notes/<slug>/task.md 지시문에 목표·범위·완료 기준·검증·멈출 조건이 있는지 확인(경고만).
                                             워커 기록과 허용 도구가 있으면 검증 명령도 함께 점검한다.
+  steward harness check [--file <경로>]... [--json]
+                                            관리 세션 하네스 지시(설치된 cos 스킬·cos.local.md·--file 문서)와 설정 파일에서
+                                            없는 steward 명령·플래그, 설정에 없는 키를 파일·줄과 함께 찾음(읽기 전용, 경고만)
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--base-from remote|local] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>] [--base <브랜치>] [--json]
@@ -182,6 +185,8 @@ func (a app) run(args []string) int {
 		return a.runHandoff(args[1:])
 	case "task":
 		return a.runTask(args[1:])
+	case "harness":
+		return a.runHarness(args[1:])
 	case "report":
 		return a.runReport(args[1:])
 	case "status":
@@ -248,8 +253,14 @@ func newFlagSet(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
+	if flagSetCreated != nil {
+		flagSetCreated(name, fs)
+	}
 	return fs
 }
+
+// flagSetCreated는 테스트가 명령별 플래그 정의를 모을 때만 쓴다(harness check 명령 표 대조). 실행 중에는 nil이다.
+var flagSetCreated func(name string, fs *flag.FlagSet)
 
 // parseInterspersed는 위치 인자 뒤에 오는 플래그도 해석한다(예: wt create x --json).
 func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {

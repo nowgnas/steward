@@ -32,6 +32,7 @@ flowchart TD
 | `steward route report` | CLI 실행 결과(한도·리셋 시각)를 쿨다운 기록(`limits.json`)에 반영 |
 | `steward wt` | 워커용 worktree 생성·목록·안전한 정리 |
 | `steward worker start` | 워커 기록의 CLI·모델·worktree와 `notes/` 아래 지시문 파일로 워커를 띄움(헤드리스 또는 터미널 새 탭). 관리 세션이 사람 손 없이 쓰는 기본 경로 |
+| `steward harness check` | 관리 세션이 읽는 지시(설치된 cos 스킬·`cos.local.md`·`--file` 문서)와 설정 파일에서 없는 `steward` 명령·플래그, 설정에 없는 키를 파일·줄과 함께 표시(읽기 전용, 경고만) |
 | `steward task check` | `notes/<slug>/task.md` 지시문에 목표·범위·완료 기준·검증·멈출 조건이 있는지, 검증 명령이 허용 도구에 들어가는지 경고만 표시 |
 | `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류·모델 미지원 오류를 감지 |
 | `steward-open` | (zsh) 관리 세션·대시보드·워커를 새 터미널 탭으로 여는 도우미. 터미널은 설정 `terminal`(기본 macOS Terminal.app)을 따름. `install.sh`가 함께 설치 |
@@ -758,6 +759,23 @@ steward task check <slug> --json   # version, slug, path, checkedTools, toolsSki
 
 항목이 따르는 결정은 `근거:` 뒤의 번호만 봅니다(본문에서 이전 결정을 언급하거나 `D2` 같은 다른 표기가 있어도 근거로 보지 않음). 승인 대기·질문의 나이는 `요청일` 뒤 날짜로 판단합니다. 번호가 없는 예전 형식 메모도 그대로 읽습니다(번호가 필요한 검사만 건너뜀). 메모가 없으면 아무것도 지적하지 않고, `status`는 메모가 있을 때만 `handoff` 결과를 담습니다. 심볼릭 링크·1MB 넘는 메모는 읽지 않고 오류로 알립니다.
 
+### 하네스 지시 점검 (harness check)
+
+```sh
+steward harness check                          # 설치된 스킬·cos.local.md·설정 파일 점검(경고만, 종료 코드 0)
+steward harness check --file routing.md --file CLAUDE.md   # 문서를 더 점검(여러 번 줄 수 있음)
+steward harness check --json   # version, files[](path, kind, checked, skipped?), findings[](file, line, kind, command?, flag?, key?, message)
+```
+
+규칙이 쌓이면서 지시가 이미 없어진 명령·옵션이나 설정 키를 가리키게 되는 것을 찾습니다. 파일은 고치지 않고, 기계로 대조할 수 있는 것만 봅니다.
+
+- **대상:** 설치된 스킬(`STEWARD_SKILL_DIR`, 없으면 `~/.claude/skills/cos`)의 `SKILL.md`·`token-usage.md`, 설정 폴더의 `cos.local.md`, 설정 파일(`STEWARD_CONFIG` 등 설정과 같은 경로), `--file`로 준 Markdown 문서입니다. 기본 대상이 없으면 `건너뜀`으로 보이고, `--file`로 준 파일을 읽지 못하면 실행 오류(1)입니다.
+- **없는 명령·플래그(`unknown_command`·`unknown_flag`):** 백틱 구간과 코드 블록 안에서 명령 자리(조각의 처음, `|`·`&&`·`;` 같은 셸 구분자나 `$` 프롬프트·환경 변수 대입 뒤)에 오는 `steward`만 명령으로 읽습니다. `steward worker add|update`처럼 `|`로 묶은 하위 명령은 하나씩 보고, `<slug>`·`[--json]` 같은 자리 표시와 대괄호는 걷어 내고 봅니다. `steward git` 뒤 인자는 git에 넘어가므로 보지 않습니다. 일반 글 속 steward, 표 예시 값은 보지 않습니다.
+- **설정에 없는 키(`unknown_config_ref`):** 문서의 "설정 `키`"·"설정의 `키`"에서 첫 이름(`workerAllowedTools.claude`면 `workerAllowedTools`)이 설정에 없으면 알립니다. "전역 설정의 `core.excludesFile`"처럼 앞에 다른 설정을 뜻하는 말(전역·저장소·git·에이전트 등)이 오면 보지 않습니다.
+- **설정 파일의 모르는 키(`unknown_config_key`):** 설정 파일의 최상위 키 중 steward가 모르는 것을 줄 번호와 함께 알립니다(설정 로드는 이런 키를 오류로 거부합니다). JSON 객체가 아니면 `invalid_config`입니다.
+- 날짜가 붙은 옛 이력이나 규칙끼리의 뜻 충돌처럼 판단이 필요한 것은 보지 않습니다.
+- 명령 표는 `cmd/steward/harness_cmd.go`에 있고, 실제 명령의 플래그 정의와 다르면 테스트가 실패합니다. 저장소의 `skills/cos`·`routing.md`·`README.md`가 경고 없이 통과하는지도 테스트로 확인합니다.
+
 ## 개발
 
 ```sh
@@ -819,6 +837,7 @@ internal/route/     작업 유형별 CLI·모델 배정표
 internal/status/    단일 터미널 상태 뷰(수집·렌더링·watch)
 internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)
 internal/worktree/  worktree 생성·목록·정리
+internal/harness/   하네스 지시 점검(harness check: 없는 명령·플래그·설정 키)
 e2e/                장애 주입(make e2e)·정책 우회(make e2e-live) 시나리오
 cmd/steward-bench/  평가 벤치마크 러너(steward 본체와 따로 빌드)
 internal/bench/     벤치마크 과제·작업 폴더·채점·요약
