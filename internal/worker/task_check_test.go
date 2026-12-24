@@ -167,3 +167,35 @@ func TestTaskCheckListSectionHeadersExact(t *testing.T) {
 		t.Fatalf("warnings=%v", w)
 	}
 }
+
+// ATX 제목의 콜론 뒤는 그 섹션의 인라인 본문이다(라벨·굵게 형식과 같은 규칙).
+func TestTaskCheckATXInlineBody(t *testing.T) {
+	prompt := strings.Join([]string{
+		"## 목표: 버그를 고친다",
+		"## 범위： 모듈 A만", // 전각 콜론
+		"## Acceptance criteria: tests pass",
+		"## 검증 명령: `go test ./...`",
+		"## 멈출 조건: 모호하면 묻는다",
+	}, "\n")
+	if w := TaskCheck(prompt, nil, false); len(w) != 0 {
+		t.Fatalf("인라인 본문이 있는 제목은 채워진 섹션: %v", w)
+	}
+	// 인라인 검증 명령도 허용 도구 비교 대상이다.
+	if w := TaskCheck(prompt, []string{"Bash(make test)"}, true); len(w) != 1 || w[0].Kind != "tool" {
+		t.Fatalf("인라인 검증 명령 허용 도구 경고: %v", w)
+	}
+	// 콜론 뒤가 비면 빈 섹션, 섹션 이름이 아닌 제목의 콜론은 섹션을 만들지 않는다.
+	prompt = strings.Join([]string{
+		"## 목표:",
+		"## 참고: 목표 문서",
+		"본문",
+		"## 범위 (선택)",
+		"## 완료 기준: 통과",
+		"## 검증 명령: `go test ./...`",
+		"## 멈출 조건: 묻는다",
+	}, "\n")
+	got := TaskCheck(prompt, nil, false)
+	if len(got) != 2 || got[0].Section != TaskSectionGoal || got[1].Section != TaskSectionScope {
+		t.Fatalf("빈 목표·범위만 경고해야 함: %v", got)
+	}
+}

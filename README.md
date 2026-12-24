@@ -373,7 +373,7 @@ steward worker start fix-login --prompt-file fix-login/task.md --mode terminal
 - **입력:** 워커 기록(`worker add`)의 `cli`·`model`·`worktree`를 씁니다. `model`이 비면 route 추천 모델(설정 `models`가 있으면 그 값)을 씁니다. claude·codex만 띄울 수 있고, 대기·완료 상태 워커는 띄우지 않습니다. 메인 체크아웃·기록 없는 worktree는 `worker run`과 같이 거부합니다.
 - 예전 cwd 기준 상대 경로는 이제 notes 폴더 기준으로 풉니다.
 - **지시문 파일:** 상대 경로는 cwd와 관계없이 상태 폴더 `notes/` 기준입니다. `fix-login/task.md`와 `notes/fix-login/task.md`는 같은 파일입니다. 절대 경로도 받으며, `~/`로 시작하는 경로는 홈 폴더 기준으로 풉니다(따옴표로 감싸도 됩니다). 심볼릭 링크를 푼 실제 경로가 상태 폴더 `notes/` 아래인 일반 파일만 받습니다(밖이면 사용법 오류 2). 100KiB 이하 UTF-8 텍스트이고 앞뒤 공백은 지웁니다. `-`로 시작하면 CLI가 옵션으로 읽으므로 거부합니다.
-- **지시문 내용:** 목표·범위(범위 밖)·완료 기준·검증 명령에 읽을 파일 경로만 더해 짧게 씁니다. 저장소에서 확인할 수 있는 정보는 옮기지 않습니다. `steward task check <slug>`로 섹션 누락·허용 도구 밖 검증 명령을 경고만 확인합니다(막지 않음, `--json` 지원). 토큰 절감 규칙, CLI별 차이(effort·세션 정리·캐시), 사용량 비교 방법과 관측 한계는 [`skills/cos/token-usage.md`](skills/cos/token-usage.md)(COS 스킬과 함께 설치됨)에 있습니다.
+- **지시문 내용:** 목표·범위(범위 밖)·완료 기준·검증 명령에 읽을 파일 경로만 더해 짧게 씁니다. 저장소에서 확인할 수 있는 정보는 옮기지 않습니다. `steward task check <slug>`로 섹션 누락·허용 도구 밖 검증 명령을 경고만 확인합니다(막지 않음, `--json` 지원). 섹션은 제목(`## 목표`, `## 목표: 한 줄`처럼 콜론 뒤를 본문으로)·굵게·라벨·목록 형식으로 읽습니다. 허용 도구를 확인하지 않았으면 그 사유(`toolsSkipReason`: 워커 기록 없음 `no_worker`, worktree 확인 실패 `worktree_unavailable`, 허용 도구를 붙이지 않는 CLI·모드 `no_allowed_tools`)를 함께 보여 줍니다. 토큰 절감 규칙, CLI별 차이(effort·세션 정리·캐시), 사용량 비교 방법과 관측 한계는 [`skills/cos/token-usage.md`](skills/cos/token-usage.md)(COS 스킬과 함께 설치됨)에 있습니다.
 - **작업 결과 안내(headless):** 지시문 끝에 결과 줄(`STEWARD_RESULT: {...}`) 형식을 안내하는 문단을 덧붙입니다(지시문 파일은 바꾸지 않음, `--dry-run`의 `결과:` 줄로 확인). 한 단어 지시문 거부 같은 형식 검사는 덧붙이기 전 원래 지시문으로 합니다. 자세한 형식은 [worker run](#worker-run)의 작업 결과를 보세요.
 - **headless(기본):** `worker run`과 같은 경로(명령·실행 파일 확인, 한도·모델 오류 감지, 작업 결과 줄 읽기, PID·이벤트 기록)로 실행하고 워커의 stdout·stderr는 상태 폴더 `logs/<slug>.log`(권한 600, 이어 쓰기)에 남깁니다. stdin은 비워 둡니다. 끝날 때까지 기다리고 워커의 종료 코드를 돌려줍니다(관리 세션은 Bash를 백그라운드로 실행).
   - codex: `codex exec -m <모델> --sandbox workspace-write <지시문>`
@@ -740,7 +740,7 @@ Codex의 전역 `~/.codex/hooks.json`에서 `SessionStart`와 `PostToolUse`가 `
 steward handoff check          # 충돌이 있으면 종료 코드 5
 steward handoff check --json   # version, path, exists, updatedAt, writer, findings[](kind, severity, item, line, message)
 steward task check <slug>      # 지시문 점검(경고만, 종료 코드 0)
-steward task check <slug> --json   # version, slug, path, checkedTools, warnings[](kind, section?, message)
+steward task check <slug> --json   # version, slug, path, checkedTools, toolsSkipReason?, warnings[](kind, section?, message)
 ```
 
 최신 결정이 범위·완료 기준·다음 할 일을 바꿨는데 예전 계획이 메모의 다른 곳에 남아 있으면 다음 세션이 잘못된 지시를 따를 수 있습니다. 그래서 메모 항목에 번호(`[R1]` 진행 중 요청, `[D1]` 결정, `[Q1]` 물을 것)를 붙이고, 새 결정이 이전 결정을 바꾸면 `대체: D1`을, 요청·질문·할 일에는 따르는 결정을 `근거: D2`로 적습니다(형식은 `skills/cos/SKILL.md`의 "인계 메모"). `handoff check`는 메모를 고치지 않고 본문도 출력하지 않은 채(번호·slug·줄 번호로만 가리킴) 아래를 찾습니다.

@@ -26,14 +26,22 @@ func TestTaskCheckToolsLookupWorkerFailsSkipsToolCheck(t *testing.T) {
 		Worktree: filepath.Join(stateDir, "missing-worktree"),
 		CLI:      "claude",
 	}}
-	_, _, _, warnings, checked, err := TaskCheckForSlug(cfg, "job", workers, ModeHeadless)
+	res, err := TaskCheckForSlug(cfg, "job", workers, ModeHeadless)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if checked {
-		t.Fatal("checkedTools should be false when LookupWorker fails")
+	if res.CheckedTools || res.ToolsSkip != TaskToolsSkipWorktreeUnavailable {
+		t.Fatalf("LookupWorker 실패: checked=%v skip=%q", res.CheckedTools, res.ToolsSkip)
 	}
-	if len(warnings) != 2 {
-		t.Fatalf("warnings=%v want missing acceptance and verification", warnings)
+	if len(res.Warnings) != 2 {
+		t.Fatalf("warnings=%v want missing acceptance and verification", res.Warnings)
+	}
+	// 워커 기록이 없으면 사유가 다르다.
+	res, err = TaskCheckForSlug(cfg, "job", nil, ModeHeadless)
+	if err != nil || res.CheckedTools || res.ToolsSkip != TaskToolsSkipNoWorker {
+		t.Fatalf("워커 없음: res=%+v err=%v", res, err)
+	}
+	if TaskToolsSkipMessage(TaskToolsSkipWorktreeUnavailable) == TaskToolsSkipMessage(TaskToolsSkipNoWorker) {
+		t.Fatal("사유별 문구가 달라야 함")
 	}
 }

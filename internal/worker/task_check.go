@@ -121,8 +121,12 @@ func taskSectionBodies(prompt string) map[string]string {
 		}
 		if atxHeading.MatchString(line) {
 			flush()
-			if key, ok := taskSectionKeyFlexible(normalizeTaskSectionTitle(atxHeading.FindStringSubmatch(line)[2])); ok {
+			key, inline, ok := taskATXSection(atxHeading.FindStringSubmatch(line)[2])
+			if ok {
 				current = key
+				if strings.TrimSpace(inline) != "" {
+					buf = append(buf, inline)
+				}
 			} else {
 				current = ""
 			}
@@ -147,6 +151,23 @@ func taskSectionBodies(prompt string) map[string]string {
 	}
 	flush()
 	return bodies
+}
+
+// taskATXSection은 ATX 제목이 필수 섹션인지 본다. "## 목표: 한 줄"처럼 콜론 앞이 섹션 이름이면
+// 콜론 뒤를 인라인 본문으로 돌려준다(라벨·굵게 형식과 같은 규칙). 콜론이 없으면 제목 전체로 판정하고,
+// "## 검증 방법 (로컬)"처럼 공백 뒤에 붙은 말은 제목의 일부로 보아 본문으로 치지 않는다.
+func taskATXSection(title string) (key, inline string, ok bool) {
+	if i := strings.IndexAny(title, ":："); i >= 0 {
+		label := title[:i]
+		rest := strings.TrimSpace(strings.TrimLeft(title[i:], ":："))
+		if key, ok := taskSectionKeyFlexible(normalizeTaskSectionTitle(label)); ok {
+			return key, rest, true
+		}
+	}
+	if key, ok := taskSectionKeyFlexible(normalizeTaskSectionTitle(title)); ok {
+		return key, "", true
+	}
+	return "", "", false
 }
 
 func taskSectionHeaderExact(line string) (key, inline string, ok bool) {

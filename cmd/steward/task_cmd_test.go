@@ -125,8 +125,12 @@ func TestTaskCheckLookupWorkerFailsStillWarns(t *testing.T) {
 	if code != exitOK || stderr != "" {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
-	if !strings.Contains(out, "검증 명령을 확인하지 않았습니다") {
-		t.Fatalf("should skip tool check:\n%s", out)
+	// 워커 기록은 있으므로 "기록 없음"이 아니라 worktree 확인 실패를 사유로 보인다.
+	if !strings.Contains(out, "worktree를 확인하지 못해") || strings.Contains(out, "워커 기록이 없어") {
+		t.Fatalf("should skip tool check with worktree reason:\n%s", out)
+	}
+	if code, js, _ := runApp("", "task", "check", "job2", "--json"); code != exitOK || !strings.Contains(js, `"toolsSkipReason":"worktree_unavailable"`) {
+		t.Fatalf("json skip reason: code=%d %s", code, js)
 	}
 	if !strings.Contains(out, "완료 기준") || !strings.Contains(out, "검증 명령") {
 		t.Fatalf("want section warnings:\n%s", out)

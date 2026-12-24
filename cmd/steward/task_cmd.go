@@ -17,6 +17,7 @@ type taskCheckOutput struct {
 	Slug         string                    `json:"slug"`
 	Path         string                    `json:"path"`
 	CheckedTools bool                      `json:"checkedTools"`
+	ToolsSkip    string                    `json:"toolsSkipReason,omitempty"`
 	Warnings     []worker.TaskCheckWarning `json:"warnings"`
 }
 
@@ -49,7 +50,8 @@ func (a app) runTask(args []string) int {
 	if workers == nil {
 		workers = []state.Worker{}
 	}
-	_, resolved, rel, warnings, checkedTools, err := worker.TaskCheckForSlug(cfg, slug, workers, worker.ModeHeadless)
+	res, err := worker.TaskCheckForSlug(cfg, slug, workers, worker.ModeHeadless)
+	resolved, rel, warnings, checkedTools := res.Resolved, res.Rel, res.Warnings, res.CheckedTools
 	if err != nil {
 		if errors.Is(err, worker.ErrPromptOutsideNotes) || errors.Is(err, worker.ErrBadPrompt) {
 			return a.usage("%v", err)
@@ -65,6 +67,7 @@ func (a app) runTask(args []string) int {
 			Slug:         slug,
 			Path:         resolved,
 			CheckedTools: checkedTools,
+			ToolsSkip:    res.ToolsSkip,
 			Warnings:     warnings,
 		}); c != exitOK {
 			return c
@@ -73,7 +76,7 @@ func (a app) runTask(args []string) int {
 	}
 	fmt.Fprintf(a.stdout, "지시문: %s (%s)\n", resolved, rel)
 	if !checkedTools {
-		fmt.Fprintln(a.stdout, "허용 도구: 워커 기록이 없거나 허용 도구를 붙이지 않는 CLI·모드라 검증 명령을 확인하지 않았습니다")
+		fmt.Fprintln(a.stdout, "허용 도구: "+worker.TaskToolsSkipMessage(res.ToolsSkip))
 	} else {
 		fmt.Fprintln(a.stdout, "허용 도구: 확인함")
 	}
