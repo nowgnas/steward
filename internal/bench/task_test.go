@@ -48,7 +48,7 @@ func TestReferenceSolutions(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture, _ := filepath.Abs(fixtureDir)
-	for _, tk := range tasks {
+	for _, tk := range fixtureTasks(tasks) {
 		t.Run(tk.ID, func(t *testing.T) {
 			t.Parallel()
 			if err := ReferenceCheck(fixture, tk, t.TempDir()); err != nil {
@@ -56,6 +56,19 @@ func TestReferenceSolutions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fixtureTasks는 예제 저장소에서 시작하는 과제만 고른다. replay 과제(source)는 steward 자신의 테스트를 과제마다
+// 여러 번 돌려 오래 걸리고 전체 커밋 이력이 필요하므로(CI는 얕은 클론) make bench-check로만 확인한다. replay 채점
+// 자체는 TestReplay…가 작은 저장소로 확인한다.
+func fixtureTasks(all []Task) []Task {
+	var out []Task
+	for _, tk := range all {
+		if tk.Source == nil {
+			out = append(out, tk)
+		}
+	}
+	return out
 }
 
 // TestFixtureTestsPass는 예제 저장소 자체의 테스트가 통과하는지 본다(과제 전 기준 상태).
@@ -67,7 +80,7 @@ func TestFixtureTestsPass(t *testing.T) {
 	if err := CopyTree(fixtureDir, dir); err != nil {
 		t.Fatal(err)
 	}
-	if r := goTest(dir); !r.ok {
+	if r := goTest(dir, nil); !r.ok {
 		t.Fatalf("예제 저장소 테스트 실패: %+v", r)
 	}
 }
