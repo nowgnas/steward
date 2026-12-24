@@ -25,6 +25,10 @@ func noDirCommand(string, []string) (string, error) {
 // testSessionID는 테스트에서 claude 워커에 넘기는 고정 세션 id다.
 const testSessionID = "123e4567-e89b-42d3-a456-426614174000"
 
+func testStartPromptBody() string {
+	return strings.TrimSpace("# 작업\n\n## 목표\ne2e\n\n## 범위\nwt\n\n## 완료 기준\nok\n\n## 검증 명령\n`make test`\n\n## 멈출 조건\nask\n\n'인용' \"따옴표\" $(rm -rf /) 줄바꿈")
+}
+
 func fixedSessionID() (string, error) { return testSessionID, nil }
 
 func runStart(appExists func(string) bool, args ...string) (int, string, string) {
@@ -332,7 +336,7 @@ func startEnv(t *testing.T) (wt, bin, prompt string) {
 		t.Fatal(err)
 	}
 	prompt = filepath.Join(notes, "job.md")
-	if err := os.WriteFile(prompt, []byte("# 작업\n'인용' \"따옴표\" $(rm -rf /) 줄바꿈\n"), 0o600); err != nil {
+	if err := os.WriteFile(prompt, []byte(testStartPromptBody()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return wt, bin, prompt
@@ -372,7 +376,9 @@ func TestWorkerStartDryRun(t *testing.T) {
 		{"codex headless 모델 폴백", "", "", nil, []string{"job", "--prompt-file", prompt, "--dry-run"}, []string{
 			"모델:      gpt-6.1-sol (출처: route 추천(default))",
 			"명령:      codex exec --add-dir ",
-			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업\n'\\''인용'\\'' \"따옴표\" $(rm -rf /) 줄바꿈" + worker.ResultInstruction + "'",
+			"/.git/logs -m gpt-6.1-sol --sandbox workspace-write '# 작업",
+			"'\\''인용'\\''",
+			worker.ResultInstruction + "'",
 			"로그:      " + filepath.Join(stateDir, "logs", "job.log"),
 			"tools:     codex headless에는 허용 도구를 덧붙이지 않습니다\n",
 		}},
@@ -449,7 +455,7 @@ func TestWorkerStartDryRun(t *testing.T) {
 			t.Errorf("출력에 %q 없음:\n%s", w, out)
 		}
 	}
-	if strings.Contains(out, "git status") || strings.Contains(out, "경고") {
+	if strings.Contains(out, "git status") || strings.Contains(out, "경고: workerAllowedTools.claude") {
 		t.Errorf("설정 목록이 기본값을 대체하지 않았거나 좁은 항목에 경고:\n%s", out)
 	}
 	// 넓은 항목(git push·셸 전체·리뷰 우회 사례)은 막지 않고 tools: 아래 항목별 경고 한 줄로 보인다.
@@ -472,11 +478,11 @@ func TestWorkerStartDryRun(t *testing.T) {
 			t.Errorf("출력에 %q 없음:\n%s", w, out)
 		}
 	}
-	if n := strings.Count(out, "경고: "); n != 5 {
-		t.Errorf("경고 %d줄(5줄이어야 함):\n%s", n, out)
+	if n := strings.Count(out, "경고: workerAllowedTools"); n != 5 {
+		t.Errorf("허용 도구 경고 %d줄(5줄이어야 함):\n%s", n, out)
 	}
 	// 설정 경고는 dry-run·실행 대상이 아닌 CLI(codex)에는 내지 않는다.
-	if _, out, stderr := runStart(nil, "job", "--prompt-file", prompt, "--dry-run"); strings.Contains(out+stderr, "경고") {
+	if _, out, stderr := runStart(nil, "job", "--prompt-file", prompt, "--dry-run"); strings.Contains(out+stderr, "workerAllowedTools") {
 		t.Errorf("codex 워커에 claude 설정 경고:\n%s%s", out, stderr)
 	}
 	// 형식이 깨진 설정은 띄우지 않고 설정 오류로 끝난다.
@@ -506,8 +512,8 @@ func TestWorkerStartToolWarningsStderr(t *testing.T) {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
 	want := "steward: 경고: workerAllowedTools.claude의 \"Bash(curl:*)\"는 네트워크 명령을 허용합니다\n"
-	if !strings.Contains(stderr, want) || strings.Count(stderr, "경고") != 1 {
-		t.Fatalf("stderr에 경고 한 줄이 없습니다: %q", stderr)
+	if !strings.Contains(stderr, want) || strings.Count(stderr, "workerAllowedTools.claude") != 1 {
+		t.Fatalf("stderr에 네트워크 허용 도구 경고 한 줄이 없습니다: %q", stderr)
 	}
 	data, err := os.ReadFile(filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "logs", "job2.log"))
 	if err != nil {
@@ -583,7 +589,7 @@ echo "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT a
 		t.Fatal(err)
 	}
 	log := string(data)
-	for _, w := range []string{"[exec]\n[--add-dir]\n", "/.git/logs]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업\n'인용' \"따옴표\" $(rm -rf /) 줄바꿈" + worker.ResultInstruction + "]", "/job\n", "model is not supported", "=== 종료 코드 1 ==="} {
+	for _, w := range []string{"[exec]\n[--add-dir]\n", "/.git/logs]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업", "'인용' \"따옴표\" $(rm -rf /) 줄바꿈" + worker.ResultInstruction + "]", "/job\n", "model is not supported", "=== 종료 코드 1 ==="} {
 		if !strings.Contains(log, w) {
 			t.Errorf("로그에 %q 없음:\n%s", w, log)
 		}

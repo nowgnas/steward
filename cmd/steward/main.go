@@ -86,6 +86,8 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             저장소별 민감 경로는 설정 reviewSensitivePathsByRepo(기본값에 더함)
   steward handoff check [--json]           관리 세션 인계 메모(notes/_session/handoff.md)에서 대체된 결정을 따르는 항목·
                                             겹친 slug·여러 작성자(충돌, 종료 코드 5)와 오래된 메모·승인 대기(주의)를 찾음
+  steward task check <slug> [--json]        notes/<slug>/task.md 지시문에 목표·범위·완료 기준·검증·멈출 조건이 있는지 확인(경고만).
+                                            워커 기록과 허용 도구가 있으면 검증 명령도 함께 점검한다.
   steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--base-from remote|local] [--json]
   steward wt list [--repo <경로>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>] [--base <브랜치>] [--json]
@@ -178,6 +180,8 @@ func (a app) run(args []string) int {
 		return a.runReview(args[1:])
 	case "handoff":
 		return a.runHandoff(args[1:])
+	case "task":
+		return a.runTask(args[1:])
 	case "report":
 		return a.runReport(args[1:])
 	case "status":

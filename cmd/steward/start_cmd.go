@@ -45,8 +45,10 @@ type startPlan struct {
 	toolsSource string
 	// toolWarnings는 tools 중 넓은 권한을 여는 항목의 경고다(동작은 막지 않음).
 	toolWarnings []string
-	logPath      string                // headless
-	term         worker.TerminalChoice // terminal
+	// taskCheckWarnings는 dry-run에서만 채운다. 빠진 지시문 섹션(허용 도구 경고는 toolWarnings에만).
+	taskCheckWarnings []string
+	logPath           string                // headless
+	term              worker.TerminalChoice // terminal
 	// untrusted는 관리 세션·워커가 쓸 수 있는 곳이다(terminal: 그 안의 터미널 실행 파일은 쓰지 않음).
 	untrusted []string
 	tabCmd    string // terminal
@@ -172,6 +174,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	if err != nil {
 		return startPlan{}, err
 	}
+	promptForCheck := p.prompt
 	// 저장소 조회 전에도 명령 형식·금지 옵션을 먼저 검사한다.
 	preArgv, _, err := worker.StartArgv(p.w.CLI, mode, p.model, p.prompt, nil)
 	if err != nil {
@@ -219,6 +222,9 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	// codex는 worktree 밖 git 메타데이터(gitdir·objects·refs·logs)도 쓰기 허용해야 커밋할 수 있다.
 	p.gitDirs = a.findGitDirs(p.w.CLI, p.w.Worktree, rec.RepoRoot, untrustedRoots(cfg, rec))
 
+	if dryRun {
+		p.taskCheckWarnings = worker.TaskCheckMissingMessages(promptForCheck)
+	}
 	if mode == worker.ModeHeadless {
 		p.logPath = config.WorkerLogPath(cfg.StateDir, slug)
 		// 실행할 때는 execWorker가 명령 확인 뒤 같은 경로를 덧붙인다. 여기 argv는 보여 주기용이다.
@@ -379,6 +385,9 @@ func (a app) printPlan(p startPlan) {
 		fmt.Fprintf(a.stdout, "base-from: %s (기존 worktree의 생성 기준은 변경하지 않음)\n", p.baseFrom)
 	}
 	fmt.Fprintf(a.stdout, "지시문:    %s (%d바이트)\n", p.promptPath, p.promptBytes)
+	for _, w := range p.taskCheckWarnings {
+		fmt.Fprintf(a.stdout, "           경고: %s\n", w)
+	}
 	if p.resultLine {
 		fmt.Fprintf(a.stdout, "결과:      지시문 끝에 결과 줄(%s) 안내를 덧붙임. 종료 코드와 별개로 이 줄로 작업 결과를 기록\n", worker.ResultMarker)
 	}
