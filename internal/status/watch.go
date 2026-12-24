@@ -46,8 +46,8 @@ type WatchOptions struct {
 	Resize <-chan os.Signal
 	// ShowDone은 처음 View.ShowDone 값이다.
 	ShowDone bool
-	// Worktrees는 o 메뉴에 보일 worktree 목록이다(보통 마지막 프레임의 스냅샷). OpenIDE와 함께 줘야 o 키가 켜진다.
-	Worktrees func() []Worktree
+	// Targets는 o 메뉴에 보일 대상 목록이다(보통 마지막 프레임 스냅샷의 OpenTargets). OpenIDE와 함께 줘야 o 키가 켜진다.
+	Targets func() []OpenTarget
 	// OpenIDE는 고른 worktree 경로를 고른 IDE로 연다. 대시보드를 멈추지 않도록 별도 고루틴에서 부르고,
 	// 결과(성공·오류)는 대시보드 맨 위 안내 줄로 보여 준다. nil이면 o 키를 쓰지 않는다.
 	OpenIDE func(ide IDE, path string) error
@@ -130,7 +130,7 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 		notice = msg
 		sc.offset = 0
 	}
-	openEnabled := interactive && o.OpenIDE != nil && o.Worktrees != nil
+	openEnabled := interactive && o.OpenIDE != nil && o.Targets != nil
 	ides := o.IDEs
 	if len(ides) == 0 {
 		ides = IDEs
@@ -238,11 +238,11 @@ func WatchView(ctx context.Context, w io.Writer, o WatchOptions, frame func(View
 					}
 					continue
 				}
-				wts := o.Worktrees()
-				if len(wts) == 0 {
-					setNotice("No steward/ worktrees to open.")
+				targets := o.Targets()
+				if len(targets) == 0 {
+					setNotice("No worker worktrees to open.")
 				} else {
-					m = &ideMenu{worktrees: wts, ides: ides}
+					m = &ideMenu{targets: targets, ides: ides}
 				}
 				if err := render(); err != nil {
 					return err

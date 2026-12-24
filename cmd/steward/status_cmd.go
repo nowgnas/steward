@@ -132,10 +132,11 @@ func (a app) runStatus(args []string) int {
 		defer signal.Stop(resize)
 		wo.Resize = resize
 	}
-	// o 메뉴는 마지막으로 그린 프레임의 worktree 목록을 쓴다. frame과 Worktrees는 WatchView 안 같은 고루틴에서 불린다.
-	var worktrees []status.Worktree
+	// o 메뉴는 마지막으로 그린 프레임의 워커 worktree(여러 저장소)와 현재 저장소의 steward/ worktree를 쓴다.
+	// frame과 Targets는 WatchView 안 같은 고루틴에서 불린다.
+	var targets []status.OpenTarget
 	if wo.Keys != nil {
-		wo.Worktrees = func() []status.Worktree { return worktrees }
+		wo.Targets = func() []status.OpenTarget { return targets }
 		wo.OpenIDE = a.openIDE
 		if wo.OpenIDE == nil {
 			wo.OpenIDE = status.IDELauncher{}.Open
@@ -148,7 +149,9 @@ func (a app) runStatus(args []string) int {
 		opts.Width = width()
 		opts.HideDone = wo.Keys != nil && !v.ShowDone
 		snap := collect(ctx)
-		worktrees = snap.Worktrees
+		if wo.Keys != nil {
+			targets = status.OpenTargets(snap, nil)
+		}
 		_ = status.Render(&b, snap, opts) // strings.Builder 쓰기는 실패하지 않는다
 		return b.String()
 	})

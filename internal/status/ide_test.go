@@ -184,8 +184,8 @@ func TestStartDetached(t *testing.T) {
 }
 
 func TestIDEMenu(t *testing.T) {
-	wts := []Worktree{{Slug: "alpha", Path: "/wt/alpha"}, {Slug: "beta-long", Path: "/wt/beta"}}
-	m := &ideMenu{worktrees: wts, ides: IDEs}
+	wts := []OpenTarget{{Slug: "alpha", Path: "/wt/alpha"}, {Slug: "beta-long", Path: "/wt/beta"}}
+	m := &ideMenu{targets: wts, ides: IDEs}
 	lines := m.lines(0, 0)
 	if lines[0] != "Open in IDE — choose a worktree" || lines[2] != "> alpha      /wt/alpha" || lines[3] != "  beta-long  /wt/beta" || lines[len(lines)-1] != menuHint {
 		t.Fatalf("worktree 단계 = %q", lines)
@@ -205,24 +205,24 @@ func TestIDEMenu(t *testing.T) {
 		t.Fatalf("확정 = %+v %v", c, closed)
 	}
 	for _, k := range []key{keyEscape, keyQuit} {
-		m := &ideMenu{worktrees: wts, ides: IDEs}
+		m := &ideMenu{targets: wts, ides: IDEs}
 		if c, closed := m.handle(k); c != nil || !closed {
 			t.Fatalf("%v는 취소여야 함", k)
 		}
 	}
 	// 화면보다 항목이 많으면 고른 항목이 보이게 자르고 위치를 보여 준다.
-	var many []Worktree
+	var many []OpenTarget
 	for i := 0; i < 10; i++ {
-		many = append(many, Worktree{Slug: string(rune('a' + i)), Path: "/wt"})
+		many = append(many, OpenTarget{Slug: string(rune('a' + i)), Path: "/wt"})
 	}
-	m = &ideMenu{worktrees: many, ides: IDEs}
+	m = &ideMenu{targets: many, ides: IDEs}
 	m.handle(keyEnd)
 	lines = m.lines(6, 0)
 	if len(lines) != 6 || lines[2] != "  h  /wt" || lines[4] != "> j  /wt" || !strings.HasPrefix(lines[5], "10/10 · ") {
 		t.Fatalf("잘린 메뉴 = %q", lines)
 	}
 	// PgDn·PgUp은 화면에 보인 항목 수만큼 움직인다.
-	m = &ideMenu{worktrees: many, ides: IDEs}
+	m = &ideMenu{targets: many, ides: IDEs}
 	m.lines(6, 0) // 3개씩 보임
 	m.handle(keyPageDown)
 	if m.sel != 3 {
@@ -240,13 +240,13 @@ func TestIDEMenu(t *testing.T) {
 	}
 	// 낮은 화면에서도 높이를 넘지 않는다.
 	for h := 1; h <= 4; h++ {
-		m := &ideMenu{worktrees: many, ides: IDEs}
+		m := &ideMenu{targets: many, ides: IDEs}
 		if got := m.lines(h, 0); len(got) > h || !containsLine(got, "> a  /wt") {
 			t.Errorf("높이 %d: %q", h, got)
 		}
 	}
 	// 폭보다 긴 줄은 자르고, 경로는 앞쪽을 줄여 끝을 남긴다.
-	m = &ideMenu{worktrees: []Worktree{{Slug: "job", Path: "/very/long/path/to/the/worktrees/repo/job-folder"}}, ides: IDEs}
+	m = &ideMenu{targets: []OpenTarget{{Slug: "job", Path: "/very/long/path/to/the/worktrees/repo/job-folder"}}, ides: IDEs}
 	got := m.lines(0, 30)
 	for _, l := range got {
 		if DisplayWidth(l) > 30 {
@@ -257,7 +257,7 @@ func TestIDEMenu(t *testing.T) {
 		t.Fatalf("경로 끝을 남겨야 함: %q", got[2])
 	}
 	// 제어 문자는 지운다.
-	m = &ideMenu{worktrees: []Worktree{{Slug: "x\x1b[2Jy", Path: "/wt/x"}}, ides: IDEs}
+	m = &ideMenu{targets: []OpenTarget{{Slug: "x\x1b[2Jy", Path: "/wt/x"}}, ides: IDEs}
 	if strings.Contains(strings.Join(m.lines(0, 0), "\n"), "\x1b") {
 		t.Fatal("제어 문자가 남음")
 	}
@@ -309,7 +309,7 @@ type watchIDE struct {
 	calls []ideChoice
 }
 
-func startWatchIDE(t *testing.T, ctx context.Context, wts []Worktree, open func(IDE, string) error) *watchIDE {
+func startWatchIDE(t *testing.T, ctx context.Context, wts []OpenTarget, open func(IDE, string) error) *watchIDE {
 	t.Helper()
 	keysR, keysW := io.Pipe()
 	t.Cleanup(func() { keysW.Close() })
@@ -318,7 +318,7 @@ func startWatchIDE(t *testing.T, ctx context.Context, wts []Worktree, open func(
 	go func() {
 		h.done <- WatchView(ctx, h.out, WatchOptions{
 			Interval: 10 * time.Millisecond, TTY: true, Keys: keysR, Height: func() int { return 20 },
-			Worktrees: func() []Worktree { return wts },
+			Targets: func() []OpenTarget { return wts },
 			OpenIDE: func(ide IDE, path string) error {
 				h.mu.Lock()
 				h.calls = append(h.calls, ideChoice{path: path, ide: ide})
@@ -359,7 +359,7 @@ func (h *watchIDE) quit(t *testing.T) {
 // TestWatchViewOpenIDE는 이슈 #47 수용 기준이다: o로 메뉴를 열고 키보드로 worktree와 앱을 골라 열고,
 // 결과 안내를 본 뒤 기존 키(d, q)가 그대로 동작한다.
 func TestWatchViewOpenIDE(t *testing.T) {
-	wts := []Worktree{{Slug: "alpha", Path: "/wt/alpha"}, {Slug: "beta", Path: "/wt/beta"}}
+	wts := []OpenTarget{{Slug: "alpha", Path: "/wt/alpha"}, {Slug: "beta", Path: "/wt/beta"}}
 	h := startWatchIDE(t, context.Background(), wts, func(IDE, string) error { return nil })
 	h.press(t, "o")
 	waitUntil(t, "worktree 메뉴", func() bool { return strings.Contains(h.screen(), "choose a worktree") })
@@ -395,7 +395,7 @@ func TestWatchViewOpenIDE(t *testing.T) {
 
 // TestWatchViewOpenIDECancelAndErrors는 취소·worktree 없음·실행 실패 뒤에도 대시보드를 계속 쓸 수 있는지 본다.
 func TestWatchViewOpenIDECancelAndErrors(t *testing.T) {
-	wts := []Worktree{{Slug: "alpha", Path: "/wt/alpha"}}
+	wts := []OpenTarget{{Slug: "alpha", Path: "/wt/alpha"}}
 	h := startWatchIDE(t, context.Background(), wts, func(ide IDE, _ string) error {
 		return errors.New("rider 실행 파일을 PATH에서 찾지 못했습니다")
 	})
@@ -421,7 +421,7 @@ func TestWatchViewOpenIDECancelAndErrors(t *testing.T) {
 	// worktree가 없으면 메뉴 대신 안내를 보인다.
 	h = startWatchIDE(t, context.Background(), nil, func(IDE, string) error { t.Fatal("열면 안 됨"); return nil })
 	h.press(t, "o")
-	waitUntil(t, "없음 안내", func() bool { return strings.Contains(h.screen(), "No steward/ worktrees to open.") })
+	waitUntil(t, "없음 안내", func() bool { return strings.Contains(h.screen(), "No worker worktrees to open.") })
 	h.press(t, "\r")
 	waitUntil(t, "안내 지움", func() bool { return strings.HasPrefix(h.screen(), "dashboard") })
 	h.quit(t)
@@ -459,8 +459,8 @@ func TestWatchViewOpenIDENoticeVisible(t *testing.T) {
 	go func() {
 		done <- WatchView(context.Background(), &out, WatchOptions{
 			Interval: time.Hour, TTY: true, Keys: keysR, Height: func() int { return 10 }, Width: func() int { return 40 },
-			Worktrees: func() []Worktree { return []Worktree{{Slug: "bad\x1b[2Jslug", Path: "/wt/evil"}} },
-			OpenIDE:   func(IDE, string) error { return errors.New(long) },
+			Targets: func() []OpenTarget { return []OpenTarget{{Slug: "bad\x1b[2Jslug", Path: "/wt/evil"}} },
+			OpenIDE: func(IDE, string) error { return errors.New(long) },
 		}, func(View) string { return strings.Join(numbered(40), "\n") + "\n" })
 	}()
 	waitUntil(t, "첫 프레임", func() bool { return strings.Contains(out.String(), "line00") })

@@ -6,13 +6,15 @@ import (
 	"strings"
 )
 
-// ideMenu는 status --watch의 o 메뉴다. 먼저 worktree를 고르고, 이어서 열 앱을 고른다.
+// ideMenu는 status --watch의 o 메뉴다. 먼저 열 대상(워커의 worktree)을 고르고, 이어서 열 앱을 고른다.
 type ideMenu struct {
-	worktrees []Worktree
-	ides      []IDE
-	// wt가 nil이면 worktree를 고르는 단계, 아니면 앱을 고르는 단계다.
-	wt  *Worktree
+	targets []OpenTarget
+	ides    []IDE
+	// wt가 nil이면 대상을 고르는 단계, 아니면 앱을 고르는 단계다.
+	wt  *OpenTarget
 	sel int
+	// msg는 열 수 없는 대상을 골랐을 때 안내 줄 위에 보이는 이유다. 다음 키에서 지운다.
+	msg string
 	// page는 마지막으로 그린 화면에 보인 항목 수다(PgDn·PgUp·space·b가 이만큼 움직임). 0이면 끝까지 움직인다.
 	page int
 }
@@ -25,7 +27,7 @@ type ideChoice struct {
 
 func (m *ideMenu) count() int {
 	if m.wt == nil {
-		return len(m.worktrees)
+		return len(m.targets)
 	}
 	return len(m.ides)
 }
@@ -33,6 +35,7 @@ func (m *ideMenu) count() int {
 // handle은 키 하나를 처리한다. 앱까지 고르면 choice를, 메뉴를 닫아야 하면(취소·확정) closed를 돌려준다.
 func (m *ideMenu) handle(k key) (choice *ideChoice, closed bool) {
 	n := m.count()
+	m.msg = ""
 	switch k {
 	case keyDown:
 		if n > 0 {
@@ -62,8 +65,13 @@ func (m *ideMenu) handle(k key) (choice *ideChoice, closed bool) {
 			return nil, true
 		}
 		if m.wt == nil {
-			wt := m.worktrees[m.sel]
-			m.wt, m.sel = &wt, 0
+			t := m.targets[m.sel]
+			if t.Unavailable != "" {
+				// 열 수 없는 대상은 이유만 보여 주고 메뉴에 머문다.
+				m.msg = fmt.Sprintf("Cannot open %s: %s", StripControl(t.Slug), t.Unavailable)
+				return nil, false
+			}
+			m.wt, m.sel = &t, 0
 			return nil, false
 		}
 		return &ideChoice{slug: m.wt.Slug, path: m.wt.Path, ide: m.ides[m.sel]}, true
@@ -84,14 +92,30 @@ func (m *ideMenu) lines(height, width int) []string {
 	var items []string
 	if m.wt == nil {
 		title = "Open in IDE — choose a worktree"
-		w := 0
-		for _, wt := range m.worktrees {
-			w = max(w, DisplayWidth(StripControl(wt.Slug)))
+		// 칸: 이름, 상태, 저장소, 경로(열 수 없으면 이유). 상태·저장소가 모두 비면 그 칸은 그리지 않는다.
+		ws, wst, wr := 0, 0, 0
+		for _, t := range m.targets {
+			ws = max(ws, DisplayWidth(StripControl(t.Slug)))
+			wst = max(wst, DisplayWidth(StripControl(t.Status)))
+			wr = max(wr, DisplayWidth(StripControl(t.Repo)))
 		}
-		for _, wt := range m.worktrees {
-			slug := StripControl(wt.Slug)
-			head := slug + strings.Repeat(" ", w-DisplayWidth(slug)) + "  "
-			path := StripControl(displayPath(wt.Path))
+		pad := func(s string, w int) string {
+			if w == 0 {
+				return ""
+			}
+			return s + strings.Repeat(" ", w-DisplayWidth(s)) + "  "
+		}
+		for _, t := range m.targets {
+			slug := StripControl(t.Slug)
+			head := slug + strings.Repeat(" ", ws-DisplayWidth(slug)) + "  " +
+				pad(StripControl(t.Status), wst) + pad(StripControl(t.Repo), wr)
+			path := StripControl(displayPath(t.Path))
+			if t.Unavailable != "" {
+				path = "(" + t.Unavailable + ")"
+				if t.Path != "" {
+					path = StripControl(displayPath(t.Path)) + " (" + t.Unavailable + ")"
+				}
+			}
 			if width > 0 {
 				// 표시 줄은 "> " + head + path다. 넘치면 경로의 앞쪽을 줄여 끝(worktree 폴더 이름)을 남긴다.
 				path = shortenLeft(path, width-2-DisplayWidth(head))
@@ -136,6 +160,9 @@ func (m *ideMenu) lines(height, width int) []string {
 			mark = "> "
 		}
 		out = append(out, mark+items[i])
+	}
+	if m.msg != "" && showHint && (height <= 0 || len(out)+2 <= height) {
+		out = append(out, m.msg)
 	}
 	if showHint {
 		hint := menuHint

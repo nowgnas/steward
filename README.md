@@ -262,7 +262,13 @@ stdout과 stdin이 모두 터미널이면 키 입력을 받습니다. 화면보�
 | `o` | worktree를 IDE로 열기 메뉴(아래) |
 | `q`·Ctrl+C | 종료 |
 
-`o`를 누르면 Git worktrees 표의 `steward/` worktree 목록이 나옵니다. `j`·`↓` / `k`·`↑`로 고르고 `Enter`를 누른 뒤, 이어서 나오는 IntelliJ IDEA·Rider·Cursor 중 하나를 같은 키로 고르면 그 worktree 폴더를 엽니다. `Esc`나 `q`는 메뉴만 닫고 대시보드로 돌아갑니다(Ctrl+C는 메뉴에서도 종료). 결과(`Opened job in Cursor (…)` 또는 실패 이유)는 대시보드 맨 위 한 줄에 보이고 다음 키를 누르면 사라집니다. worktree가 없으면 메뉴 대신 `No steward/ worktrees to open.`을 보여 줍니다.
+`o`를 누르면 대시보드에 등록된 워커의 worktree 목록이 나옵니다. `j`·`↓` / `k`·`↑`로 고르고 `Enter`를 누른 뒤, 이어서 나오는 IntelliJ IDEA·Rider·Cursor 중 하나를 같은 키로 고르면 그 워커에 기록된 worktree 폴더를 엽니다. `Esc`나 `q`는 메뉴만 닫고 대시보드로 돌아갑니다(Ctrl+C는 메뉴에서도 종료). 결과(`Opened job in Cursor (…)` 또는 실패 이유)는 대시보드 맨 위 한 줄에 보이고 다음 키를 누르면 사라집니다. 열 대상이 하나도 없으면 메뉴 대신 `No worker worktrees to open.`을 보여 줍니다.
+
+- **목록:** 한 줄에 워커 이름, 상태, 저장소 이름(워커 기록의 저장소 루트 폴더 이름), worktree 경로를 보여 줍니다. 진행 중인 워커가 먼저, 같은 묶음 안에서는 최근 갱신 순입니다. 워커 기록을 쓰므로 `--repo`나 현재 폴더와 상관없이(Git 저장소 밖에서 띄워도) 여러 저장소의 워커를 한 메뉴에서 고를 수 있습니다.
+- **완료 워커:** Done 워커도 worktree 폴더가 남아 있으면 목록에 나오고 열 수 있습니다(대시보드에서 Done을 접어 두었어도).
+- **같은 worktree:** 구현·리뷰 워커처럼 같은 폴더를 쓰는 워커는 한 줄로 묶어 `impl + impl-review`, `running·reviewing`처럼 보여 줍니다.
+- **열 수 없는 항목:** worktree가 기록되지 않았거나(`no worktree recorded`) 폴더가 없어진(`worktree folder is gone`) 워커도 이유와 함께 목록에 보입니다. 고르면 `Cannot open <slug>: <이유>`만 보이고 메뉴에 머뭅니다.
+- **워커가 없는 worktree:** 현재 저장소(`--repo` 또는 현재 폴더)의 Git worktrees 표에 있는 `steward/` worktree 중 워커에 등록되지 않은 것은 상태 `no worker`로 목록 끝에 붙습니다. 이전처럼 `wt create`만 한 worktree도 열 수 있습니다.
 
 - **실행 방식:** PATH에서 명령을 차례로 찾아 `<명령> <worktree 경로>`로 실행합니다. IntelliJ IDEA는 `idea`·`idea.sh`·`intellij-idea-ultimate`·`intellij-idea-community`, Rider는 `rider`·`rider.sh`, Cursor는 `cursor`입니다. JetBrains Toolbox의 Shell scripts, IDE의 Tools > Create Command-line Launcher, Cursor의 `Install 'cursor' command`로 만든 명령이 여기에 해당합니다.
 - **macOS:** 명령이 없으면 `open -a`로 앱을 엽니다(IntelliJ IDEA는 `IntelliJ IDEA`·`IntelliJ IDEA Ultimate`·`IntelliJ IDEA CE` 순, `Rider`, `Cursor`). Linux는 명령이 PATH에 있어야 합니다.
