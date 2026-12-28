@@ -210,7 +210,16 @@ func writeRoots(cfg config.Config) []string {
 // allowWrite는 쓰기 대상이 허용 루트 아래일 때만 허용한다.
 func allowWrite(in Input, key string, cfg config.Config) bool {
 	p, ok := stringField(in.ToolInput, key)
-	if !ok || p == "" {
+	if !ok {
+		return false
+	}
+	return WriteAllowed(cfg, in.Cwd, p)
+}
+
+// WriteAllowed는 관리 세션의 쓰기 도구(Edit·Write 등)가 cwd에서 경로 p에 쓸 때 hook이 허용하는지 돌려준다.
+// 판정은 pre-tool-use와 같다(project doctor가 진단에 쓴다).
+func WriteAllowed(cfg config.Config, cwd, p string) bool {
+	if p == "" {
 		return false
 	}
 	// filepath.Clean은 `링크/..`를 글자로 지워 OS 해석과 달라질 수 있으므로 ..는 받지 않는다.
@@ -218,10 +227,10 @@ func allowWrite(in Input, key string, cfg config.Config) bool {
 		return false
 	}
 	if !filepath.IsAbs(p) {
-		if !filepath.IsAbs(in.Cwd) {
+		if !filepath.IsAbs(cwd) {
 			return false
 		}
-		p = filepath.Join(in.Cwd, p)
+		p = filepath.Join(cwd, p)
 	}
 	target, err := canonicalPath(p)
 	if err != nil {

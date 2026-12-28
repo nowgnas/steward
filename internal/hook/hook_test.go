@@ -782,3 +782,46 @@ func TestManagerCommandDeniedCoversIndirect(t *testing.T) {
 		}
 	}
 }
+
+// TestManagerOutsideCwd는 #88의 차단 계층 확인이다. 관리 세션을 어느 저장소도 아닌 폴더에서 열어도 steward hook은
+// 다른 저장소 A·B의 읽기 도구와 메모 폴더 쓰기를 막지 않는다(그런 실패는 CLI 작업 폴더 쪽에서 온다).
+// 저장소 안 직접 수정은 cwd와 관계없이 막고, projects 등록이 hook의 쓰기 허용을 넓히지 않는다.
+func TestManagerOutsideCwd(t *testing.T) {
+	e := newEnv(t)
+	base := filepath.Dir(e.repo)
+	a, b, cwd := filepath.Join(base, "a"), filepath.Join(base, "b"), filepath.Join(base, "elsewhere")
+	for _, d := range []string{a, b, cwd} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := e.cfg
+	cfg.Projects = []config.Project{{ID: "a", Path: a}, {ID: "b", Path: b}}
+	input := func(tool, key, p string) Input {
+		raw, _ := json.Marshal(map[string]string{key: p})
+		return Input{ToolName: tool, ToolInput: raw, Cwd: cwd}
+	}
+	for _, in := range []Input{
+		input("Read", "file_path", filepath.Join(a, "README.md")),
+		input("Grep", "path", b),
+		input("Glob", "path", b),
+		input("Write", "file_path", filepath.Join(config.ProjectNotesDir(e.stateDir, "a"), "plan.md")),
+		input("Edit", "file_path", filepath.Join(e.notes, "x.md")),
+	} {
+		if !Evaluate(in, cfg) {
+			t.Errorf("허용이어야 함: %s %s", in.ToolName, in.ToolInput)
+		}
+	}
+	for _, in := range []Input{
+		input("Write", "file_path", filepath.Join(a, "docs", "plan.md")),
+		input("Edit", "file_path", filepath.Join(b, "main.go")),
+		input("Write", "file_path", "notes.md"), // 상대 경로는 cwd 기준(쓰기 허용 밖)
+	} {
+		if Evaluate(in, cfg) {
+			t.Errorf("차단이어야 함: %s %s", in.ToolName, in.ToolInput)
+		}
+	}
+	if !WriteAllowed(cfg, cwd, filepath.Join(e.notes, "y.md")) || WriteAllowed(cfg, cwd, filepath.Join(a, "y.md")) || WriteAllowed(cfg, cwd, "") {
+		t.Fatal("WriteAllowed가 pre-tool-use 판정과 다름")
+	}
+}
