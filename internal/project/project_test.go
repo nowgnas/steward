@@ -364,8 +364,8 @@ func TestResolveTaskResource(t *testing.T) {
 	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(b, "linked"), wt, a); err == nil || !strings.Contains(err.Error(), "심볼릭 링크") {
 		t.Errorf("링크 승인 폴더 = %v", err)
 	}
-	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(b, ".git"), wt, a); err == nil {
-		t.Error(".git을 받음")
+	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(b, ".git"), wt, a); err == nil || !strings.Contains(err.Error(), "심볼릭 링크") {
+		t.Errorf("링크 대상 .git = %v", err)
 	}
 	// 링크 승인 폴더와 무관한 범위 밖 요청은 "taskWritePaths 밖"이라고 알린다.
 	other := filepath.Join(b, "other")

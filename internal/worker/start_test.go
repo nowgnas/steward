@@ -991,3 +991,30 @@ func TestAddAllowedTools(t *testing.T) {
 		t.Fatal("규칙이 없는데 바꿈")
 	}
 }
+
+func TestAddAllowedToolsEdgeCases(t *testing.T) {
+	rules := []string{"Read(//a)"}
+	cases := []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"-- 앞에 넣음", []string{"claude", "-p", "--", "지시"}, "claude -p --allowedTools Read(//a) -- 지시"},
+		{"-- 뒤 옵션 모양은 무시", []string{"claude", "-p", "--", "--allowedTools", "x"}, "claude -p --allowedTools Read(//a) -- --allowedTools x"},
+		{"-- 앞 기존 옵션에 더함", []string{"claude", "--allowedTools", "Bash(ls)", "--", "지시"}, "claude --allowedTools Bash(ls),Read(//a) -- 지시"},
+		{"--allowed-tools 별칭", []string{"claude", "-p", "x", "--allowed-tools", "Bash(ls)"}, "claude -p x --allowed-tools Bash(ls),Read(//a)"},
+		{"--allowed-tools= 별칭", []string{"claude", "--allowed-tools=Bash(ls)"}, "claude --allowed-tools=Bash(ls),Read(//a)"},
+		{"끝의 값 없는 --allowedTools", []string{"claude", "-p", "x", "--allowedTools"}, "claude -p x --allowedTools Read(//a)"},
+		{"끝의 값 없는 --allowed-tools", []string{"claude", "-p", "x", "--allowed-tools"}, "claude -p x --allowed-tools Read(//a)"},
+	}
+	for _, c := range cases {
+		orig := strings.Join(c.argv, " ")
+		got := AddAllowedTools(config.CLIClaude, c.argv, rules)
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, strings.Join(got, " "), c.want)
+		}
+		if strings.Join(c.argv, " ") != orig {
+			t.Errorf("%s: 원본을 바꿈 %v", c.name, c.argv)
+		}
+	}
+}
