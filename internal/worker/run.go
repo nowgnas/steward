@@ -102,7 +102,7 @@ func CheckCommand(cli string, argv []string, commands map[string]string, approve
 // 이 옵션을 허용하면 확인한 worktree가 아닌 곳(예: 메인 체크아웃)에서 일하게 된다.
 // 사용자가 넘기는 인자에는 예외가 없다. 예외는 steward가 이 검사를 마친 뒤 스스로 찾아 덧붙이는
 // 설정 workerWritableDirs 경로(WritableDirs)와 codex의 worktree git 쓰기 경로(GitWritableDirs)를
-// AddWritableDirs로 넣는 것뿐이다.
+// AddWritableDirs로 넣는 것, 그리고 워커 기록의 작업 리소스(등록된 프로젝트 승인 범위 안, 실행 때 다시 확인)뿐이다.
 var dirFlags = map[string][]string{
 	config.CLICodex:  {"-C", "--cd", "--add-dir"},
 	config.CLIClaude: {"--add-dir"},

@@ -17,6 +17,7 @@ import (
 	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/hook"
 	"github.com/nowgnas/steward/internal/notify"
+	"github.com/nowgnas/steward/internal/project"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/status"
@@ -56,8 +57,10 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             워커 기록의 CLI·모델·worktree로 지시문 파일을 넘겨 워커를 띄움
                                             (모델이 비면 route 추천 모델. headless: worker run 경로로 실행, 출력은
                                             상태 폴더 logs/<slug>.log. terminal: 설정 terminal의 새 탭, 기본 macOS Terminal.app)
-  steward worker add <slug> --cli <cli> [--model <모델>] [--worktree <경로>] [--session <id>] [--json]
+  steward worker add <slug> --cli <cli> [--model <모델>] [--worktree <경로>] [--session <id>] [--read <경로>]... [--write <폴더>]... [--json]
                                             워커 기록 추가(상한 안이면 running, 넘으면 waiting)
+                                            --read·--write: 이 작업에만 줄 worktree 밖 경로(등록된 프로젝트 안,
+                                            쓰기는 그 프로젝트의 taskWritePaths 안만. claude·codex만)
   steward worker update <slug> [--status <waiting|running|reviewing|review|blocked|done>] [--model <모델>] [--session <id>] [--force] [--json]
                                             상태·모델·세션 변경. 값 없이 부르면 갱신 시각만 바꿈
                                             (reviewing=에이전트 교차 리뷰 중, review=사람 리뷰 대기)
@@ -91,9 +94,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward harness check [--file <경로>]... [--json]
                                             관리 세션 하네스 지시(설치된 cos 스킬·cos.local.md·--file 문서)와 설정 파일에서
                                             없는 steward 명령·플래그, 설정에 없는 키를 파일·줄과 함께 찾음(읽기 전용, 경고만)
-  steward wt create <slug> [--repo <경로>] [--base <브랜치>] [--base-from remote|local] [--json]
-  steward wt list [--repo <경로>] [--base <브랜치>] [--json]
-  steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>] [--base <브랜치>] [--json]
+  steward wt create <slug> [--repo <경로>|--project <id>] [--base <브랜치>] [--base-from remote|local] [--json]
+  steward wt list [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
+  steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
   steward status [--watch|-w [--interval <기간>] [--all]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
   steward repos [--limit <N>] [--json]
@@ -486,6 +489,7 @@ func (a app) runWorktree(args []string) int {
 	sub := args[0]
 	fs := newFlagSet("wt " + sub)
 	repo := fs.String("repo", "", "")
+	projectID := fs.String("project", "", "")
 	base := fs.String("base", "", "")
 	baseFrom := fs.String("base-from", "", "")
 	asJSON := fs.Bool("json", false, "")
@@ -528,12 +532,23 @@ func (a app) runWorktree(args []string) int {
 		return a.usage("%v: %q", worktree.ErrInvalidSlug, rest[0])
 	}
 
+	if *projectID != "" && *repo != "" {
+		return a.usage("--project와 --repo는 함께 쓸 수 없습니다")
+	}
+
 	cfg, err := a.loadConfig()
 	if err != nil {
 		return a.fail(err)
 	}
 	if baseFromSet {
 		cfg.WorktreeBase = *baseFrom
+	}
+	if *projectID != "" {
+		p, ok := cfg.Project(*projectID)
+		if !ok {
+			return a.usage("등록된 프로젝트가 아닙니다: %q (steward project list로 확인, 등록은 사용자가 설정 projects에 함)", *projectID)
+		}
+		*repo = p.Path
 	}
 	ctx := context.Background()
 	m, err := worktree.Open(ctx, worktree.Options{
@@ -546,6 +561,12 @@ func (a app) runWorktree(args []string) int {
 
 	switch sub {
 	case "create":
+		// worktree를 등록된 프로젝트에 묶는다. --project가 없으면 저장소 루트가 같은 등록 프로젝트를 쓴다.
+		id := *projectID
+		if id == "" {
+			id = project.ProjectForRepo(cfg, m.MainRoot())
+		}
+		m.SetProject(id)
 		return a.wtCreate(ctx, m, rest[0], *asJSON)
 	case "list":
 		return a.wtList(ctx, m, *asJSON)
@@ -749,6 +770,33 @@ func (a app) runWorkerRun(args []string) int {
 		findGitDirs: *gitDirs, stdin: a.stdin, discardUnsafeStdin: !*passStdin, stdout: a.stdout, stderr: a.stderr})
 }
 
+// addTaskResources는 worktree path의 워커 기록에 남은 작업 리소스를 argv에 붙인다. 쓰기는 --add-dir, claude 읽기는
+// --allowedTools의 Read 규칙이다. 대화형 claude(--allowedTools 없음)는 읽기를 탭에서 사람이 승인한다.
+func (a app) addTaskResources(cfg config.Config, cli, path string, argv []string) []string {
+	list, err := state.Open(cfg.StateDir).ListWorkers()
+	if err != nil {
+		fmt.Fprintf(a.stderr, "steward: 경고: 워커 기록을 읽지 못해 작업 리소스를 붙이지 않았습니다: %v\n", err)
+		return argv
+	}
+	for _, w := range list {
+		if !samePath(w.Worktree, path) || w.Status == worker.StatusDone || len(w.Resources) == 0 {
+			continue
+		}
+		reads, writes, warnings := project.TaskResourceArgs(cfg, cli, w)
+		for _, msg := range warnings {
+			fmt.Fprintln(a.stderr, "steward: 경고: "+msg)
+		}
+		argv, _ = worker.AddWritableDirs(cli, argv, -1, writes)
+		if out, ok := worker.AddAllowedTools(cli, argv, reads); ok {
+			argv = out
+		} else {
+			fmt.Fprintln(a.stderr, "steward: 대화형 claude라 작업 리소스 읽기는 탭에서 승인합니다(--allowedTools 없음)")
+		}
+		break
+	}
+	return argv
+}
+
 // workerExec는 worker run·worker start(headless)가 함께 쓰는 실행 입력이다.
 type workerExec struct {
 	cli  string
@@ -812,6 +860,8 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 		gitDirs = a.findGitDirs(x.cli, x.dir, rec.RepoRoot, untrusted)
 	}
 	argv, _ = worker.AddWritableDirs(x.cli, argv, -1, append(append([]string{}, extraDirs...), gitDirs...))
+	// 이 worktree 워커 기록의 작업 리소스를 지금 설정으로 다시 확인해 붙인다(승인 범위 밖이 되면 빼고 경고).
+	argv = a.addTaskResources(cfg, x.cli, rec.Path, argv)
 
 	// 같은 worktree에 워커가 둘 뜨지 않게 실행 잠금을 잡고, 잠금 안에서 기록된 PID가 살아 있는지 본다.
 	// 잠금은 PID 기록(started)부터 정리(finishWorker)까지 쥐고 있어 확인과 기록 사이에 다른 실행이 끼지 못한다.

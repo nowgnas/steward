@@ -968,3 +968,20 @@ func samePathT(a, b string) bool {
 	rb, _ := filepath.EvalSymlinks(b)
 	return ra == rb
 }
+
+func TestAddAllowedTools(t *testing.T) {
+	argv := []string{"claude", "-p", "x", "--allowedTools", "Bash(ls)"}
+	got, ok := AddAllowedTools(config.CLIClaude, argv, []string{"Read(//a/**)"})
+	if !ok || got[4] != "Bash(ls),Read(//a/**)" || argv[4] != "Bash(ls)" {
+		t.Fatalf("AddAllowedTools = %v %v (원본 %v)", got, ok, argv)
+	}
+	if _, ok := AddAllowedTools(config.CLIClaude, []string{"claude", "x"}, []string{"Read(//a)"}); ok {
+		t.Fatal("--allowedTools 없는 명령에 더함")
+	}
+	if got, ok := AddAllowedTools(config.CLICodex, argv, []string{"Read(//a)"}); ok || len(got) != len(argv) {
+		t.Fatal("codex에 더함")
+	}
+	if _, ok := AddAllowedTools(config.CLIClaude, argv, nil); !ok {
+		t.Fatal("규칙이 없으면 할 일 없음(true)")
+	}
+}

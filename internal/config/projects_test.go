@@ -101,3 +101,22 @@ func TestProjectsInvalid(t *testing.T) {
 		t.Fatalf("설정 폴더를 덮는 프로젝트: %v", err)
 	}
 }
+
+func TestProjectTaskWritePaths(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	writeConfig(t, `{"projects": [{"id": "a", "path": "/src/a", "taskWritePaths": ["docs/generated", "out"]}]}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Projects[0].TaskWriteRoots(); len(got) != 2 || got[0] != "/src/a/docs/generated" {
+		t.Fatalf("TaskWriteRoots = %v", got)
+	}
+	for _, bad := range []string{`""`, `"."`, `"/abs"`, `"~/x"`, `"a/../b"`, `"a/"`, `".git"`, `"x/.git/hooks"`, `" x"`, `"a\\b"`} {
+		writeConfig(t, `{"projects": [{"id": "a", "path": "/src/a", "taskWritePaths": [`+bad+`]}]}`)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "taskWritePaths[0]") {
+			t.Errorf("%s: err = %v", bad, err)
+		}
+	}
+}

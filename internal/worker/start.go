@@ -563,3 +563,21 @@ func Overlaps(a, b string) bool {
 	ra, rb := realOr(a), realOr(b)
 	return under(a, b) || under(b, a) || under(ra, rb) || under(rb, ra)
 }
+
+// AddAllowedTools는 claude 명령의 `--allowedTools` 값(쉼표로 이은 하나의 인자)에 rules를 더한다. 명령 확인을 마친 뒤
+// steward가 찾은 작업 리소스의 읽기 규칙만 넣는다. `--allowedTools`가 없는 명령(대화형 등)이나 다른 CLI는 그대로 두고
+// false를 돌려준다(대화형은 탭에서 사람이 승인).
+func AddAllowedTools(cli string, argv []string, rules []string) ([]string, bool) {
+	if cli != config.CLIClaude || len(rules) == 0 {
+		return argv, len(rules) == 0
+	}
+	for i := 1; i+1 < len(argv); i++ {
+		if argv[i] != "--allowedTools" {
+			continue
+		}
+		out := append([]string{}, argv...)
+		out[i+1] = strings.Join(append([]string{argv[i+1]}, rules...), ",")
+		return out, true
+	}
+	return argv, false
+}
