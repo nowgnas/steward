@@ -40,7 +40,7 @@ steward를 구현·리뷰·테스트하는 사람과 에이전트가 함께 따�
 | 2 | 사용법 오류 | 모르는 명령·플래그·값 |
 | 3 | 사용 가능한 CLI 없음 | `route --live`(모든 후보가 쿨다운) |
 | 4 | 판단 불가 | `review check`(등급표에 없는 모델) |
-| 5 | 검사 불통과 | `review check`(등급 미달·같은 계열), `handoff check` 충돌, `worker doctor` 막는 항목 |
+| 5 | 검사 불통과 | `review check`(등급 미달·같은 계열), `handoff check` 충돌, `worker doctor`·`project doctor` 막는 항목 |
 
 경고만 내는 점검(`task check`, `harness check`)은 경고가 있어도 0입니다.
 
@@ -95,5 +95,5 @@ steward를 구현·리뷰·테스트하는 사람과 에이전트가 함께 따�
 - 스킬 폴더: 본문은 `skills/steward/SKILL.md`이지만 지금은 `skills/cos/`(설치 이름 `cos`, `token-usage.md` 포함)입니다.
 - CLI 식별자: "리뷰 반영" 절은 `claude`, `codex`, `agy`였고, Cursor 워커 지원으로 `cursor`가 더해졌습니다.
 - 명령: 본문의 CLI 목록은 Phase 1 시점 것입니다. 지금 명령은 `steward help`를 기준으로 합니다(`worker`, `review`, `status`, `repos`, `git`, `handoff`, `task`, `harness`, `report`, `terminal` 등).
-- 종료 코드 5: "리뷰 반영" 절은 `review check`만 적었고, 지금은 `handoff check` 충돌과 `worker doctor` 막는 항목도 5를 씁니다.
+- 종료 코드 5: "리뷰 반영" 절은 `review check`만 적었고, 지금은 `handoff check` 충돌과 `worker doctor`·`project doctor` 막는 항목도 5를 씁니다.
 - CI: "리뷰 반영" 절의 ubuntu·macos × Go 전체 조합은 지금 트리거별로 나뉘어 있습니다(PR·main push·수동 실행, [`docs/ci.md`](ci.md)).

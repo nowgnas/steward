@@ -35,12 +35,13 @@ flowchart TD
 | `steward harness check` | 관리 세션이 읽는 지시(설치된 cos 스킬·`cos.local.md`·`--file` 문서)와 설정 파일에서 없는 `steward` 명령·플래그, 설정에 없는 키를 파일·줄과 함께 표시(읽기 전용, 경고만) |
 | `steward task check` | `notes/<slug>/task.md` 지시문에 목표·범위·완료 기준·검증·멈출 조건이 있는지, 검증 명령이 허용 도구에 들어가는지 경고만 표시 |
 | `steward worker run` | 기록된 worktree에서 워커 CLI를 실행하고, 헤드리스 실행의 한도 오류·모델 미지원 오류를 감지 |
-| `steward-open` | (zsh) 관리 세션·대시보드·워커를 새 터미널 탭으로 여는 도우미. 터미널은 설정 `terminal`(기본 macOS Terminal.app)을 따름. `install.sh`가 함께 설치 |
+| `steward-open` | (zsh) 관리 세션·대시보드·워커를 새 터미널 탭으로 여는 도우미. 터미널은 설정 `terminal`(기본 macOS Terminal.app)을 따름. 설정 `projects`가 있으면 등록된 프로젝트 루트와 메모 폴더를 관리 세션 `claude --add-dir`로 더함. `install.sh`가 함께 설치 |
 | `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
 | `steward review risk` | 워커 worktree 변경의 위험도(낮음·보통·높음)와 근거를 규모·테스트 변경·민감 경로 규칙으로 표시(표시만, 자동 머지 없음) |
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·에이전트 리뷰·사람 리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 | `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
 | `steward repos` | 최근 작업한 저장소 목록. 관리 세션이 새 작업의 저장소를 고르게 할 때 후보로 씀 |
+| `steward project list\|doctor\|launch-args` | 사용자가 설정 `projects`에 등록한 프로젝트 표시, 관리 세션이 경로를 읽고 쓸 때 막는 계층(steward 정책·CLI 작업 폴더·경로 오류) 진단, `steward-open`이 관리 세션 CLI에 더할 작업 폴더 출력 |
 | `steward git` | 저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·gpg.program·pager·훅·원격 helper)을 끈 채로 git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`). 관리 세션의 git 조회 경로 |
 | 이벤트 로그 | 워커·한도·리뷰 게이트 이벤트를 상태 폴더의 `events.jsonl`에 자동 기록(메타데이터만) |
 | Slack 알림(선택) | 워커가 완료·사람 리뷰·막힘으로 바뀌면 알림(에이전트 리뷰는 알리지 않음). 기본 꺼짐, `notify.allowedRepos`에 맞는 저장소만 |
@@ -97,6 +98,7 @@ cd steward
 | `allowedBashPrefixes` | 없음 | hook이 추가로 허용할 Bash 명령 접두어(단어 단위) |
 | `managerCommands` | 없음 | hook이 추가로 허용할 명령과 하위 명령. `{"command", "subcommands"}` 목록이며 첫 인자가 `subcommands` 중 하나일 때만 허용합니다. `allowedBashPrefixes`와 달리 `cwd`와 경로 인자가 쓰기 허용 폴더 밖인지, 인자에 glob·`~user`가 없는지를 함께 검사합니다. 셸·간접 실행 명령(`bash`, `sudo`, `xargs` 등)과 hook이 따로 판정하는 `git`·`gh`·`steward`, 빈 `subcommands`는 설정 오류. 아래 가상의 `tasktool` 설정 예시 참고 |
 | `workerWritableDirs` | 없음 | `worker start`가 codex·claude 워커에 `--add-dir`로 덧붙일 쓰기 허용 폴더. 항목마다 고정 경로 `{"path": "~/x"}`나 worktree에서 실행해 stdout 마지막 줄을 경로로 쓰는 명령 `{"command": ["도구", "인자"]}` 중 하나만 적습니다. 상태 폴더·설정 폴더와 겹치는 고정 경로는 설정 오류이고, 실행 때 찾은 경로가 겹치거나 저장소·worktree를 덮으면 경고 후 뺍니다. 아래 [worker start](#worker-start-관리-세션의-워커-띄우기) 참고 |
+| `projects` | 없음 | 관리 세션이 실행 위치와 관계없이 읽고 관리 문서를 쓸 프로젝트. `{"id": "app", "path": "~/src/app"}` 항목의 배열이며 사용자만 설정 파일로 등록합니다(관리 세션은 설정 폴더에 쓸 수 없음). 아래 [project](#project-여러-프로젝트를-관리하는-관리-세션) 참고. `id`는 영문 소문자·숫자·하이픈(63자 이하), `path`는 절대 경로나 `~/` 경로. id·경로 중복, 서로 겹치는 경로, 루트·홈 자체, 설정 폴더를 품은 경로, 상태 폴더와 겹치는 경로는 설정 오류. 경로가 지금 없어도 설정 오류는 아닙니다(`project doctor`가 알림) |
 | `cooldownMinutes` | `30` | 리셋 시각을 모르는 한도 기록의 쿨다운(분, 1 이상) |
 | `models` | 없음 | `route --live`의 CLI별 모델 덮어쓰기. 예: `{"codex": "gpt-x"}`. 배정표의 기본 모델 이름은 예시라 계정에서 쓸 수 있는 모델로 바꿔 쓰세요 |
 | `limitPatterns` | 아래 기본값 | `worker run`이 한도 오류로 볼 CLI별 정규식(Go RE2) 목록. 있으면 그 CLI의 기본값을 통째로 바꿈 |
@@ -593,6 +595,52 @@ steward repos --limit 3
 - 지금 남아 있는 worktree·워커 기록의 저장소도 함께 모으고, 지금은 git 저장소가 아닌 경로는 뺍니다.
 - 관리 세션(cos 스킬)은 요청에 저장소가 없으면 이 목록으로 저장소를 고르게 한 뒤 `wt create --repo <경로>`로 시작합니다. 그래서 관리 세션 하나로 여러 저장소 작업을 맡길 수 있습니다.
 
+### project (여러 프로젝트를 관리하는 관리 세션)
+
+관리 세션 하나로 여러 저장소의 작업을 지시하면, 관리 세션을 연 폴더(CWD) 밖의 저장소를 읽거나 관리 문서를 쓸 때 막히는 일이 있습니다. 막는 계층은 둘입니다.
+
+| 계층 | 읽기 | 쓰기 |
+| --- | --- | --- |
+| steward hook(`pre-tool-use`) | `Read`·`Grep`·`Glob` 등 읽기 도구는 경로와 관계없이 허용 | 메모 폴더(`notes/`)와 `allowedWritePaths` 아래만 허용 |
+| CLI(claude) 작업 폴더 | 실행 위치와 `--add-dir` 폴더 밖은 claude가 승인을 묻거나 막음 | 같음 |
+
+steward hook은 읽기를 막지 않으므로, CWD 밖 읽기 실패와 `notes/` 쓰기의 반복 승인은 CLI 작업 폴더 쪽에서 올 가능성이 큽니다. steward 쪽 판정은 테스트로 확인했고, claude의 실제 승인·차단 동작은 확인하지 못해 미검증입니다. 그래서 CWD는 기본 프로젝트와 상대 경로 해석에만 쓰고, 접근 범위는 사용자가 등록한 프로젝트로 정합니다.
+
+```json
+{
+  "projects": [
+    {"id": "app", "path": "~/src/app"},
+    {"id": "infra", "path": "~/work/infra"}
+  ]
+}
+```
+
+- **등록:** 사용자가 설정 파일의 `projects`에 적습니다. 관리 세션은 설정 폴더에 쓸 수 없고 등록 명령도 없으므로 스스로 범위를 넓히지 못합니다. `steward repos`의 최근 저장소 목록은 고를 후보일 뿐 등록이 아닙니다. 등록이 없으면 지금까지와 같습니다.
+- **관리 세션 열기:** `steward-open [repo]`가 `steward project launch-args --cwd <repo>`의 결과를 `claude --settings <hook 설정> --add-dir <메모 폴더> --add-dir <프로젝트 루트>...`로 붙입니다. 실행 위치 아래의 폴더는 이미 작업 폴더라 빼고, 지금 없는 루트는 경고 한 줄을 남기고 뺍니다. 설정 projects를 바꾼 뒤에는 관리 세션을 다시 열어야 적용됩니다.
+- **읽기:** 등록된 프로젝트는 어디서 연 관리 세션이든 절대 경로로 읽습니다. 사본을 `notes/`로 옮기지 않아도 됩니다. 미등록 경로는 claude가 승인을 묻습니다(승인 범위 밖에서만 승인 요청).
+- **관리 문서:** 프로젝트별 산출물은 `notes/_projects/<id>/`(launch-args가 만듦)에 둡니다. 워커 slug 폴더(`notes/<slug>/`)와 겹치지 않게 `_projects` 아래에 둡니다. 프로젝트 안의 Git 추적 문서와 구현 코드는 지금처럼 `wt create`로 만든 worktree의 워커가 고칩니다(hook이 관리 세션의 직접 수정을 막음). 프로젝트 안 특정 폴더에 관리 세션이 직접 써야 하면 사용자가 `allowedWritePaths`로 따로 엽니다.
+- **넓히지 않는 것:** hook의 쓰기 허용, `allowedWritePaths`·`workerWritableDirs`의 기존 범위, 워커의 작업 폴더(`worker start`는 지금처럼 `workerWritableDirs`만 `--add-dir`로 붙임)는 바뀌지 않습니다. 등록한 루트는 관리 세션 claude의 작업 폴더가 되므로, 그 안의 민감 파일은 claude의 `permissions.deny` 같은 CLI 설정으로 따로 막아야 합니다(steward는 읽기를 막지 않음).
+- **상대 경로:** hook과 `project doctor`는 상대 경로를 관리 세션의 실행 위치(입력의 `cwd`) 기준으로 풉니다. 다른 프로젝트의 파일은 절대 경로로 다룹니다.
+
+```sh
+steward project list [--json]     # 등록된 프로젝트, 루트가 있는지·git인지, 관리 문서 폴더
+steward project doctor --read ~/src/app/docs/spec.md --write ~/.local/state/steward/notes/_projects/app/plan.md
+steward project doctor --cwd /abs/dir --read <경로> --json
+```
+
+`project doctor`는 아무것도 만들거나 고치지 않습니다. `--read`·`--write`로 준 경로마다(준 순서대로) 결과를 하나로 나눕니다.
+
+| 결과(`outcome`) | 뜻 |
+| --- | --- |
+| `ok` | steward hook이 허용하고 CLI 작업 폴더 안 |
+| `steward_policy` | steward hook이 막음(프로젝트 안 직접 수정, 쓰기 허용 폴더 밖, `.git` 경로) |
+| `cli_access` | hook은 허용하지만 CLI 작업 폴더 밖(미등록 경로이거나 등록 뒤 관리 세션을 다시 열지 않음) |
+| `path_error` | 읽을 파일이 없음, `..` 경로, 상대 경로인데 실행 위치를 모름 |
+
+- CLI 칸(`cli`, `workDirs`)은 지금 설정으로 `steward-open`이 연 관리 세션을 가정한 추정입니다. 실행 중인 세션의 실제 작업 폴더와 claude의 동작은 확인하지 않으며, `--json`의 `cliVerified`는 늘 `false`입니다.
+- 등록된 루트가 없거나 폴더가 아니면 막는 항목입니다. 루트에 `.git`이 없으면 경고만 합니다. 막는 항목이 하나라도 있으면 종료 코드 5입니다.
+- `scope`는 경로가 속한 곳(`project:<id>`, `notes`, `cwd`, 빈 값=미등록)입니다. 심볼릭 링크는 푼 실제 경로로 판단하므로 프로젝트 안의 링크가 밖을 가리키면 미등록입니다.
+
 ### git (관리 세션의 git 조회)
 
 ```sh
@@ -838,6 +886,7 @@ internal/status/    단일 터미널 상태 뷰(수집·렌더링·watch)
 internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)
 internal/worktree/  worktree 생성·목록·정리
 internal/harness/   하네스 지시 점검(harness check: 없는 명령·플래그·설정 키)
+internal/project/   등록된 프로젝트의 관리 세션 작업 폴더(launch-args)와 접근 계층 진단(project doctor)
 e2e/                장애 주입(make e2e)·정책 우회(make e2e-live) 시나리오
 cmd/steward-bench/  평가 벤치마크 러너(steward 본체와 따로 빌드)
 internal/bench/     벤치마크 과제·작업 폴더·채점·요약

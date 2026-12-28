@@ -98,8 +98,11 @@ hook을 저장소의 `.claude/settings.json`에 넣지 마세요. worktree는 �
 
 3. 워커는 평소처럼 `--settings` 없이 각 worktree에서 띄웁니다. 워커에는 hook이 걸리지 않습니다.
 
+   `steward-open [repo]`로 열면 이 명령에 설정 `projects`에 등록된 프로젝트 루트와 메모 폴더를 `--add-dir`로 더합니다(등록이 없으면 위 명령 그대로). 관리 세션이 실행 위치 밖의 등록된 저장소를 읽고 `notes/`에 쓸 때 claude 작업 폴더 제한에 걸리지 않게 하려는 것이고, hook의 쓰기 허용은 바뀌지 않습니다. 직접 `claude`로 띄운다면 `steward project launch-args --cwd <실행 위치>`가 출력하는 인자(인자마다 NUL로 끝남)를 같은 방식으로 붙입니다. 자세한 내용은 README의 [project](../README.md#project-여러-프로젝트를-관리하는-관리-세션)에 있습니다.
+
 ### 주의
 
+- hook은 읽기 도구의 경로를 막지 않습니다. 관리 세션이 실행 위치 밖 파일을 읽지 못하거나 `notes/` 쓰기마다 승인을 묻는다면 claude 작업 폴더 제한일 가능성이 큽니다(claude 동작은 미검증). `steward project doctor --read|--write <경로>`로 막는 계층을 나눠 봅니다.
 - 관리 세션 안에서 `Task`/`Agent`로 띄운 서브에이전트는 **같은 세션의 hook을 받습니다**. 코드 수정은 서브에이전트가 아니라 worktree의 별도 워커 세션에 맡겨야 합니다.
 - `allowedWritePaths`나 `STEWARD_CONFIG`가 설정 폴더(`config.json`, `claude-settings.json`)나 상태 폴더의 기록 파일을 덮으면 설정 오류로 보고 모든 도구를 차단합니다. 관리 세션이 허용 목록을 스스로 넓히지 못하게 하기 위해서입니다.
 - 설정 파일(`~/.config/steward/config.json`)이 깨지면 hook은 `Read`까지 포함해 모든 도구를 차단합니다. 관리 세션 밖에서 설정을 고친 뒤 다시 시작하세요.
