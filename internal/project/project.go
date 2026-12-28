@@ -117,8 +117,8 @@ func LaunchDirs(cfg config.Config, cwd string, create bool) (dirs, warnings []st
 		add(resolve(info.Path))
 	}
 	for _, w := range cfg.AllowedWritePaths {
-		if st, err := os.Stat(w); err != nil || !st.IsDir() {
-			warnings = append(warnings, fmt.Sprintf("allowedWritePaths 폴더(%s)가 없어 작업 폴더에 넣지 않았습니다", w))
+		if problem := dirState(w); problem != "" {
+			warnings = append(warnings, fmt.Sprintf("allowedWritePaths(%s)를 작업 폴더에 넣지 않았습니다: %s", w, problem))
 			continue
 		}
 		add(resolve(w))
@@ -228,7 +228,7 @@ func CheckPath(cfg config.Config, cwd string, workDirs []string, access, p strin
 		c.Reason = writeDenyReason(cfg, c.Scope)
 	case !inside:
 		c.Outcome = OutcomeCLI
-		c.Reason = cliReason(cfg, c.Scope)
+		c.Reason = cliReason(cfg, c.Scope, c.Resolved)
 	default:
 		c.Outcome = OutcomeOK
 		c.Reason = "steward hook 허용, CLI 작업 폴더 안"
@@ -243,7 +243,7 @@ func writeDenyReason(cfg config.Config, scope string) string {
 	return "steward hook이 막습니다: 관리 세션은 메모 폴더(notes/)와 allowedWritePaths 아래에만 씁니다(.git·.. 경로 포함 안 됨)"
 }
 
-func cliReason(cfg config.Config, scope string) string {
+func cliReason(cfg config.Config, scope, resolved string) string {
 	if id, ok := strings.CutPrefix(scope, "project:"); ok {
 		for _, info := range List(cfg) {
 			if info.ID == id && info.Blocking() {
@@ -258,9 +258,27 @@ func cliReason(cfg config.Config, scope string) string {
 	case "":
 		return "CLI 작업 폴더 밖이고 등록된 프로젝트도 아닙니다: claude가 승인을 묻거나 막습니다. 계속 쓸 저장소면 사용자가 설정 projects에 등록한 뒤 steward-open으로 관리 세션을 다시 여세요"
 	case scopeWritePath:
-		return "allowedWritePaths 폴더지만 지금 없어 작업 폴더에 넣지 않았습니다: 폴더를 만든 뒤 steward-open으로 관리 세션을 다시 여세요"
+		for _, w := range cfg.AllowedWritePaths {
+			if problem := dirState(w); problem != "" && within(resolve(w), resolved) {
+				return fmt.Sprintf("allowedWritePaths(%s)를 작업 폴더에 넣지 않았습니다(%s): 폴더를 고친 뒤 steward-open으로 관리 세션을 다시 여세요", w, problem)
+			}
+		}
 	}
 	return "steward hook은 허용하지만 이 관리 세션의 CLI 작업 폴더 밖입니다: steward-open으로 관리 세션을 다시 여세요(claude 동작은 미검증)"
+}
+
+// dirState는 폴더 p를 작업 폴더에 넣을 수 없는 이유다(없음·폴더 아님·확인 불가). 넣을 수 있으면 빈 값이다.
+func dirState(p string) string {
+	st, err := os.Stat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "폴더가 없습니다"
+	case err != nil:
+		return "확인하지 못했습니다: " + err.Error()
+	case !st.IsDir():
+		return "폴더가 아니라 파일입니다"
+	}
+	return ""
 }
 
 // fileProblem은 읽기·쓰기 대상의 파일 문제(없음, 권한, 종류)를 사람이 읽는 사유로 돌려준다. 문제가 없으면 빈 값이다.
@@ -274,8 +292,8 @@ func fileProblem(access, resolved string) string {
 			return "파일·폴더가 없습니다"
 		case err != nil:
 			return "파일을 확인하지 못했습니다: " + err.Error()
-		case !accessible(resolved, accessRead):
-			return "읽기 권한이 없습니다"
+		case !accessible(resolved, readMode(st)):
+			return "읽기 권한이 없습니다(폴더면 들어가기 권한 포함)"
 		}
 		return ""
 	}
@@ -298,8 +316,9 @@ func fileProblem(access, resolved string) string {
 			if !pst.IsDir() {
 				return fmt.Sprintf("상위 경로(%s)가 폴더가 아닙니다", parent)
 			}
-			if !accessible(parent, accessWrite) {
-				return fmt.Sprintf("상위 폴더(%s)에 쓰기 권한이 없습니다", parent)
+			// 새 파일을 만들려면 상위 폴더에 쓰기와 들어가기(x) 권한이 모두 있어야 한다.
+			if !accessible(parent, accessWrite|accessExec) {
+				return fmt.Sprintf("상위 폴더(%s)에 쓰기·들어가기 권한이 없습니다", parent)
 			}
 			return ""
 		}
