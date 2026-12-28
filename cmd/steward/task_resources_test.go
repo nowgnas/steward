@@ -167,7 +167,7 @@ func TestWorkerRunTaskResources(t *testing.T) {
 	}
 	// 대화형(--allowedTools 없음)은 읽기 규칙을 붙이지 않고 알린다. 쓰기는 붙인다.
 	code, out, stderr = run("claude", "작업 지시")
-	if code != exitOK || strings.Contains(out, "Read(") || !strings.Contains(out, "[--add-dir]") || !strings.Contains(stderr, "탭에서 승인") {
+	if code != exitOK || strings.Contains(out, "Read(") || !strings.Contains(out, "[--add-dir]") || !strings.Contains(stderr, "--allowedTools가 없어") {
 		t.Fatalf("대화형 = %d %s %s", code, out, stderr)
 	}
 	// dry-run은 붙일 리소스를 보여 준다.
@@ -178,11 +178,37 @@ func TestWorkerRunTaskResources(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(notes, "task.md"), []byte(testStartPromptBody()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("STEWARD_TERMINAL", "")
+	code, out, stderr = runStart(func(string) bool { return true }, "task", "--prompt-file", "task.md", "--mode", "terminal", "--dry-run")
+	if code != exitOK || !strings.Contains(out, "worker run --cli claude --dir "+wt+" --slug task") {
+		t.Fatalf("탭 명령에 --slug 없음: %d %s %s", code, out, stderr)
+	}
 	code, out, stderr = runStart(nil, "task", "--prompt-file", "task.md", "--mode", "headless", "--dry-run")
 	for _, w := range []string{"프로젝트:  app", "작업 리소스: 읽기 " + filepath.Join(b, "docs"), "쓰기: " + filepath.Join(b, "generated"), "읽기: " + readRule, readRule} {
 		if code != exitOK || !strings.Contains(out, w) {
 			t.Errorf("dry-run에 %q 없음: %d\n%s\n%s", w, code, out, stderr)
 		}
+	}
+	// 같은 worktree에 워커 기록이 여럿이면 slug 없이 실행할 때 어느 작업 리소스인지 몰라 붙이지 않는다.
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "other", "--cli", "claude", "--worktree", wt); code != exitOK {
+		t.Fatalf("worker add other: %s", stderr)
+	}
+	code, out, stderr = run("claude", "-p", "작업 지시", "--allowedTools", "Bash(ls)")
+	if code != exitOK || strings.Contains(out, "Read(") || strings.Contains(out, "--add-dir") || !strings.Contains(stderr, "기록이 여럿이라") {
+		t.Fatalf("여러 기록 = %d %s %s", code, out, stderr)
+	}
+	// --slug로 고르면 그 기록의 리소스를 붙인다(worker start terminal 탭이 이렇게 부름).
+	var stdout, errb bytes.Buffer
+	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &errb, now: func() time.Time { return fixedNow }}
+	code = a.run([]string{"worker", "run", "--cli", "claude", "--dir", wt, "--slug", "task", "--", "claude", "-p", "작업 지시", "--allowedTools=Bash(ls)"})
+	if code != exitOK || !strings.Contains(stdout.String(), "[--allowedTools=Bash(ls),"+readRule+"]") || !strings.Contains(stdout.String(), "[--add-dir]") {
+		t.Fatalf("--slug = %d %s %s", code, stdout.String(), errb.String())
+	}
+	if code := (app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &errb}).run([]string{"worker", "run", "--cli", "claude", "--dir", wt, "--slug", "Bad", "--", "claude", "작업 지시"}); code != exitUsage {
+		t.Fatalf("잘못된 --slug = %d", code)
+	}
+	if code, _, stderr := runApp("", "worker", "remove", "other", "--force"); code != exitOK {
+		t.Fatalf("remove other: %s", stderr)
 	}
 	// 승인을 거두면(설정에서 b 등록 해제) 실행 때 빼고 경고한다(넓히는 쪽으로 실패하지 않음).
 	writeTestConfig(t, `{"projects": [{"id": "app", "path": "`+repo+`"}]}`)

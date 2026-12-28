@@ -505,13 +505,17 @@ func AddWritableDirs(cli string, argv []string, promptIdx int, dirs []string) ([
 // writableDirs면 `--writable-dirs`를 붙여 worker run이 실행할 때 설정 workerWritableDirs를 다시 풀어 허용하게 한다.
 // gitDirs면 `--git-dirs`를 붙여 worker run이 실행할 때 worktree의 git 쓰기 경로를 다시 찾아 허용하게 한다.
 func TabCommand(stewardExe, cli, dir string, argv []string, promptIdx int, promptFile string,
-	writableDirs, gitDirs bool) (string, error) {
+	writableDirs, gitDirs bool, slug string) (string, error) {
 	for _, v := range []string{stewardExe, dir, promptFile} {
 		if strings.ContainsAny(v, "\x00\n\r") {
 			return "", fmt.Errorf("%w: 경로에 줄바꿈이 있습니다: %q", ErrStartUnsupported, v)
 		}
 	}
 	parts := []string{ShellQuote(stewardExe), "worker", "run", "--cli", cli, "--dir", ShellQuote(dir)}
+	if slug != "" {
+		// 탭의 worker run이 작업 리소스를 이 slug의 워커 기록에서 찾게 한다(같은 worktree의 다른 기록과 헷갈리지 않게).
+		parts = append(parts, "--slug", slug)
+	}
 	if writableDirs {
 		parts = append(parts, "--writable-dirs")
 	}
@@ -564,20 +568,29 @@ func Overlaps(a, b string) bool {
 	return under(a, b) || under(b, a) || under(ra, rb) || under(rb, ra)
 }
 
-// AddAllowedTools는 claude 명령의 `--allowedTools` 값(쉼표로 이은 하나의 인자)에 rules를 더한다. 명령 확인을 마친 뒤
-// steward가 찾은 작업 리소스의 읽기 규칙만 넣는다. `--allowedTools`가 없는 명령(대화형 등)이나 다른 CLI는 그대로 두고
-// false를 돌려준다(대화형은 탭에서 사람이 승인).
+// AddAllowedTools는 claude 명령의 `--allowedTools` 값(쉼표로 이은 하나의 인자, `--allowedTools=값` 형태 포함)에 rules를
+// 더한다. 명령 확인을 마친 뒤 steward가 찾은 작업 리소스의 읽기 규칙만 넣는다. `--allowedTools`가 없는 명령(대화형 등)이나
+// 다른 CLI는 그대로 두고 false를 돌려준다.
 func AddAllowedTools(cli string, argv []string, rules []string) ([]string, bool) {
 	if cli != config.CLIClaude || len(rules) == 0 {
 		return argv, len(rules) == 0
 	}
-	for i := 1; i+1 < len(argv); i++ {
-		if argv[i] != "--allowedTools" {
-			continue
+	join := func(v string) string {
+		if strings.TrimSpace(v) == "" {
+			return strings.Join(rules, ",")
 		}
+		return strings.Join(append([]string{v}, rules...), ",")
+	}
+	for i := 1; i < len(argv); i++ {
 		out := append([]string{}, argv...)
-		out[i+1] = strings.Join(append([]string{argv[i+1]}, rules...), ",")
-		return out, true
+		switch {
+		case argv[i] == "--allowedTools" && i+1 < len(argv):
+			out[i+1] = join(argv[i+1])
+			return out, true
+		case strings.HasPrefix(argv[i], "--allowedTools="):
+			out[i] = "--allowedTools=" + join(strings.TrimPrefix(argv[i], "--allowedTools="))
+			return out, true
+		}
 	}
 	return argv, false
 }

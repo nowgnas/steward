@@ -49,8 +49,10 @@ func ResolveTaskResource(cfg config.Config, access, p, worktree, repoRoot string
 	if err != nil {
 		return bad("있는 경로여야 합니다: %v", err)
 	}
-	if strings.ContainsAny(resolved, " \t\n\r,()\x00") {
-		return bad("공백·쉼표·괄호가 든 경로는 받지 않습니다(CLI 허용 규칙에 그대로 들어감)")
+	// claude 권한 규칙에 그대로 들어가므로 구분자(공백·쉼표·괄호)와 glob·이스케이프 문자는 받지 않는다
+	// (규칙의 이스케이프 방법을 확인하지 못함. *·?·[ 등은 규칙을 넓힐 수 있음).
+	if strings.ContainsAny(abs+resolved, " \t\n\r,()*?[]{}\\\x00") {
+		return bad("공백·쉼표·괄호·glob 문자(*?[]{})·역슬래시가 든 경로는 받지 않습니다(CLI 허용 규칙에 그대로 들어감)")
 	}
 	if worktree != "" && within(resolve(worktree), resolved) {
 		return bad("이미 이 작업의 worktree 안입니다")
@@ -73,10 +75,21 @@ func ResolveTaskResource(cfg config.Config, access, p, worktree, repoRoot string
 		if repoRoot != "" && within(resolve(repoRoot), resolved) {
 			return bad("이 작업의 저장소 안입니다. 저장소 변경은 worktree에서 하세요")
 		}
-		for _, w := range proj.TaskWriteRoots() {
-			if within(resolve(w), resolved) {
+		linked := false
+		for _, rel := range proj.TaskWritePaths {
+			// 승인 폴더는 링크를 풀지 않은 "루트+상대 경로" 그대로여야 한다. 그 경로 안에 링크가 있으면
+			// (예: generated → .git) 푼 경로가 승인하지 않은 곳이 되므로 받지 않는다.
+			want := filepath.Join(root, filepath.FromSlash(rel))
+			if resolve(want) != want {
+				linked = true
+				continue
+			}
+			if within(want, resolved) {
 				return state.TaskResource{Access: access, Path: resolved, Project: proj.ID}, nil
 			}
+		}
+		if linked {
+			return bad("프로젝트 %s의 taskWritePaths 폴더가 심볼릭 링크를 거쳐 승인한 경로와 다른 곳을 가리킵니다", proj.ID)
 		}
 		return bad("프로젝트 %s의 taskWritePaths 밖입니다(사용자가 설정에 쓰기 범위를 적어야 함)", proj.ID)
 	}

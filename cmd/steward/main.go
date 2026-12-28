@@ -48,7 +48,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward route --table [--markdown]        작업 유형 × CLI 배정표
   steward route report --cli <claude|codex|agy|cursor> --status <ok|limited> [--reset <RFC3339>] [--json]
                                             실행 결과(한도·리셋 시각)를 쿨다운 기록에 반영
-  steward worker run --cli <claude|codex|agy|cursor> [--dir <worktree>] [--writable-dirs] [--git-dirs] [--stdin] -- <명령...>
+  steward worker run --cli <claude|codex|agy|cursor> [--dir <worktree>] [--slug <slug>] [--writable-dirs] [--git-dirs] [--stdin] -- <명령...>
                                             기록된 worktree에서 워커 CLI를 실행하고 한도 오류를 감지해 기록
                                             (종료 코드는 워커 명령의 값을 그대로 돌려줌. 모델 미지원 오류는 한도와 구분해 알림)
   steward worker start <slug> --prompt-file <slug>/task.md [--mode headless|terminal] [--terminal <이름>] [--base-from remote|local] [--dry-run]
@@ -742,6 +742,8 @@ func (a app) runWorkerRun(args []string) int {
 	// --git-dirs: codex면 worktree의 git 쓰기 경로(gitdir·objects·refs·logs)를 찾아 덧붙인다(worker start terminal이 씀).
 	// 역시 경로는 받지 않고 steward가 직접 찾는다.
 	gitDirs := fs.Bool("git-dirs", false, "")
+	// --slug: 작업 리소스를 찾을 워커 기록(worker start terminal이 씀). 없으면 이 worktree의 기록이 하나일 때만 씀.
+	slug := fs.String("slug", "", "")
 	// 워커 명령의 옵션을 steward가 해석하지 않도록 플래그는 명령 앞에만 받는다(-- 뒤는 그대로 넘김).
 	if err := fs.Parse(args); err != nil {
 		return a.usage("%s", flagError(err))
@@ -752,6 +754,9 @@ func (a app) runWorkerRun(args []string) int {
 	}
 	if len(argv) == 0 {
 		return a.usage("실행할 명령이 없습니다: steward worker run --cli %s -- <명령...>", *cli)
+	}
+	if *slug != "" && !worktree.ValidSlug(*slug) {
+		return a.usage("%v: %q", worktree.ErrInvalidSlug, *slug)
 	}
 
 	cfg, err := a.loadConfig()
@@ -766,41 +771,70 @@ func (a app) runWorkerRun(args []string) int {
 	} else if !filepath.IsAbs(wd) {
 		return a.usage("--dir은 절대 경로여야 합니다: %q", wd)
 	}
-	return a.execWorker(cfg, workerExec{cli: *cli, dir: wd, argv: argv, findWritableDirs: *writableDirs,
+	return a.execWorker(cfg, workerExec{cli: *cli, dir: wd, slug: *slug, argv: argv, findWritableDirs: *writableDirs,
 		findGitDirs: *gitDirs, stdin: a.stdin, discardUnsafeStdin: !*passStdin, stdout: a.stdout, stderr: a.stderr})
 }
 
 // addTaskResources는 worktree path의 워커 기록에 남은 작업 리소스를 argv에 붙인다. 쓰기는 --add-dir, claude 읽기는
-// --allowedTools의 Read 규칙이다. 대화형 claude(--allowedTools 없음)는 읽기를 탭에서 사람이 승인한다.
-func (a app) addTaskResources(cfg config.Config, cli, path string, argv []string) []string {
+// --allowedTools의 Read 규칙이다. slug가 있으면 그 기록을 쓰고, 없으면 이 worktree의 완료되지 않은 기록이 하나일 때만 쓴다
+// (여럿이면 어느 작업의 리소스인지 알 수 없어 붙이지 않고 경고).
+func (a app) addTaskResources(cfg config.Config, cli, path, slug string, argv []string) []string {
 	list, err := state.Open(cfg.StateDir).ListWorkers()
 	if err != nil {
 		fmt.Fprintf(a.stderr, "steward: 경고: 워커 기록을 읽지 못해 작업 리소스를 붙이지 않았습니다: %v\n", err)
 		return argv
 	}
+	var candidates []state.Worker
 	for _, w := range list {
-		if !samePath(w.Worktree, path) || w.Status == worker.StatusDone || len(w.Resources) == 0 {
-			continue
+		if samePath(w.Worktree, path) && w.Status != worker.StatusDone {
+			candidates = append(candidates, w)
 		}
-		reads, writes, warnings := project.TaskResourceArgs(cfg, cli, w)
-		for _, msg := range warnings {
-			fmt.Fprintln(a.stderr, "steward: 경고: "+msg)
+	}
+	var pick *state.Worker
+	switch {
+	case slug != "":
+		for i := range candidates {
+			if candidates[i].Slug == slug {
+				pick = &candidates[i]
+			}
 		}
-		argv, _ = worker.AddWritableDirs(cli, argv, -1, writes)
-		if out, ok := worker.AddAllowedTools(cli, argv, reads); ok {
-			argv = out
-		} else {
-			fmt.Fprintln(a.stderr, "steward: 대화형 claude라 작업 리소스 읽기는 탭에서 승인합니다(--allowedTools 없음)")
+		if pick == nil {
+			fmt.Fprintf(a.stderr, "steward: 경고: 이 worktree에 진행 중인 워커 %s 기록이 없어 작업 리소스를 붙이지 않았습니다\n", slug)
+			return argv
 		}
-		break
+	case len(candidates) == 1:
+		pick = &candidates[0]
+	default:
+		for _, w := range candidates {
+			if len(w.Resources) > 0 {
+				fmt.Fprintln(a.stderr, "steward: 경고: 이 worktree에 워커 기록이 여럿이라 작업 리소스를 붙이지 않았습니다(--slug로 지정)")
+				break
+			}
+		}
+		return argv
+	}
+	if len(pick.Resources) == 0 {
+		return argv
+	}
+	reads, writes, warnings := project.TaskResourceArgs(cfg, cli, *pick)
+	for _, msg := range warnings {
+		fmt.Fprintln(a.stderr, "steward: 경고: "+msg)
+	}
+	argv, _ = worker.AddWritableDirs(cli, argv, -1, writes)
+	if out, ok := worker.AddAllowedTools(cli, argv, reads); ok {
+		argv = out
+	} else {
+		fmt.Fprintln(a.stderr, "steward: claude 명령에 --allowedTools가 없어 작업 리소스 읽기 규칙을 붙이지 않았습니다(대화형이면 탭에서 사람이 승인)")
 	}
 	return argv
 }
 
 // workerExec는 worker run·worker start(headless)가 함께 쓰는 실행 입력이다.
 type workerExec struct {
-	cli  string
-	dir  string   // 절대 경로. steward wt create로 만든 worktree 안이어야 한다
+	cli string
+	dir string // 절대 경로. steward wt create로 만든 worktree 안이어야 한다
+	// slug는 작업 리소스를 찾을 워커 기록이다(worker start·worker run --slug). 비면 이 worktree의 기록이 하나일 때만 쓴다.
+	slug string
 	argv []string // argv[0]은 경로 없는 CLI 실행 파일 이름
 	// writableDirs는 명령 확인 뒤 `--add-dir`로 덧붙일 설정 workerWritableDirs 경로다(worker start가 미리 찾은 값).
 	writableDirs []string
@@ -861,7 +895,7 @@ func (a app) execWorker(cfg config.Config, x workerExec) int {
 	}
 	argv, _ = worker.AddWritableDirs(x.cli, argv, -1, append(append([]string{}, extraDirs...), gitDirs...))
 	// 이 worktree 워커 기록의 작업 리소스를 지금 설정으로 다시 확인해 붙인다(승인 범위 밖이 되면 빼고 경고).
-	argv = a.addTaskResources(cfg, x.cli, rec.Path, argv)
+	argv = a.addTaskResources(cfg, x.cli, rec.Path, x.slug, argv)
 
 	// 같은 worktree에 워커가 둘 뜨지 않게 실행 잠금을 잡고, 잠금 안에서 기록된 PID가 살아 있는지 본다.
 	// 잠금은 PID 기록(started)부터 정리(finishWorker)까지 쥐고 있어 확인과 기록 사이에 다른 실행이 끼지 못한다.

@@ -356,6 +356,27 @@ func TestResolveTaskResource(t *testing.T) {
 	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(gen, "escape"), wt, a); err == nil {
 		t.Error("링크로 밖을 가리키는 쓰기 경로를 받음")
 	}
+	// 승인 폴더 자체가 같은 프로젝트 안 다른 폴더(.git 등)를 가리키는 링크면 받지 않는다.
+	cfg.Projects[1].TaskWritePaths = []string{"generated", "linked"}
+	if err := os.Symlink(filepath.Join(b, ".git"), filepath.Join(b, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(b, "linked"), wt, a); err == nil || !strings.Contains(err.Error(), "심볼릭 링크") {
+		t.Errorf("링크 승인 폴더 = %v", err)
+	}
+	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(b, ".git"), wt, a); err == nil {
+		t.Error(".git을 받음")
+	}
+	// glob·역슬래시 문자는 읽기 규칙을 넓힐 수 있어 받지 않는다.
+	for _, name := range []string{"star*", "q?", "br[a]", "c{d}", `back\slash`} {
+		d := filepath.Join(b, name)
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ResolveTaskResource(cfg, AccessRead, d, wt, a); err == nil {
+			t.Errorf("%q를 받음", name)
+		}
+	}
 	if got := ReadRule(filepath.Join(b, "main.go")); got != "Read(/"+filepath.Join(b, "main.go")+")" {
 		t.Errorf("파일 규칙 = %s", got)
 	}

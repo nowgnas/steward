@@ -261,7 +261,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	}
 	// 탭의 worker run은 실행할 때 설정 workerWritableDirs(--writable-dirs)·git 쓰기 경로(--git-dirs)를 다시 찾아 덧붙인다.
 	if p.tabCmd, err = worker.TabCommand(exe, p.w.CLI, p.w.Worktree, p.argv, p.promptIdx, p.snapshot,
-		worker.SupportsWritableDirs(p.w.CLI) && len(cfg.WorkerWritableDirs) > 0, worker.SupportsGitDirs(p.w.CLI)); err != nil {
+		worker.SupportsWritableDirs(p.w.CLI) && len(cfg.WorkerWritableDirs) > 0, worker.SupportsGitDirs(p.w.CLI), p.w.Slug); err != nil {
 		return startPlan{}, err
 	}
 	p.launcher = worker.TerminalLauncher(p.term, "worker:"+slug, p.w.Worktree, p.tabCmd)
@@ -500,7 +500,7 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 	}
 	// stdin은 비워 둔다(claude -p 등이 관리 세션의 입력을 기다리지 않게).
 	code := a.execWorker(cfg, workerExec{
-		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv, writableDirs: p.writableDirs, gitDirs: p.gitDirs,
+		cli: p.w.CLI, dir: p.w.Worktree, slug: p.w.Slug, argv: p.argv, writableDirs: p.writableDirs, gitDirs: p.gitDirs,
 		stdin: strings.NewReader(""), stdout: logf, stderr: logf, onStarted: onStarted,
 	})
 	// onStarted는 execWorker 안에서(같은 고루틴) 불리므로 여기서 stopCodex를 읽어도 된다. 시작하지 못했으면 nil이다.
