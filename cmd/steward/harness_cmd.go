@@ -33,9 +33,9 @@ var commandSpec = harness.Spec{
 		"create": {Flags: wtFlags}, "list": {Flags: wtFlags}, "clean": {Flags: wtFlags},
 	}},
 	"worker": {NeedsSub: true, Subs: map[string]harness.Command{
-		"run":       {Flags: []string{"cli", "dir", "stdin", "writable-dirs", "git-dirs"}},
+		"run":       {Flags: []string{"cli", "dir", "stdin", "writable-dirs", "git-dirs", "slug"}},
 		"start":     {Flags: []string{"prompt-file", "mode", "terminal", "base-from", "dry-run"}},
-		"add":       {Flags: []string{"cli", "worktree", "session", "model", "json"}},
+		"add":       {Flags: []string{"cli", "worktree", "session", "model", "json", "read", "write"}},
 		"update":    {Flags: []string{"status", "session", "model", "force", "json"}},
 		"intervene": {Flags: []string{"kind", "note"}},
 		"list":      {Flags: []string{"json"}},
@@ -67,7 +67,7 @@ var commandSpec = harness.Spec{
 	"help":    {},
 }
 
-var wtFlags = []string{"repo", "base", "base-from", "json", "dry-run", "apply", "include-fresh", "keep-artifacts", "discard-ignored"}
+var wtFlags = []string{"repo", "project", "base", "base-from", "json", "dry-run", "apply", "include-fresh", "keep-artifacts", "discard-ignored"}
 
 // harnessFile은 점검 대상 파일 하나다.
 type harnessFile struct {

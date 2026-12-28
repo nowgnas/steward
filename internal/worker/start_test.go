@@ -264,7 +264,7 @@ func TestReadPromptErrorHint(t *testing.T) {
 // TestTabCommand는 탭 명령이 지시문을 인용하지 않고 파일에서 읽으며 worker run으로 감싸는지 확인한다.
 func TestTabCommand(t *testing.T) {
 	argv, idx, _ := StartArgv("codex", ModeTerminal, "gpt-6.1-sol", "지시문 '본문'\n둘째 줄", nil)
-	got, err := TabCommand("/opt/bin/steward", "codex", "/wt/my job", argv, idx, "/state/prompts/job-1.md", false, false)
+	got, err := TabCommand("/opt/bin/steward", "codex", "/wt/my job", argv, idx, "/state/prompts/job-1.md", false, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,20 +272,20 @@ func TestTabCommand(t *testing.T) {
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
-	got, _ = TabCommand("/opt/bin/steward", "codex", "/wt", argv, idx, "/p.md", true, false)
+	got, _ = TabCommand("/opt/bin/steward", "codex", "/wt", argv, idx, "/p.md", true, false, "")
 	if want := `/opt/bin/steward worker run --cli codex --dir /wt --writable-dirs -- codex -m gpt-6.1-sol "$(cat /p.md)"`; got != want {
 		t.Fatalf("writable-dirs 탭 명령:\ngot  %s\nwant %s", got, want)
 	}
-	got, _ = TabCommand("/opt/bin/steward", "codex", "/wt", argv, idx, "/p.md", true, true)
+	got, _ = TabCommand("/opt/bin/steward", "codex", "/wt", argv, idx, "/p.md", true, true, "")
 	if want := `/opt/bin/steward worker run --cli codex --dir /wt --writable-dirs --git-dirs -- codex -m gpt-6.1-sol "$(cat /p.md)"`; got != want {
 		t.Fatalf("git-dirs 탭 명령:\ngot  %s\nwant %s", got, want)
 	}
 	argv, idx, _ = StartArgv("claude", ModeTerminal, "claude-opus-5-5", "x", nil)
-	got, _ = TabCommand("/s", "claude", "/wt", argv, idx, "/p/it's.md", false, false)
+	got, _ = TabCommand("/s", "claude", "/wt", argv, idx, "/p/it's.md", false, false, "")
 	if !strings.HasSuffix(got, `-- claude --model claude-opus-5-5 "$(cat '/p/it'\''s.md')"`) {
 		t.Fatalf("claude 탭 명령: %s", got)
 	}
-	if _, err := TabCommand("/s", "codex", "/wt\nx", argv, idx, "/p", false, false); !errors.Is(err, ErrStartUnsupported) {
+	if _, err := TabCommand("/s", "codex", "/wt\nx", argv, idx, "/p", false, false, ""); !errors.Is(err, ErrStartUnsupported) {
 		t.Fatalf("줄바꿈 경로: err = %v", err)
 	}
 }
@@ -967,4 +967,27 @@ func samePathT(a, b string) bool {
 	ra, _ := filepath.EvalSymlinks(a)
 	rb, _ := filepath.EvalSymlinks(b)
 	return ra == rb
+}
+
+func TestAddAllowedTools(t *testing.T) {
+	argv := []string{"claude", "-p", "x", "--allowedTools", "Bash(ls)"}
+	got, ok := AddAllowedTools(config.CLIClaude, argv, []string{"Read(//a/**)"})
+	if !ok || got[4] != "Bash(ls),Read(//a/**)" || argv[4] != "Bash(ls)" {
+		t.Fatalf("AddAllowedTools = %v %v (원본 %v)", got, ok, argv)
+	}
+	if _, ok := AddAllowedTools(config.CLIClaude, []string{"claude", "x"}, []string{"Read(//a)"}); ok {
+		t.Fatal("--allowedTools 없는 명령에 더함")
+	}
+	if got, ok := AddAllowedTools(config.CLICodex, argv, []string{"Read(//a)"}); ok || len(got) != len(argv) {
+		t.Fatal("codex에 더함")
+	}
+	if got, ok := AddAllowedTools(config.CLIClaude, []string{"claude", "--allowedTools=Bash(ls)"}, []string{"Read(//a)"}); !ok || got[1] != "--allowedTools=Bash(ls),Read(//a)" {
+		t.Fatalf("= 형태 = %v %v", got, ok)
+	}
+	if got, ok := AddAllowedTools(config.CLIClaude, []string{"claude", "--allowedTools", ""}, []string{"Read(//a)"}); !ok || got[2] != "Read(//a)" {
+		t.Fatalf("빈 값 = %v %v", got, ok)
+	}
+	if _, ok := AddAllowedTools(config.CLIClaude, argv, nil); !ok {
+		t.Fatal("규칙이 없으면 할 일 없음(true)")
+	}
 }

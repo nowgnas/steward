@@ -151,7 +151,7 @@ func TestCheckPath(t *testing.T) {
 	extra := filepath.Join(outside, "shared-notes")
 	cfg.AllowedWritePaths = []string{extra}
 	if got := CheckPath(cfg, cwd, workDirs, AccessWrite, filepath.Join(extra, "x.md")); got.Outcome != OutcomeCLI || got.Steward != "allow" ||
-		got.Scope != "allowedWritePaths" || !strings.Contains(got.Reason, "지금 없어") {
+		got.Scope != "allowedWritePaths" || !strings.Contains(got.Reason, "폴더가 없습니다") {
 		t.Fatalf("없는 allowedWritePaths = %+v", got)
 	}
 	// 있는 allowedWritePaths 폴더는 launch-args가 작업 폴더에 더하므로 통과다.
@@ -194,6 +194,18 @@ func TestCheckPathFiles(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root는 권한 검사를 건너뜀")
 	}
+	// 들어가기(x) 권한 없는 상위 폴더: 쓰기 권한만 있어도 새 파일을 만들 수 없다. 읽기 대상 폴더도 같다.
+	noExec := filepath.Join(notesA, "noexec")
+	if err := os.MkdirAll(noExec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(noExec, 0o700) })
+	if got := CheckPath(cfg, cwd, workDirs, AccessWrite, filepath.Join(noExec, "x.md")); got.Outcome != OutcomePathError {
+		t.Fatalf("x 없는 상위 폴더 쓰기 = %+v", got)
+	}
+	if got := CheckPath(cfg, cwd, workDirs, AccessRead, noExec); got.Outcome != OutcomePathError {
+		t.Fatalf("x 없는 폴더 읽기 = %+v", got)
+	}
 	locked := filepath.Join(notesA, "locked")
 	if err := os.MkdirAll(locked, 0o500); err != nil {
 		t.Fatal(err)
@@ -234,8 +246,18 @@ func TestLaunchDirsTolerant(t *testing.T) {
 	if want := []string{config.NotesDir(cfg.StateDir), a, b, extra}; !reflect.DeepEqual(dirs, want) {
 		t.Fatalf("dirs = %v, want %v", dirs, want)
 	}
-	if len(warnings) != 2 || !strings.Contains(warnings[0], "프로젝트 b의 관리 문서 폴더") || !strings.Contains(warnings[1], "allowedWritePaths") {
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "프로젝트 b의 관리 문서 폴더") || !strings.Contains(warnings[1], "폴더가 없습니다") {
 		t.Fatalf("warnings = %v", warnings)
+	}
+	// allowedWritePaths가 파일이면 없다고 하지 않고 파일이라고 알린다.
+	asFile := filepath.Join(filepath.Dir(cwd), "as-file")
+	if err := os.WriteFile(asFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileCfg := cfg
+	fileCfg.AllowedWritePaths = []string{asFile}
+	if _, warnings, _ := LaunchDirs(fileCfg, cwd, false); len(warnings) != 1 || !strings.Contains(warnings[0], "파일입니다") {
+		t.Fatalf("파일 allowedWritePaths 경고 = %v", warnings)
 	}
 	// 없는 프로젝트의 관리 문서 폴더는 만들지 않는다.
 	cfg.Projects = append(cfg.Projects, config.Project{ID: "gone", Path: filepath.Join(cwd, "gone")})
@@ -281,5 +303,90 @@ func TestCheckPathSymlinkEscape(t *testing.T) {
 	got := CheckPath(cfg, cwd, workDirs, AccessRead, filepath.Join(a, "link", "key"))
 	if got.Outcome != OutcomeCLI || got.Scope != "" {
 		t.Fatalf("링크 = %+v", got)
+	}
+}
+
+func TestResolveTaskResource(t *testing.T) {
+	cfg, a, b, cwd := setup(t)
+	gen := filepath.Join(b, "generated")
+	if err := os.MkdirAll(gen, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Projects[1].TaskWritePaths = []string{"generated"}
+	wt := filepath.Join(filepath.Dir(cwd), "a-wt", "job")
+	if err := os.MkdirAll(wt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ok := []struct{ access, path, project string }{
+		{AccessRead, filepath.Join(b, "main.go"), "b"},
+		{AccessRead, filepath.Join(a, "docs"), "a"},
+		{AccessWrite, gen, "b"},
+	}
+	for _, c := range ok {
+		got, err := ResolveTaskResource(cfg, c.access, c.path, wt, a)
+		if err != nil || got.Project != c.project || got.Path != c.path {
+			t.Errorf("%s %s = %+v %v", c.access, c.path, got, err)
+		}
+	}
+	bad := []struct{ access, path string }{
+		{AccessRead, cwd},                          // 미등록
+		{AccessRead, wt},                           // worktree 안
+		{AccessWrite, filepath.Join(b, ".git")},    // taskWritePaths 밖
+		{AccessWrite, filepath.Join(a, "docs")},    // 이 작업 저장소 안
+		{AccessWrite, filepath.Join(b, "main.go")}, // 폴더 아님
+		{AccessRead, "relative"},
+		{"exec", filepath.Join(b, "main.go")},
+	}
+	for _, c := range bad {
+		if got, err := ResolveTaskResource(cfg, c.access, c.path, wt, a); err == nil {
+			t.Errorf("%s %s를 받음: %+v", c.access, c.path, got)
+		}
+	}
+	spaced := filepath.Join(b, "my docs")
+	if err := os.MkdirAll(spaced, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveTaskResource(cfg, AccessRead, spaced, wt, a); err == nil {
+		t.Error("공백이 든 경로를 받음")
+	}
+	// 심볼릭 링크로 등록 범위 밖을 가리키면 받지 않는다.
+	if err := os.Symlink(cwd, filepath.Join(gen, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(gen, "escape"), wt, a); err == nil {
+		t.Error("링크로 밖을 가리키는 쓰기 경로를 받음")
+	}
+	// 승인 폴더 자체가 같은 프로젝트 안 다른 폴더(.git 등)를 가리키는 링크면 받지 않는다.
+	cfg.Projects[1].TaskWritePaths = []string{"generated", "linked"}
+	if err := os.Symlink(filepath.Join(b, ".git"), filepath.Join(b, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(b, "linked"), wt, a); err == nil || !strings.Contains(err.Error(), "심볼릭 링크") {
+		t.Errorf("링크 승인 폴더 = %v", err)
+	}
+	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(b, ".git"), wt, a); err == nil {
+		t.Error(".git을 받음")
+	}
+	// glob·역슬래시 문자는 읽기 규칙을 넓힐 수 있어 받지 않는다.
+	for _, name := range []string{"star*", "q?", "br[a]", "c{d}", `back\slash`} {
+		d := filepath.Join(b, name)
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ResolveTaskResource(cfg, AccessRead, d, wt, a); err == nil {
+			t.Errorf("%q를 받음", name)
+		}
+	}
+	if got := ReadRule(filepath.Join(b, "main.go")); got != "Read(/"+filepath.Join(b, "main.go")+")" {
+		t.Errorf("파일 규칙 = %s", got)
+	}
+	if got := ReadRule(b); got != "Read(/"+b+"/**)" {
+		t.Errorf("폴더 규칙 = %s", got)
+	}
+	if ProjectForRepo(cfg, b) != "b" || ProjectForRepo(cfg, cwd) != "" {
+		t.Error("ProjectForRepo")
+	}
+	if SupportsTaskResources(config.CLICursor) || !SupportsTaskResources(config.CLICodex) {
+		t.Error("SupportsTaskResources")
 	}
 }

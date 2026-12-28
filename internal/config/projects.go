@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // ProjectNotesDirName은 메모 폴더 안에서 프로젝트별 관리 산출물을 두는 폴더 이름이다.
@@ -15,6 +17,18 @@ const ProjectNotesDirName = "_projects"
 type Project struct {
 	ID   string `json:"id"`
 	Path string `json:"path"`
+	// TaskWritePaths는 워커 작업이 worker add --write로 요청할 수 있는 이 프로젝트 안의 폴더(루트 기준 상대 경로)다.
+	// 사용자가 승인한 쓰기 범위이며, 요청한 작업에만 열린다(전역 워커 설정으로 올리지 않음). 비어 있으면 쓰기 요청은 받지 않는다.
+	TaskWritePaths []string `json:"taskWritePaths,omitempty"`
+}
+
+// TaskWriteRoots는 TaskWritePaths를 프로젝트 루트 기준 절대 경로로 돌려준다.
+func (p Project) TaskWriteRoots() []string {
+	out := make([]string, 0, len(p.TaskWritePaths))
+	for _, rel := range p.TaskWritePaths {
+		out = append(out, filepath.Join(p.Path, filepath.FromSlash(rel)))
+	}
+	return out
 }
 
 var projectIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -72,8 +86,36 @@ func (c *Config) normalizeProjects(configPath string) error {
 				return fmt.Errorf("%s.path(%s)가 projects[%d].path와 같거나 겹칩니다(프로젝트는 서로 다른 저장소 루트여야 합니다)", key, p.Path, j)
 			}
 		}
+		for j, rel := range p.TaskWritePaths {
+			if err := checkTaskWritePath(rel); err != nil {
+				return fmt.Errorf("%s.taskWritePaths[%d]: %w", key, j, err)
+			}
+		}
 		roots = append(roots, root)
 		p.Path = dir
+	}
+	return nil
+}
+
+// checkTaskWritePath는 작업 쓰기 범위 하나가 프로젝트 루트 아래의 정리된 상대 경로인지 본다.
+// 루트 전체(.)와 .git은 받지 않는다(구현·Git 추적 변경은 그 저장소의 worktree에서 함).
+func checkTaskWritePath(rel string) error {
+	switch {
+	case rel == "" || strings.TrimSpace(rel) != rel:
+		return fmt.Errorf("빈 값이나 앞뒤 공백은 쓸 수 없습니다: %q", rel)
+	case strings.ContainsAny(rel, "\\\x00\n\r"):
+		return fmt.Errorf("역슬래시·제어 문자는 쓸 수 없습니다: %q", rel)
+	case path.IsAbs(rel) || strings.HasPrefix(rel, "~"):
+		return fmt.Errorf("프로젝트 루트 기준 상대 경로여야 합니다: %q", rel)
+	case path.Clean(rel) != rel:
+		return fmt.Errorf("정리된 경로여야 합니다: %q 대신 %q", rel, path.Clean(rel))
+	case rel == ".":
+		return fmt.Errorf("루트 전체는 쓸 수 없습니다. 쓸 폴더만 적으세요")
+	}
+	for _, c := range strings.Split(rel, "/") {
+		if c == ".." || c == ".git" {
+			return fmt.Errorf("%s 구성 요소는 쓸 수 없습니다: %q", c, rel)
+		}
 	}
 	return nil
 }

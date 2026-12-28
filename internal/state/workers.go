@@ -29,6 +29,18 @@ type Worker struct {
 	LastRun *WorkerRun `json:"lastRun,omitempty"`
 	// LastCheck는 steward worker doctor의 마지막 진단 요약이다(없으면 진단하지 않음).
 	LastCheck *WorkerCheck `json:"lastCheck,omitempty"`
+	// Project는 워커 worktree가 속한 설정 projects의 id다(worktree 기록에서 옮김).
+	Project string `json:"project,omitempty"`
+	// Resources는 이 작업에만 준 worktree 밖 읽기·쓰기 경로다(worker add --read·--write). 등록된 프로젝트의
+	// 승인 범위 안만 받고, 실행할 때 설정으로 다시 확인한다. 전역 설정(workerWritableDirs)으로 올리지 않는다.
+	Resources []TaskResource `json:"resources,omitempty"`
+}
+
+// TaskResource는 작업 하나에 준 추가 리소스다. Access는 read 또는 write, Path는 심볼릭 링크를 푼 절대 경로다.
+type TaskResource struct {
+	Access  string `json:"access"`
+	Path    string `json:"path"`
+	Project string `json:"project"`
 }
 
 // WorkerCheck는 워커 실행 환경 진단 요약이다. 문제가 있는 항목만 "종류 대상: 분류"로 남긴다(최대 8개).

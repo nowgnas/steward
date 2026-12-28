@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nowgnas/steward/internal/config"
+	"github.com/nowgnas/steward/internal/project"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worker"
@@ -77,18 +78,24 @@ func (a app) workerAdd(args []string) int {
 	session := fs.String("session", "", "")
 	model := fs.String("model", "", "")
 	asJSON := fs.Bool("json", false, "")
+	var resources []pathCheck
+	fs.Var(pathCheckList{access: project.AccessRead, list: &resources}, "read", "")
+	fs.Var(pathCheckList{access: project.AccessWrite, list: &resources}, "write", "")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
 		return a.usage("%s", flagError(err))
 	}
 	if len(rest) != 1 || !worktree.ValidSlug(rest[0]) {
-		return a.usage("사용법: steward worker add <slug> --cli <%s> [--model <모델>] [--worktree <경로>] [--session <id>]", strings.Join(route.KnownCLIs(), "|"))
+		return a.usage("사용법: steward worker add <slug> --cli <%s> [--model <모델>] [--worktree <경로>] [--session <id>] [--read <경로>]... [--write <폴더>]...", strings.Join(route.KnownCLIs(), "|"))
 	}
 	if !config.IsKnownCLI(*cli) {
 		return a.usage("--cli가 필요합니다 (%s)", strings.Join(route.KnownCLIs(), "|"))
 	}
 	if *wtPath != "" && !filepath.IsAbs(*wtPath) {
 		return a.usage("--worktree는 절대 경로여야 합니다: %q", *wtPath)
+	}
+	if len(resources) > 0 && !project.SupportsTaskResources(*cli) {
+		return a.usage("--read·--write(작업 리소스)는 claude·codex 워커만 받습니다: %s", *cli)
 	}
 	slug := rest[0]
 
@@ -101,10 +108,20 @@ func (a app) workerAdd(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	// 작업 리소스는 사용자가 승인한 범위(등록된 프로젝트, 쓰기는 그 프로젝트의 taskWritePaths) 안만 받는다.
+	var taskResources []state.TaskResource
+	for _, r := range resources {
+		got, err := project.ResolveTaskResource(cfg, r.access, r.path, wt.Path, wt.RepoRoot)
+		if err != nil {
+			return a.fail(err)
+		}
+		taskResources = append(taskResources, got)
+	}
 	var added state.Worker
 	err = store.UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
 		next, w, err := worker.Add(cur, state.Worker{
 			Slug: slug, CLI: *cli, Model: strings.TrimSpace(*model), Worktree: wt.Path, RepoRoot: wt.RepoRoot, Branch: wt.Branch, Session: *session,
+			Project: wt.Project, Resources: taskResources,
 		}, cfg.MaxWorkers, a.clock())
 		added = w
 		return next, err
@@ -117,10 +134,23 @@ func (a app) workerAdd(args []string) int {
 		return a.writeJSON(workerOutput{Version: route.OutputVersion, Worker: added})
 	}
 	fmt.Fprintf(a.stdout, "워커 %s를 %s 상태로 기록했습니다(%s, %s)\n", slug, worker.StatusLabel(added.Status), added.CLI, added.Worktree)
+	if added.Project != "" {
+		fmt.Fprintf(a.stdout, "  프로젝트: %s\n", added.Project)
+	}
+	for _, r := range added.Resources {
+		fmt.Fprintf(a.stdout, "  작업 리소스: %s %s (프로젝트 %s)\n", accessLabel(r.Access), r.Path, r.Project)
+	}
 	if added.Status == worker.StatusWaiting {
 		fmt.Fprintf(a.stdout, "동시 워커 상한(%d개)에 닿아 대기입니다. 다른 워커가 끝나면 steward worker update %s --status running으로 올리세요\n", cfg.MaxWorkers, slug)
 	}
 	return exitOK
+}
+
+func accessLabel(access string) string {
+	if access == project.AccessWrite {
+		return "쓰기"
+	}
+	return "읽기"
 }
 
 // findWorktree는 워커 기록에 붙일 steward worktree를 찾는다. path가 있으면 그 경로의 기록,

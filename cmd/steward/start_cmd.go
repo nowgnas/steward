@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nowgnas/steward/internal/config"
+	"github.com/nowgnas/steward/internal/project"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/status"
@@ -62,6 +63,9 @@ type startPlan struct {
 	shownArgv []string
 	// sessionID는 claude 워커에 --session-id로 넘기는 새 세션 id다(claude만, 그 밖에는 빈 값).
 	sessionID string
+	// taskReads·taskWrites는 워커 기록의 작업 리소스를 지금 설정으로 다시 확인한 claude 읽기 규칙과 쓰기 폴더다.
+	// 실행 때 execWorker가 같은 방법으로 다시 찾아 붙인다(여기 값은 보여 주기용). taskWarnings는 뺀 항목이다.
+	taskReads, taskWrites, taskWarnings []string
 }
 
 func (a app) workerStart(args []string) int {
@@ -222,6 +226,8 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	// codex는 worktree 밖 git 메타데이터(gitdir·objects·refs·logs)도 쓰기 허용해야 커밋할 수 있다.
 	p.gitDirs = a.findGitDirs(p.w.CLI, p.w.Worktree, rec.RepoRoot, untrustedRoots(cfg, rec))
 
+	p.taskReads, p.taskWrites, p.taskWarnings = project.TaskResourceArgs(cfg, p.w.CLI, p.w)
+
 	if dryRun {
 		p.taskCheckWarnings = worker.TaskCheckMissingMessages(promptForCheck)
 	}
@@ -229,7 +235,8 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 		p.logPath = config.WorkerLogPath(cfg.StateDir, slug)
 		// 실행할 때는 execWorker가 명령 확인 뒤 같은 경로를 덧붙인다. 여기 argv는 보여 주기용이다.
 		p.shownArgv, _ = worker.AddWritableDirs(p.w.CLI, p.argv, p.promptIdx,
-			append(append([]string{}, p.writableDirs...), p.gitDirs...))
+			append(append(append([]string{}, p.writableDirs...), p.gitDirs...), p.taskWrites...))
+		p.shownArgv, _ = worker.AddAllowedTools(p.w.CLI, p.shownArgv, p.taskReads)
 		return p, nil
 	}
 	exists := a.appExists
@@ -254,7 +261,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	}
 	// 탭의 worker run은 실행할 때 설정 workerWritableDirs(--writable-dirs)·git 쓰기 경로(--git-dirs)를 다시 찾아 덧붙인다.
 	if p.tabCmd, err = worker.TabCommand(exe, p.w.CLI, p.w.Worktree, p.argv, p.promptIdx, p.snapshot,
-		worker.SupportsWritableDirs(p.w.CLI) && len(cfg.WorkerWritableDirs) > 0, worker.SupportsGitDirs(p.w.CLI)); err != nil {
+		worker.SupportsWritableDirs(p.w.CLI) && len(cfg.WorkerWritableDirs) > 0, worker.SupportsGitDirs(p.w.CLI), p.w.Slug); err != nil {
 		return startPlan{}, err
 	}
 	p.launcher = worker.TerminalLauncher(p.term, "worker:"+slug, p.w.Worktree, p.tabCmd)
@@ -415,6 +422,28 @@ func (a app) printPlan(p startPlan) {
 	default:
 		fmt.Fprintln(a.stdout, "git:       없음(덧붙이지 않음)")
 	}
+	if p.w.Project != "" {
+		fmt.Fprintf(a.stdout, "프로젝트:  %s\n", p.w.Project)
+	}
+	for _, r := range p.w.Resources {
+		fmt.Fprintf(a.stdout, "작업 리소스: %s %s (프로젝트 %s)\n", accessLabel(r.Access), r.Path, r.Project)
+	}
+	if len(p.taskWrites) > 0 {
+		fmt.Fprintf(a.stdout, "           쓰기: %s (--add-dir, 이 작업에만)\n", strings.Join(p.taskWrites, ", "))
+	}
+	if len(p.taskReads) > 0 {
+		if p.mode == worker.ModeHeadless {
+			fmt.Fprintf(a.stdout, "           읽기: %s (--allowedTools에 더함, 이 작업에만)\n", strings.Join(p.taskReads, ", "))
+		} else {
+			fmt.Fprintln(a.stdout, "           읽기: 대화형 claude는 탭에서 사람이 승인합니다")
+		}
+	}
+	if p.w.CLI == config.CLICodex && hasRead(p.w.Resources) {
+		fmt.Fprintln(a.stdout, "           읽기: codex는 따로 열지 않습니다(샌드박스가 읽기를 막지 않는 것으로 봄, 미검증)")
+	}
+	for _, w := range p.taskWarnings {
+		fmt.Fprintf(a.stdout, "           경고: %s\n", w)
+	}
 	if len(p.tools) > 0 {
 		fmt.Fprintf(a.stdout, "tools:     %s (--allowedTools, 출처: %s)\n", strings.Join(p.tools, ", "), p.toolsSource)
 		for _, w := range p.toolWarnings {
@@ -434,6 +463,15 @@ func (a app) printPlan(p startPlan) {
 	fmt.Fprintf(a.stdout, "탭 명령:   %s\n", p.tabCmd)
 	fmt.Fprintf(a.stdout, "실행기:    %s\n", worker.ShellJoin(p.launcher))
 	fmt.Fprintln(a.stdout, "(dry-run: 탭을 열지 않았고 지시문 사본도 쓰지 않았습니다)")
+}
+
+func hasRead(rs []state.TaskResource) bool {
+	for _, r := range rs {
+		if r.Access == project.AccessRead {
+			return true
+		}
+	}
+	return false
 }
 
 // startHeadless는 worker run과 같은 경로(한도·모델 오류 감지 포함)로 워커를 실행하고 출력을 로그에 남긴다.
@@ -462,7 +500,7 @@ func (a app) startHeadless(cfg config.Config, p startPlan) int {
 	}
 	// stdin은 비워 둔다(claude -p 등이 관리 세션의 입력을 기다리지 않게).
 	code := a.execWorker(cfg, workerExec{
-		cli: p.w.CLI, dir: p.w.Worktree, argv: p.argv, writableDirs: p.writableDirs, gitDirs: p.gitDirs,
+		cli: p.w.CLI, dir: p.w.Worktree, slug: p.w.Slug, argv: p.argv, writableDirs: p.writableDirs, gitDirs: p.gitDirs,
 		stdin: strings.NewReader(""), stdout: logf, stderr: logf, onStarted: onStarted,
 	})
 	// onStarted는 execWorker 안에서(같은 고루틴) 불리므로 여기서 stopCodex를 읽어도 된다. 시작하지 못했으면 nil이다.

@@ -98,7 +98,7 @@ cd steward
 | `allowedBashPrefixes` | 없음 | hook이 추가로 허용할 Bash 명령 접두어(단어 단위) |
 | `managerCommands` | 없음 | hook이 추가로 허용할 명령과 하위 명령. `{"command", "subcommands"}` 목록이며 첫 인자가 `subcommands` 중 하나일 때만 허용합니다. `allowedBashPrefixes`와 달리 `cwd`와 경로 인자가 쓰기 허용 폴더 밖인지, 인자에 glob·`~user`가 없는지를 함께 검사합니다. 셸·간접 실행 명령(`bash`, `sudo`, `xargs` 등)과 hook이 따로 판정하는 `git`·`gh`·`steward`, 빈 `subcommands`는 설정 오류. 아래 가상의 `tasktool` 설정 예시 참고 |
 | `workerWritableDirs` | 없음 | `worker start`가 codex·claude 워커에 `--add-dir`로 덧붙일 쓰기 허용 폴더. 항목마다 고정 경로 `{"path": "~/x"}`나 worktree에서 실행해 stdout 마지막 줄을 경로로 쓰는 명령 `{"command": ["도구", "인자"]}` 중 하나만 적습니다. 상태 폴더·설정 폴더와 겹치는 고정 경로는 설정 오류이고, 실행 때 찾은 경로가 겹치거나 저장소·worktree를 덮으면 경고 후 뺍니다. 아래 [worker start](#worker-start-관리-세션의-워커-띄우기) 참고 |
-| `projects` | 없음 | 관리 세션이 실행 위치와 관계없이 읽고 관리 문서를 쓸 프로젝트. `{"id": "app", "path": "~/src/app"}` 항목의 배열이며 사용자만 설정 파일로 등록합니다(관리 세션은 설정 폴더에 쓸 수 없음). 아래 [project](#project-여러-프로젝트를-관리하는-관리-세션) 참고. `id`는 영문 소문자·숫자·하이픈(63자 이하), `path`는 절대 경로나 `~/` 경로. id·경로 중복, 서로 겹치는 경로, 루트·홈 자체, 설정 폴더를 품은 경로, 상태 폴더와 겹치는 경로는 설정 오류. 경로가 지금 없어도 설정 오류는 아닙니다(`project doctor`가 알림) |
+| `projects` | 없음 | 관리 세션이 실행 위치와 관계없이 읽고 관리 문서를 쓸 프로젝트. `{"id": "app", "path": "~/src/app", "taskWritePaths": ["docs/generated"]}` 항목의 배열이며(`taskWritePaths`는 선택: 워커 작업이 `worker add --write`로 요청할 수 있는 루트 기준 상대 폴더. `.`·`..`·`.git`·절대 경로는 설정 오류) 사용자만 설정 파일로 등록합니다(관리 세션은 설정 폴더에 쓸 수 없음). 아래 [project](#project-여러-프로젝트를-관리하는-관리-세션) 참고. `id`는 영문 소문자·숫자·하이픈(63자 이하), `path`는 절대 경로나 `~/` 경로. id·경로 중복, 서로 겹치는 경로, 루트·홈 자체, 설정 폴더를 품은 경로, 상태 폴더와 겹치는 경로는 설정 오류. 경로가 지금 없어도 설정 오류는 아닙니다(`project doctor`가 알림) |
 | `cooldownMinutes` | `30` | 리셋 시각을 모르는 한도 기록의 쿨다운(분, 1 이상) |
 | `models` | 없음 | `route --live`의 CLI별 모델 덮어쓰기. 예: `{"codex": "gpt-x"}`. 배정표의 기본 모델 이름은 예시라 계정에서 쓸 수 있는 모델로 바꿔 쓰세요 |
 | `limitPatterns` | 아래 기본값 | `worker run`이 한도 오류로 볼 CLI별 정규식(Go RE2) 목록. 있으면 그 CLI의 기본값을 통째로 바꿈 |
@@ -579,6 +579,7 @@ steward worker remove fix-login                     # 완료된 기록 삭제
 - **같은 slug 다시 추가:** 이전 기록이 완료면 새 기록으로 바꾸고, 아니면 오류입니다. worktree는 `--worktree <경로>`로 지정할 수 있습니다. 지정하지 않으면 slug가 같은 `wt create` 기록을 씁니다.
 - **stale:** 아무것도 종료하지 않습니다. `--idle 90m`처럼 기준을 바꿀 수 있고, 기본은 설정 `staleIdleMinutes`(120분)입니다. 대기 워커는 세션이 없으므로 넣지 않습니다.
 - **worker run 연동:** 기록된 워커의 worktree에서 `steward worker run`을 실행하면 시작과 종료 때 갱신 시각이 바뀌고, 실행 중에는 PID가 기록됩니다.
+- **작업 리소스:** `worker add --read <경로>`·`--write <폴더>`로 이 작업에만 worktree 밖 경로를 줍니다(등록된 프로젝트의 승인 범위 안만). [project](#project-여러-프로젝트를-관리하는-관리-세션)의 "워커 작업과 프로젝트" 참고.
 - **모델:** `--model`은 표시용입니다(`worker add`·`update`). 리뷰 게이트 기록은 `steward review record`가 따로 맡습니다.
 - **알림:** `update`로 완료·사람 리뷰·막힘이 되면(에이전트 리뷰 제외) 설정 `notify`에 따라 Slack 알림을 보냅니다(기본 꺼짐).
 - **remove:** 기록만 지우고 worktree와 세션은 그대로 둡니다. 완료가 아닌 기록은 `--force`가 필요합니다.
@@ -619,13 +620,29 @@ steward hook은 읽기를 막지 않으므로, CWD 밖 읽기 실패와 `notes/`
 - **관리 세션 열기:** `steward-open [repo]`가 `steward project launch-args --cwd <repo>`의 결과를 `claude --settings <hook 설정> --add-dir <메모 폴더> --add-dir <프로젝트 루트>... --add-dir <allowedWritePaths 폴더>...`로 붙입니다. `allowedWritePaths`는 hook이 이미 쓰기를 허용한 폴더라 함께 더합니다(등록이 하나라도 있을 때만). 실행 위치 아래의 폴더는 이미 작업 폴더라 빼고, 지금 없는 루트·폴더나 만들지 못한 관리 문서 폴더는 경고 한 줄을 남기고 그것만 뺍니다. 설정을 바꾼 뒤에는 관리 세션을 다시 열어야 적용됩니다.
 - **읽기:** 등록된 프로젝트는 어디서 연 관리 세션이든 절대 경로로 읽습니다. 사본을 `notes/`로 옮기지 않아도 됩니다. 미등록 경로는 claude가 승인을 묻습니다(승인 범위 밖에서만 승인 요청).
 - **관리 문서:** 프로젝트별 산출물은 `notes/_projects/<id>/`(launch-args가 루트가 있는 프로젝트만 만듦)에 둡니다. 워커 slug 폴더(`notes/<slug>/`)와 겹치지 않게 `_projects` 아래에 둡니다. 프로젝트 안의 Git 추적 문서와 구현 코드는 지금처럼 `wt create`로 만든 worktree의 워커가 고칩니다(hook이 관리 세션의 직접 수정을 막음). 프로젝트 안 특정 폴더에 관리 세션이 직접 써야 하면 사용자가 `allowedWritePaths`로 따로 엽니다(위처럼 작업 폴더에도 더해짐).
-- **넓히지 않는 것:** hook의 쓰기 허용, `allowedWritePaths`·`workerWritableDirs`의 기존 범위(`allowedWritePaths`는 CLI 작업 폴더에 더할 뿐 범위는 그대로), 워커의 작업 폴더(`worker start`는 지금처럼 `workerWritableDirs`만 `--add-dir`로 붙임)는 바뀌지 않습니다. 등록한 루트는 관리 세션 claude의 작업 폴더가 되므로, 그 안의 민감 파일은 claude의 `permissions.deny` 같은 CLI 설정으로 따로 막아야 합니다(steward는 읽기를 막지 않음).
+- **넓히지 않는 것:** hook의 쓰기 허용, `allowedWritePaths`·`workerWritableDirs`의 기존 범위(`allowedWritePaths`는 CLI 작업 폴더에 더할 뿐 범위는 그대로)는 바뀌지 않습니다. 워커는 아래 작업 리소스를 요청한 작업에만 더 받습니다. 등록한 루트는 관리 세션 claude의 작업 폴더가 되므로, 그 안의 민감 파일은 claude의 `permissions.deny` 같은 CLI 설정으로 따로 막아야 합니다(steward는 읽기를 막지 않음).
 - **상대 경로:** hook과 `project doctor`는 상대 경로를 관리 세션의 실행 위치(입력의 `cwd`) 기준으로 풉니다. 다른 프로젝트의 파일은 절대 경로로 다룹니다.
 
 ```sh
 steward project list [--json]     # 등록된 프로젝트, 루트가 있는지·git인지, 관리 문서 폴더
 steward project doctor --read ~/src/app/docs/spec.md --write ~/.local/state/steward/notes/_projects/app/plan.md
 steward project doctor --cwd /abs/dir --read <경로> --json
+```
+
+#### 워커 작업과 프로젝트
+
+- **프로젝트 묶기:** `steward wt create <slug> --project <id>`는 등록된 프로젝트 루트에 worktree를 만들고 기록에 프로젝트 id를 남깁니다(`--repo`와 함께 쓰지 않음). `--repo`나 실행 위치로 만든 경우에도 저장소 루트가 등록된 루트와 같으면 그 id를 남깁니다. `worker add`는 worktree의 프로젝트를 워커 기록(`project`)으로 옮기고, `worker start --dry-run`이 보여 줍니다. `wt list`·`wt clean`도 `--project`로 저장소를 고를 수 있습니다.
+- **작업 리소스:** `steward worker add <slug> --cli <claude|codex> [--read <경로>]... [--write <폴더>]...`로 이 작업에만 worktree 밖 경로를 줍니다. 받는 범위는 사용자가 승인한 곳뿐입니다.
+  - 읽기: 등록된 프로젝트 루트 아래의 있는 파일·폴더
+  - 쓰기: 등록된 프로젝트의 `taskWritePaths` 아래의 있는 폴더. 이 작업 저장소 안은 받지 않습니다(그 저장소 변경은 worktree에서). 여러 저장소를 고치는 일은 저장소마다 worktree와 워커를 따로 둡니다
+  - 공통: 절대 경로나 `~/` 경로(`..` 없음), 심볼릭 링크를 푼 실제 경로로 판단. 이 작업의 worktree 안, 공백·쉼표·괄호·glob 문자(`*?[]{}`)·역슬래시가 든 경로는 거부(claude 규칙에 그대로 들어가 범위를 넓힐 수 있음). `taskWritePaths` 폴더 자체가 링크를 거쳐 다른 곳을 가리키면 그 승인은 쓰지 않음
+- **붙이는 방법:** 실행할 때(`worker start`의 headless·terminal 탭, `worker run`) 워커 기록의 리소스를 지금 설정으로 다시 확인해 붙입니다. 어느 기록인지는 slug로 고릅니다(`worker start`가 넘기고, 탭 명령은 `worker run --slug <slug>`). 직접 `worker run`을 `--slug` 없이 부르면 그 worktree의 진행 중 기록이 하나일 때만 붙이고, 여럿이면 붙이지 않고 경고합니다. 쓰기는 `--add-dir`(claude는 명령 끝, codex는 `exec` 뒤), claude 읽기는 `--allowedTools`에 `Read(//<경로>/**)` 규칙으로 더합니다. 대화형 claude(`--allowedTools` 없음)는 읽기를 탭에서 사람이 승인하고, codex는 샌드박스가 읽기를 막지 않는 것으로 보고 읽기를 따로 열지 않습니다(둘 다 실제 CLI로는 미검증). cursor·agy는 범위를 좁혀 여는 방법을 확인하지 못해 받지 않습니다.
+- **승인을 거두면:** 설정에서 등록이나 `taskWritePaths`를 빼면 다음 실행부터 그 리소스를 붙이지 않고 경고 한 줄을 남깁니다(넓히는 쪽으로 실패하지 않음). 작업 리소스는 전역 설정(`workerWritableDirs`)으로 올리지 않습니다.
+
+```sh
+steward wt create report-sync --project app
+steward worker add report-sync --cli claude --read ~/work/infra/docs --write ~/work/infra/docs/generated
+steward worker start report-sync --prompt-file report-sync/task.md --dry-run   # 프로젝트·작업 리소스 줄 확인
 ```
 
 `project doctor`는 아무것도 만들거나 고치지 않습니다. `--read`·`--write`로 준 경로마다(준 순서대로) 결과를 하나로 나눕니다. `--read=~/x`, `--cwd=~/x`처럼 셸이 풀지 않은 `~/`도 홈 기준으로 풉니다(`~user`는 받지 않음).
@@ -676,7 +693,7 @@ steward wt clean --keep-artifacts --apply  # ignored 보고서·로그를 상태
 steward wt clean --discard-ignored --apply # ignored 항목을 복사 없이 모두 삭제(검토를 마쳤을 때)
 ```
 
-공통 옵션: `--repo <경로>`(기본 현재 폴더), `--base <브랜치>`(기본 `origin/HEAD` → `main` → `master`), `--json`.
+공통 옵션: `--repo <경로>`(기본 현재 폴더) 또는 `--project <id>`(등록된 프로젝트 루트), `--base <브랜치>`(기본 `origin/HEAD` → `main` → `master`), `--json`.
 
 - slug는 소문자·숫자·하이픈만 쓰고, 하이픈으로 시작할 수 없으며 63자 이하입니다.
 - 다른 worktree 안에서 실행해도 메인 저장소 기준 위치를 씁니다.

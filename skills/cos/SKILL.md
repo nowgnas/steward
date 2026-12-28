@@ -32,7 +32,8 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 2. **의도 확인 (복잡한 요청만)** — 범위·완료 기준이 모호하거나 여러 해석이 가능할 때만 질문한다. 단순한 요청은 바로 다음 단계로 간다.
 3. **스펙 정리·승인** — 목표, 범위·비범위, 완료 기준, 검증 방법을 짧게 적고 승인을 받는다. 승인 전에는 워커를 띄우지 않는다.
    - 사용자의 요청에 범위와 방법(할 일·제약·완료 기준)이 이미 들어 있으면 그 요청을 승인된 스펙으로 보고 승인을 다시 묻지 않는다. 스펙은 지시문으로만 정리해 바로 넘긴다.
-   - worktree 밖 파일(다른 저장소, `~/.claude` 아래 등)이 필요한 작업이면 스펙 첫 단계에 "그 파일을 worktree로 가져오기"를 넣는다. `steward worker run`·`start`는 `--add-dir`를 막으므로 워커는 worktree 밖을 읽거나 고칠 수 없다. 가져오는 단계는 이 세션이 `notes/`에 사본을 두고 지시문에 그 경로를 적는 식으로 한다. 사본은 작업에 필요한 부분만 두고 비밀값·민감 설정은 옮기지 않는다.
+   - 워커가 등록된 다른 프로젝트의 파일을 읽어야 하면 사본 대신 `steward worker add <slug> ... --read <절대 경로>`로 그 작업에만 연다. 등록된 프로젝트의 `taskWritePaths` 안 폴더에 써야 하면 `--write <폴더>`를 쓴다. 범위 밖이면 거부되니 넓히려 하지 말고 사용자에게 등록이나 `taskWritePaths`를 요청한다. 다른 저장소의 코드·추적 문서를 고치는 일은 그 저장소의 worktree와 워커를 따로 만든다.
+   - 그 밖의 worktree 밖 파일(미등록 저장소, `~/.claude` 아래 등)이 필요한 작업이면 스펙 첫 단계에 "그 파일을 worktree로 가져오기"를 넣는다. `steward worker run`·`start`는 `--add-dir`를 막으므로 워커는 worktree 밖을 읽거나 고칠 수 없다. 가져오는 단계는 이 세션이 `notes/`에 사본을 두고 지시문에 그 경로를 적는 식으로 한다. 사본은 작업에 필요한 부분만 두고 비밀값·민감 설정은 옮기지 않는다.
    - 설정 `workerWritableDirs`에 적은 폴더(예: 작업 도구의 상태 폴더)는 예외로, `worker start`가 codex·claude 워커에 쓰기 허용한다(`--dry-run`의 `쓰기:` 줄로 확인).
    - codex 워커에는 `worker start`가 worktree의 git 쓰기 경로(gitdir·공통 디렉터리의 `objects`·`refs`·`logs`, hooks·config 제외)도 자동으로 허용해 워커가 커밋할 수 있다(`--dry-run`의 `git:` 줄로 확인, `worker run`은 `--git-dirs`를 붙일 때만).
 4. **CLI 선택** — `steward route --task <fix|impl|review|read> --live`로 쿨다운 중인 CLI를 건너뛴 추천 CLI·모델과 폴백을 받는다. 종료 코드 3이면 모든 후보가 쿨다운이니 알려 준 해제 시각까지 기다리거나 사용자에게 묻는다. 배정 기준은 `routing.md`.
@@ -43,7 +44,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    - "모델 오류: 지정한 모델을 이 계정에서 쓸 수 없습니다"는 한도가 아니다(쿨다운 기록 없음). `steward worker update <slug> --model <다른 모델>`로 바꾼 뒤 다시 띄운다.
 5. **worktree 생성·워커 위임** — 순서대로 한다. 관리 세션 하나에서 여러 저장소 작업을 맡으므로 저장소는 이 세션의 현재 폴더로 가정하지 않는다.
    0. **저장소 정하기** — 요청에 저장소(이름이나 경로)가 있으면 그것을 쓴다. 이름만 있으면 먼저 `steward project list --json`의 `id`와, 없으면 `steward repos --json`의 `name`과 맞춰 경로를 찾는다. 요청에 없으면 `steward repos --json`으로 후보(최근 작업 순)를 받아 `AskUserQuestion`으로 고르게 한다: 최근 저장소 최대 3개를 선택지로(라벨은 이름, 설명은 `~` 경로와 활성 워커 수), 목록에 없는 폴더는 "Other"로 경로를 받는다. 후보가 없으면 경로를 묻는다. 고른 경로가 git 저장소가 아니면(`wt create`가 실패) 다시 묻는다. 한 번 정한 저장소는 같은 요청의 다른 작업에도 쓰되, 새 요청마다 다시 확인한다.
-   1. `steward wt create <slug> --repo <저장소 경로>`로 작업별 worktree를 만든다. worktree는 **이 명령으로만** 만든다. `EnterWorktree` 같은 도구나 `git worktree add`는 hook에 막히고, 만들어도 steward 기록에 남지 않는다. slug는 저장소가 달라도 진행 중인 다른 워커와 겹치지 않게 정한다(워커 기록은 slug가 키다).
+   1. `steward wt create <slug> --repo <저장소 경로>`(등록된 프로젝트면 `--project <id>`)로 작업별 worktree를 만든다. worktree는 **이 명령으로만** 만든다. `EnterWorktree` 같은 도구나 `git worktree add`는 hook에 막히고, 만들어도 steward 기록에 남지 않는다. slug는 저장소가 달라도 진행 중인 다른 워커와 겹치지 않게 정한다(워커 기록은 slug가 키다).
    2. `steward worker add <slug> --cli <cli> [--model <model>] --worktree <1에서 출력된 경로>`로 기록한다(4단계의 추천 CLI·모델). `--worktree`를 주면 같은 slug의 worktree가 다른 저장소에 있어도 헷갈리지 않는다. 결과가 **대기**면 띄우지 않는다. 모델을 비우면 route 추천 모델을 쓴다.
    3. 승인된 스펙을 지시문으로 상태 폴더의 `notes/` 아래 파일(예: `notes/<slug>/task.md`)에 `Write`로 쓴다. 여러 줄·따옴표를 그대로 써도 된다. 지시문 첫 글자가 `-`이면 거부되니 제목 줄로 시작한다. 지시문은 목표·범위(범위 밖)·완료 기준·검증 명령 네 칸에 읽을 파일·문서 경로(`참고:`)만 더한다. 저장소에서 확인할 수 있는 정보(구조·빌드 방법·저장소 지침 내용)는 옮기지 않고 경로만 적는다.
    4. 작업이 worktree 밖 캐시·네트워크·로컬 포트·특정 명령을 쓰면 `steward worker doctor <slug> --write <경로> --net <host> --port <n> --cmd "<검증 명령>"`으로 워커 환경에서 될지 먼저 진단한다. `policy`·`setup` 등 막는 항목은 다음 할 일대로 사람에게 설정을 요청하거나 그 단계를 관리 세션에서 맡고, `unverified`는 워커에 맡기되 실패하면 권한 문제로 단정하지 말고 진단 결과와 함께 보고한다. 권한을 스스로 넓히지 않는다.
