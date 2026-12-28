@@ -367,6 +367,14 @@ func TestResolveTaskResource(t *testing.T) {
 	if _, err := ResolveTaskResource(cfg, AccessWrite, filepath.Join(b, ".git"), wt, a); err == nil {
 		t.Error(".git을 받음")
 	}
+	// 링크 승인 폴더와 무관한 범위 밖 요청은 "taskWritePaths 밖"이라고 알린다.
+	other := filepath.Join(b, "other")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveTaskResource(cfg, AccessWrite, other, wt, a); err == nil || !strings.Contains(err.Error(), "taskWritePaths 밖") {
+		t.Errorf("무관한 범위 밖 = %v", err)
+	}
 	// glob·역슬래시 문자는 읽기 규칙을 넓힐 수 있어 받지 않는다.
 	for _, name := range []string{"star*", "q?", "br[a]", "c{d}", `back\slash`} {
 		d := filepath.Join(b, name)

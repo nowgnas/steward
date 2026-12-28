@@ -165,10 +165,18 @@ func TestWorkerRunTaskResources(t *testing.T) {
 	if code != exitOK || out != want {
 		t.Fatalf("headless = %d\n%s\nwant\n%s\nstderr %s", code, out, want, stderr)
 	}
-	// 대화형(--allowedTools 없음)은 읽기 규칙을 붙이지 않고 알린다. 쓰기는 붙인다.
+	// --allowedTools가 없는 명령(대화형 탭, 허용 도구 없는 headless)에도 읽기 규칙을 끝에 붙인다.
 	code, out, stderr = run("claude", "작업 지시")
-	if code != exitOK || strings.Contains(out, "Read(") || !strings.Contains(out, "[--add-dir]") || !strings.Contains(stderr, "--allowedTools가 없어") {
-		t.Fatalf("대화형 = %d %s %s", code, out, stderr)
+	if code != exitOK || !strings.HasSuffix(out, "[--allowedTools]\n["+readRule+"]\n") || !strings.Contains(out, "[--add-dir]") {
+		t.Fatalf("--allowedTools 없음 = %d %s %s", code, out, stderr)
+	}
+	// 기록과 다른 CLI로 직접 실행하면 붙이지 않는다.
+	writeScript(t, bin, "codex", `for a in "$@"; do printf '[%s]\n' "$a"; done`)
+	var cout, cerr bytes.Buffer
+	ca := app{stdin: strings.NewReader(""), stdout: &cout, stderr: &cerr, now: func() time.Time { return fixedNow }}
+	if code := ca.run([]string{"worker", "run", "--cli", "codex", "--dir", wt, "--slug", "task", "--", "codex", "exec", "작업 지시"}); code != exitOK ||
+		strings.Contains(cout.String(), "--add-dir") || !strings.Contains(cerr.String(), "claude 기록이라 codex 실행에") {
+		t.Fatalf("CLI 불일치 = %d %s %s", code, cout.String(), cerr.String())
 	}
 	// dry-run은 붙일 리소스를 보여 준다.
 	notes := filepath.Join(os.Getenv("STEWARD_STATE_DIR"), "notes")

@@ -776,7 +776,7 @@ func (a app) runWorkerRun(args []string) int {
 }
 
 // addTaskResources는 worktree path의 워커 기록에 남은 작업 리소스를 argv에 붙인다. 쓰기는 --add-dir, claude 읽기는
-// --allowedTools의 Read 규칙이다. slug가 있으면 그 기록을 쓰고, 없으면 이 worktree의 완료되지 않은 기록이 하나일 때만 쓴다
+// --allowedTools의 Read 규칙이다(없으면 붙임). 기록의 CLI와 실행 CLI가 다르면 붙이지 않는다. slug가 있으면 그 기록을 쓰고, 없으면 이 worktree의 완료되지 않은 기록이 하나일 때만 쓴다
 // (여럿이면 어느 작업의 리소스인지 알 수 없어 붙이지 않고 경고).
 func (a app) addTaskResources(cfg config.Config, cli, path, slug string, argv []string) []string {
 	list, err := state.Open(cfg.StateDir).ListWorkers()
@@ -816,17 +816,16 @@ func (a app) addTaskResources(cfg config.Config, cli, path, slug string, argv []
 	if len(pick.Resources) == 0 {
 		return argv
 	}
+	if pick.CLI != cli {
+		fmt.Fprintf(a.stderr, "steward: 경고: 워커 %s는 %s 기록이라 %s 실행에 작업 리소스를 붙이지 않았습니다\n", pick.Slug, pick.CLI, cli)
+		return argv
+	}
 	reads, writes, warnings := project.TaskResourceArgs(cfg, cli, *pick)
 	for _, msg := range warnings {
 		fmt.Fprintln(a.stderr, "steward: 경고: "+msg)
 	}
 	argv, _ = worker.AddWritableDirs(cli, argv, -1, writes)
-	if out, ok := worker.AddAllowedTools(cli, argv, reads); ok {
-		argv = out
-	} else {
-		fmt.Fprintln(a.stderr, "steward: claude 명령에 --allowedTools가 없어 작업 리소스 읽기 규칙을 붙이지 않았습니다(대화형이면 탭에서 사람이 승인)")
-	}
-	return argv
+	return worker.AddAllowedTools(cli, argv, reads)
 }
 
 // workerExec는 worker run·worker start(headless)가 함께 쓰는 실행 입력이다.
