@@ -57,7 +57,7 @@ func (d Defect) Found(text string) bool {
 // Source는 replay 과제(#45)의 시작점과 기준 해답이다. 예제 저장소 대신 실제 저장소의 지난 작업(머지된 PR 하나)을
 // 다시 풀게 한다. 작업 폴더는 Base 커밋의 파일만 받는다(이력 없음). 기준 해답은 Base..Solution 변경이다.
 //
-//	repo          "self"(bench 폴더가 든 저장소) 또는 로컬 저장소의 절대 경로(~ 허용). 네트워크는 쓰지 않는다
+//	repo          "self"(과제 폴더가 든 저장소, 보통 steward) 또는 로컬 저장소의 절대 경로(~ 허용). 네트워크는 쓰지 않는다
 //	base          시작점 커밋(PR의 부모, 전체 SHA)
 //	solution      기준 해답 커밋(PR 머지 결과, 전체 SHA)
 //	acceptance    채점 때 Solution 시점 내용으로 덮어쓸 테스트 파일(저장소 루트 기준 경로, _test.go)
@@ -110,7 +110,9 @@ func checkSource(s *Source, tasksDir string) error {
 	case s.Repo == "self":
 		out, err := git(tasksDir, "rev-parse", "--show-toplevel")
 		if err != nil {
-			return fmt.Errorf("source.repo self: bench 폴더가 git 저장소 안에 있어야 합니다: %w", err)
+			// 저장소 밖 --tasks-dir에 둔 과제가 흔히 겪는 경우라, git 출력보다 고칠 방법을 먼저 보인다.
+			return fmt.Errorf(`source.repo "self"는 과제 폴더 %s가 든 git 저장소를 가리키는데, 이 폴더는 git 저장소 안에 있지 않습니다. `+
+				`저장소 밖 과제 폴더(--tasks-dir)라면 source.repo에 로컬 저장소의 절대 경로를 적으세요 (%v)`, tasksDir, err)
 		}
 		s.repoPath = strings.TrimSpace(out)
 	case strings.HasPrefix(s.Repo, "~/"):
