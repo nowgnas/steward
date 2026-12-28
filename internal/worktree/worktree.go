@@ -46,7 +46,9 @@ type Options struct {
 	StateDir    string
 	// Disposable은 wt clean이 다시 만들 수 있는 ignored 항목으로 볼 이름 패턴이다(설정 wtCleanDisposable, 기본 목록에 더함).
 	Disposable []string
-	Now        func() time.Time
+	// Project는 만든 worktree 기록에 남길 설정 projects id다(비면 남기지 않음).
+	Project string
+	Now     func() time.Time
 }
 
 // Manager는 한 저장소의 worktree를 다룬다.
@@ -60,6 +62,7 @@ type Manager struct {
 	stateDir string
 	// disposable은 설정으로 더한 다시 만들 수 있는 ignored 항목 이름 패턴이다.
 	disposable []string
+	project    string
 	now        func() time.Time
 }
 
@@ -92,6 +95,7 @@ func Open(ctx context.Context, opts Options) (*Manager, error) {
 		m.stateDir = opts.StateDir
 	}
 	m.disposable = opts.Disposable
+	m.project = opts.Project
 	m.wtDir = opts.WorktreeDir
 	if m.wtDir == "" {
 		m.wtDir = filepath.Join(filepath.Dir(mainRoot), filepath.Base(mainRoot)+"-wt")
@@ -112,6 +116,9 @@ func Open(ctx context.Context, opts Options) (*Manager, error) {
 
 // MainRoot는 메인 worktree 경로다.
 func (m *Manager) MainRoot() string { return m.mainRoot }
+
+// SetProject는 Create가 worktree 기록에 남길 설정 projects id를 정한다(Open 뒤 저장소 루트로 찾은 값).
+func (m *Manager) SetProject(id string) { m.project = id }
 
 // Base는 판별된 기본 브랜치 이름이다.
 func (m *Manager) Base() string { return m.base }
@@ -238,7 +245,7 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 	if m.store != nil {
 		err := m.store.PutWorktree(state.Worktree{
 			Slug: slug, Branch: branch, Path: path, RepoRoot: m.mainRoot,
-			Base: m.base, BaseRef: res.BaseRef, BaseCommit: baseCommit, CreatedAt: m.now().UTC(),
+			Base: m.base, BaseRef: res.BaseRef, BaseCommit: baseCommit, CreatedAt: m.now().UTC(), Project: m.project,
 		})
 		if err != nil {
 			return res, fmt.Errorf("worktree는 만들었지만 상태 기록에 실패했습니다: %w", err)

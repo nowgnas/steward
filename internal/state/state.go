@@ -26,6 +26,8 @@ type Worktree struct {
 	BaseRef    string    `json:"baseRef,omitempty"`
 	BaseCommit string    `json:"baseCommit"`
 	CreatedAt  time.Time `json:"createdAt"`
+	// Project는 이 worktree가 속한 설정 projects의 id다(wt create --project 또는 저장소가 등록된 루트와 같을 때).
+	Project string `json:"project,omitempty"`
 }
 
 type worktreeDoc struct {
