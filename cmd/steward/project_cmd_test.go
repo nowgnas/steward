@@ -112,6 +112,12 @@ func TestProjectDoctor(t *testing.T) {
 	if code != exitOK || strings.Count(out, "[통과]") != 3 || !strings.Contains(out, "steward-open") {
 		t.Fatalf("정상 = %d %s %s", code, out, stderr)
 	}
+	// 셸이 ~를 풀지 않는 --opt=~/... 형태도 홈 기준으로 푼다.
+	code, out, stderr = runApp("", "project", "doctor", "--cwd=~/elsewhere", "--read=~/src/repo-a/README.md", "--json")
+	var tilde projectDoctorOutput
+	if code != exitOK || json.Unmarshal([]byte(out), &tilde) != nil || tilde.Cwd != cwd || !tilde.Checks[0].OK() || tilde.Checks[0].Scope != "project:a" {
+		t.Fatalf("~ 경로 = %d %s %s", code, out, stderr)
+	}
 	// 경계: 프로젝트 안 직접 수정(hook), 미등록 경로 읽기(CLI), 없는 파일(경로).
 	outside := filepath.Join(os.Getenv("HOME"), "secret")
 	if err := os.MkdirAll(outside, 0o700); err != nil {

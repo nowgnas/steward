@@ -616,10 +616,10 @@ steward hook은 읽기를 막지 않으므로, CWD 밖 읽기 실패와 `notes/`
 ```
 
 - **등록:** 사용자가 설정 파일의 `projects`에 적습니다. 관리 세션은 설정 폴더에 쓸 수 없고 등록 명령도 없으므로 스스로 범위를 넓히지 못합니다. `steward repos`의 최근 저장소 목록은 고를 후보일 뿐 등록이 아닙니다. 등록이 없으면 지금까지와 같습니다.
-- **관리 세션 열기:** `steward-open [repo]`가 `steward project launch-args --cwd <repo>`의 결과를 `claude --settings <hook 설정> --add-dir <메모 폴더> --add-dir <프로젝트 루트>...`로 붙입니다. 실행 위치 아래의 폴더는 이미 작업 폴더라 빼고, 지금 없는 루트는 경고 한 줄을 남기고 뺍니다. 설정 projects를 바꾼 뒤에는 관리 세션을 다시 열어야 적용됩니다.
+- **관리 세션 열기:** `steward-open [repo]`가 `steward project launch-args --cwd <repo>`의 결과를 `claude --settings <hook 설정> --add-dir <메모 폴더> --add-dir <프로젝트 루트>... --add-dir <allowedWritePaths 폴더>...`로 붙입니다. `allowedWritePaths`는 hook이 이미 쓰기를 허용한 폴더라 함께 더합니다(등록이 하나라도 있을 때만). 실행 위치 아래의 폴더는 이미 작업 폴더라 빼고, 지금 없는 루트·폴더나 만들지 못한 관리 문서 폴더는 경고 한 줄을 남기고 그것만 뺍니다. 설정을 바꾼 뒤에는 관리 세션을 다시 열어야 적용됩니다.
 - **읽기:** 등록된 프로젝트는 어디서 연 관리 세션이든 절대 경로로 읽습니다. 사본을 `notes/`로 옮기지 않아도 됩니다. 미등록 경로는 claude가 승인을 묻습니다(승인 범위 밖에서만 승인 요청).
-- **관리 문서:** 프로젝트별 산출물은 `notes/_projects/<id>/`(launch-args가 만듦)에 둡니다. 워커 slug 폴더(`notes/<slug>/`)와 겹치지 않게 `_projects` 아래에 둡니다. 프로젝트 안의 Git 추적 문서와 구현 코드는 지금처럼 `wt create`로 만든 worktree의 워커가 고칩니다(hook이 관리 세션의 직접 수정을 막음). 프로젝트 안 특정 폴더에 관리 세션이 직접 써야 하면 사용자가 `allowedWritePaths`로 따로 엽니다.
-- **넓히지 않는 것:** hook의 쓰기 허용, `allowedWritePaths`·`workerWritableDirs`의 기존 범위, 워커의 작업 폴더(`worker start`는 지금처럼 `workerWritableDirs`만 `--add-dir`로 붙임)는 바뀌지 않습니다. 등록한 루트는 관리 세션 claude의 작업 폴더가 되므로, 그 안의 민감 파일은 claude의 `permissions.deny` 같은 CLI 설정으로 따로 막아야 합니다(steward는 읽기를 막지 않음).
+- **관리 문서:** 프로젝트별 산출물은 `notes/_projects/<id>/`(launch-args가 루트가 있는 프로젝트만 만듦)에 둡니다. 워커 slug 폴더(`notes/<slug>/`)와 겹치지 않게 `_projects` 아래에 둡니다. 프로젝트 안의 Git 추적 문서와 구현 코드는 지금처럼 `wt create`로 만든 worktree의 워커가 고칩니다(hook이 관리 세션의 직접 수정을 막음). 프로젝트 안 특정 폴더에 관리 세션이 직접 써야 하면 사용자가 `allowedWritePaths`로 따로 엽니다(위처럼 작업 폴더에도 더해짐).
+- **넓히지 않는 것:** hook의 쓰기 허용, `allowedWritePaths`·`workerWritableDirs`의 기존 범위(`allowedWritePaths`는 CLI 작업 폴더에 더할 뿐 범위는 그대로), 워커의 작업 폴더(`worker start`는 지금처럼 `workerWritableDirs`만 `--add-dir`로 붙임)는 바뀌지 않습니다. 등록한 루트는 관리 세션 claude의 작업 폴더가 되므로, 그 안의 민감 파일은 claude의 `permissions.deny` 같은 CLI 설정으로 따로 막아야 합니다(steward는 읽기를 막지 않음).
 - **상대 경로:** hook과 `project doctor`는 상대 경로를 관리 세션의 실행 위치(입력의 `cwd`) 기준으로 풉니다. 다른 프로젝트의 파일은 절대 경로로 다룹니다.
 
 ```sh
@@ -628,18 +628,18 @@ steward project doctor --read ~/src/app/docs/spec.md --write ~/.local/state/stew
 steward project doctor --cwd /abs/dir --read <경로> --json
 ```
 
-`project doctor`는 아무것도 만들거나 고치지 않습니다. `--read`·`--write`로 준 경로마다(준 순서대로) 결과를 하나로 나눕니다.
+`project doctor`는 아무것도 만들거나 고치지 않습니다. `--read`·`--write`로 준 경로마다(준 순서대로) 결과를 하나로 나눕니다. `--read=~/x`, `--cwd=~/x`처럼 셸이 풀지 않은 `~/`도 홈 기준으로 풉니다(`~user`는 받지 않음).
 
 | 결과(`outcome`) | 뜻 |
 | --- | --- |
 | `ok` | steward hook이 허용하고 CLI 작업 폴더 안 |
 | `steward_policy` | steward hook이 막음(프로젝트 안 직접 수정, 쓰기 허용 폴더 밖, `.git` 경로) |
 | `cli_access` | hook은 허용하지만 CLI 작업 폴더 밖(미등록 경로이거나 등록 뒤 관리 세션을 다시 열지 않음) |
-| `path_error` | 읽을 파일이 없음, `..` 경로, 상대 경로인데 실행 위치를 모름 |
+| `path_error` | 읽을 파일이 없음·읽기 권한 없음, 쓰기 대상이 폴더이거나 상위가 파일·쓰기 권한 없음, `..`·`~user` 경로, 상대 경로인데 실행 위치를 모름 |
 
 - CLI 칸(`cli`, `workDirs`)은 지금 설정으로 `steward-open`이 연 관리 세션을 가정한 추정입니다. 실행 중인 세션의 실제 작업 폴더와 claude의 동작은 확인하지 않으며, `--json`의 `cliVerified`는 늘 `false`입니다.
 - 등록된 루트가 없거나 폴더가 아니면 막는 항목입니다. 루트에 `.git`이 없으면 경고만 합니다. 막는 항목이 하나라도 있으면 종료 코드 5입니다.
-- `scope`는 경로가 속한 곳(`project:<id>`, `notes`, `cwd`, 빈 값=미등록)입니다. 심볼릭 링크는 푼 실제 경로로 판단하므로 프로젝트 안의 링크가 밖을 가리키면 미등록입니다.
+- `scope`는 경로가 속한 곳(`project:<id>`, `notes`, `allowedWritePaths`, `cwd`, 빈 값=미등록)입니다. 권한은 doctor를 실행한 사용자 기준(access(2))입니다. 심볼릭 링크는 푼 실제 경로로 판단하므로 프로젝트 안의 링크가 밖을 가리키면 미등록입니다.
 
 ### git (관리 세션의 git 조회)
 

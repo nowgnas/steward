@@ -68,9 +68,11 @@ func List(cfg config.Config) []Info {
 }
 
 // LaunchDirs는 cwd에서 여는 관리 세션의 CLI 작업 폴더에 더할 폴더(심볼릭 링크를 푼 절대 경로)를 돌려준다.
-// 등록된 프로젝트가 없으면 아무것도 돌려주지 않는다(기존 동작 유지). 있으면 메모 폴더와 있는 프로젝트 루트를
-// 돌려주되, cwd와 같거나 그 아래인 폴더는 이미 작업 폴더라 뺀다. 없는 루트는 경고로 남기고 뺀다.
-// create가 true면 메모 폴더와 프로젝트별 관리 산출물 폴더를 만든다(--add-dir은 있는 폴더만 받음).
+// 등록된 프로젝트가 없으면 아무것도 돌려주지 않는다(기존 동작 유지). 있으면 메모 폴더, 있는 프로젝트 루트,
+// 있는 allowedWritePaths 폴더(hook이 이미 쓰기를 허용한 곳)를 돌려주되, cwd와 같거나 그 아래인 폴더는 이미
+// 작업 폴더라 뺀다. 없는 루트·폴더는 경고로 남기고 뺀다.
+// create가 true면 메모 폴더와 있는 프로젝트의 관리 산출물 폴더를 만든다(--add-dir은 있는 폴더만 받음).
+// 만들지 못하면 경고로 남기고 그 폴더만 뺀다(관리 세션은 그대로 연다).
 func LaunchDirs(cfg config.Config, cwd string, create bool) (dirs, warnings []string, err error) {
 	if len(cfg.Projects) == 0 {
 		return nil, nil, nil
@@ -78,10 +80,20 @@ func LaunchDirs(cfg config.Config, cwd string, create bool) (dirs, warnings []st
 	if !filepath.IsAbs(cwd) {
 		return nil, nil, fmt.Errorf("작업 위치는 절대 경로여야 합니다: %q", cwd)
 	}
+	infos := List(cfg)
+	notes := config.NotesDir(cfg.StateDir)
+	notesOK := true
 	if create {
-		for _, p := range cfg.Projects {
-			if err := os.MkdirAll(config.ProjectNotesDir(cfg.StateDir, p.ID), 0o700); err != nil {
-				return nil, nil, fmt.Errorf("관리 산출물 폴더를 만들지 못했습니다: %w", err)
+		if err := os.MkdirAll(notes, 0o700); err != nil {
+			notesOK = false
+			warnings = append(warnings, fmt.Sprintf("메모 폴더(%s)를 만들지 못해 작업 폴더에 넣지 않았습니다: %v", notes, err))
+		}
+		for _, info := range infos {
+			if info.Blocking() || !notesOK {
+				continue
+			}
+			if err := os.MkdirAll(info.NotesDir, 0o700); err != nil {
+				warnings = append(warnings, fmt.Sprintf("프로젝트 %s의 관리 문서 폴더(%s)를 만들지 못했습니다: %v", info.ID, info.NotesDir, err))
 			}
 		}
 	}
@@ -94,13 +106,22 @@ func LaunchDirs(cfg config.Config, cwd string, create bool) (dirs, warnings []st
 		seen[d] = true
 		dirs = append(dirs, d)
 	}
-	add(resolve(config.NotesDir(cfg.StateDir)))
-	for _, info := range List(cfg) {
+	if notesOK {
+		add(resolve(notes))
+	}
+	for _, info := range infos {
 		if info.Blocking() {
 			warnings = append(warnings, fmt.Sprintf("프로젝트 %s(%s)를 작업 폴더에 넣지 않았습니다: %s", info.ID, info.Path, problemText(info.Problem)))
 			continue
 		}
 		add(resolve(info.Path))
+	}
+	for _, w := range cfg.AllowedWritePaths {
+		if st, err := os.Stat(w); err != nil || !st.IsDir() {
+			warnings = append(warnings, fmt.Sprintf("allowedWritePaths 폴더(%s)가 없어 작업 폴더에 넣지 않았습니다", w))
+			continue
+		}
+		add(resolve(w))
 	}
 	return dirs, warnings, nil
 }
@@ -124,7 +145,7 @@ type Check struct {
 	Access   string `json:"access"`
 	Path     string `json:"path"`
 	Resolved string `json:"resolved,omitempty"`
-	// Scope는 경로가 속한 곳이다: project:<id>, notes, cwd, 빈 값(미등록).
+	// Scope는 경로가 속한 곳이다: project:<id>, notes, allowedWritePaths, cwd, 빈 값(미등록).
 	Scope string `json:"scope,omitempty"`
 	// Steward는 steward hook 판정(allow·deny), CLI는 작업 폴더 안인지(inside·outside)다. 경로 오류면 비어 있다.
 	Steward string `json:"steward,omitempty"`
@@ -163,7 +184,13 @@ func CheckPath(cfg config.Config, cwd string, workDirs []string, access, p strin
 	if hasDotDot(p) {
 		return fail("경로에 ..가 있습니다(hook과 같이 받지 않음). 절대 경로로 다시 확인하세요")
 	}
-	abs := p
+	abs, err := config.ExpandHome(p)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if strings.HasPrefix(abs, "~") {
+		return fail("~사용자 형식은 풀지 않습니다. 절대 경로로 다시 확인하세요")
+	}
 	if !filepath.IsAbs(abs) {
 		if !filepath.IsAbs(cwd) {
 			return fail("상대 경로인데 작업 위치가 절대 경로가 아닙니다")
@@ -175,13 +202,8 @@ func CheckPath(cfg config.Config, cwd string, workDirs []string, access, p strin
 		return fail("경로를 확인하지 못했습니다: " + err.Error())
 	}
 	c.Resolved = resolved
-	if access == AccessRead {
-		if _, err := os.Stat(resolved); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return fail("파일·폴더가 없습니다")
-			}
-			return fail("파일을 확인하지 못했습니다: " + err.Error())
-		}
+	if reason := fileProblem(access, resolved); reason != "" {
+		return fail(reason)
 	}
 	c.Scope = scope(cfg, cwd, resolved)
 	inside := false
@@ -197,7 +219,7 @@ func CheckPath(cfg config.Config, cwd string, workDirs []string, access, p strin
 	}
 	// steward hook은 읽기 도구(Read·Grep·Glob 등)를 경로와 관계없이 허용한다.
 	c.Steward = "allow"
-	if access == AccessWrite && !hook.WriteAllowed(cfg, cwd, p) {
+	if access == AccessWrite && !hook.WriteAllowed(cfg, cwd, abs) {
 		c.Steward = "deny"
 	}
 	switch {
@@ -206,7 +228,7 @@ func CheckPath(cfg config.Config, cwd string, workDirs []string, access, p strin
 		c.Reason = writeDenyReason(cfg, c.Scope)
 	case !inside:
 		c.Outcome = OutcomeCLI
-		c.Reason = cliReason(c.Scope)
+		c.Reason = cliReason(cfg, c.Scope)
 	default:
 		c.Outcome = OutcomeOK
 		c.Reason = "steward hook 허용, CLI 작업 폴더 안"
@@ -221,12 +243,79 @@ func writeDenyReason(cfg config.Config, scope string) string {
 	return "steward hook이 막습니다: 관리 세션은 메모 폴더(notes/)와 allowedWritePaths 아래에만 씁니다(.git·.. 경로 포함 안 됨)"
 }
 
-func cliReason(scope string) string {
-	if scope == "" {
-		return "CLI 작업 폴더 밖이고 등록된 프로젝트도 아닙니다: claude가 승인을 묻거나 막습니다. 계속 쓸 곳이면 사용자가 설정 projects에 등록한 뒤 steward-open으로 관리 세션을 다시 여세요"
+func cliReason(cfg config.Config, scope string) string {
+	if id, ok := strings.CutPrefix(scope, "project:"); ok {
+		for _, info := range List(cfg) {
+			if info.ID == id && info.Blocking() {
+				return fmt.Sprintf("등록된 프로젝트 %s의 루트에 문제가 있어(%s) 작업 폴더에 넣지 않습니다. 설정 projects의 경로를 확인하세요", id, problemText(info.Problem))
+			}
+		}
 	}
-	return "steward hook은 허용하지만 이 관리 세션의 CLI 작업 폴더 밖입니다: 등록 뒤 steward-open으로 관리 세션을 다시 여세요(claude 동작은 미검증)"
+	if len(cfg.Projects) == 0 && scope != "cwd" {
+		return "등록된 프로젝트가 없으면 steward-open이 작업 폴더를 더하지 않습니다(기존 동작): claude가 승인을 묻거나 막습니다. 계속 쓸 저장소면 사용자가 설정 projects에 등록한 뒤 관리 세션을 다시 여세요"
+	}
+	switch scope {
+	case "":
+		return "CLI 작업 폴더 밖이고 등록된 프로젝트도 아닙니다: claude가 승인을 묻거나 막습니다. 계속 쓸 저장소면 사용자가 설정 projects에 등록한 뒤 steward-open으로 관리 세션을 다시 여세요"
+	case scopeWritePath:
+		return "allowedWritePaths 폴더지만 지금 없어 작업 폴더에 넣지 않았습니다: 폴더를 만든 뒤 steward-open으로 관리 세션을 다시 여세요"
+	}
+	return "steward hook은 허용하지만 이 관리 세션의 CLI 작업 폴더 밖입니다: steward-open으로 관리 세션을 다시 여세요(claude 동작은 미검증)"
 }
+
+// fileProblem은 읽기·쓰기 대상의 파일 문제(없음, 권한, 종류)를 사람이 읽는 사유로 돌려준다. 문제가 없으면 빈 값이다.
+// 읽기는 대상이 있고 읽을 수 있어야 한다. 쓰기는 대상이 폴더가 아니고, 있는 가장 가까운 상위가 폴더이며 쓸 수 있어야 한다
+// (대상이 이미 있으면 대상 자체에 쓸 수 있어야 함).
+func fileProblem(access, resolved string) string {
+	st, err := os.Stat(resolved)
+	if access == AccessRead {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return "파일·폴더가 없습니다"
+		case err != nil:
+			return "파일을 확인하지 못했습니다: " + err.Error()
+		case !accessible(resolved, accessRead):
+			return "읽기 권한이 없습니다"
+		}
+		return ""
+	}
+	if err == nil {
+		if st.IsDir() {
+			return "쓰기 대상이 폴더입니다. 파일 경로로 다시 확인하세요"
+		}
+		if !accessible(resolved, accessWrite) {
+			return "이 파일에 쓰기 권한이 없습니다"
+		}
+		return ""
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "파일을 확인하지 못했습니다: " + err.Error()
+	}
+	parent := filepath.Dir(resolved)
+	for {
+		pst, err := os.Stat(parent)
+		if err == nil {
+			if !pst.IsDir() {
+				return fmt.Sprintf("상위 경로(%s)가 폴더가 아닙니다", parent)
+			}
+			if !accessible(parent, accessWrite) {
+				return fmt.Sprintf("상위 폴더(%s)에 쓰기 권한이 없습니다", parent)
+			}
+			return ""
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "상위 폴더를 확인하지 못했습니다: " + err.Error()
+		}
+		next := filepath.Dir(parent)
+		if next == parent {
+			return "상위 폴더가 없습니다"
+		}
+		parent = next
+	}
+}
+
+// scopeWritePath는 allowedWritePaths 폴더 안이라는 scope 값이다.
+const scopeWritePath = "allowedWritePaths"
 
 // scope는 경로가 속한 곳을 돌려준다. 등록된 프로젝트가 가장 먼저다.
 func scope(cfg config.Config, cwd, resolved string) string {
@@ -237,6 +326,11 @@ func scope(cfg config.Config, cwd, resolved string) string {
 	}
 	if within(resolve(config.NotesDir(cfg.StateDir)), resolved) {
 		return "notes"
+	}
+	for _, w := range cfg.AllowedWritePaths {
+		if within(resolve(w), resolved) {
+			return scopeWritePath
+		}
 	}
 	if filepath.IsAbs(cwd) && within(resolve(cwd), resolved) {
 		return "cwd"

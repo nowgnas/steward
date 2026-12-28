@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/project"
 	"github.com/nowgnas/steward/internal/route"
 )
@@ -248,8 +249,13 @@ func (a app) projectCwd(flagValue string) (string, int) {
 		}
 		return wd, exitOK
 	}
-	if !filepath.IsAbs(flagValue) {
-		return "", a.usage("--cwd는 절대 경로여야 합니다: %q", flagValue)
+	// --cwd=~/x처럼 셸이 ~를 풀지 않은 값도 받는다.
+	p, err := config.ExpandHome(flagValue)
+	if err != nil {
+		return "", a.fail(err)
 	}
-	return filepath.Clean(flagValue), exitOK
+	if !filepath.IsAbs(p) {
+		return "", a.usage("--cwd는 절대 경로나 ~/로 시작하는 경로여야 합니다: %q", flagValue)
+	}
+	return filepath.Clean(p), exitOK
 }

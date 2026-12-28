@@ -87,3 +87,7 @@ func (c Config) Project(id string) (Project, bool) {
 	}
 	return Project{}, false
 }
+
+// ExpandHome은 셸처럼 맨 앞의 ~ 또는 ~/를 홈 디렉토리로 바꾼다. 그 밖의 경로는 그대로 돌려준다.
+// ~user 형식은 풀지 않는다(호출부가 상대 경로나 오류로 다룸).
+func ExpandHome(p string) (string, error) { return expandPath(p) }
