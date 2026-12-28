@@ -636,7 +636,7 @@ steward project doctor --cwd /abs/dir --read <경로> --json
   - 읽기: 등록된 프로젝트 루트 아래의 있는 파일·폴더
   - 쓰기: 등록된 프로젝트의 `taskWritePaths` 아래의 있는 폴더. 이 작업 저장소 안은 받지 않습니다(그 저장소 변경은 worktree에서). 여러 저장소를 고치는 일은 저장소마다 worktree와 워커를 따로 둡니다
   - 공통: 절대 경로나 `~/` 경로(`..` 없음), 심볼릭 링크를 푼 실제 경로로 판단. 이 작업의 worktree 안, 공백·쉼표·괄호·glob 문자(`*?[]{}`)·역슬래시가 든 경로는 거부(claude 규칙에 그대로 들어가 범위를 넓힐 수 있음). `taskWritePaths` 폴더 자체가 링크를 거쳐 다른 곳을 가리키면 그 승인은 쓰지 않음
-- **붙이는 방법:** 실행할 때(`worker start`의 headless·terminal 탭, `worker run`) 워커 기록의 리소스를 지금 설정으로 다시 확인해 붙입니다. 어느 기록인지는 slug로 고릅니다(`worker start`가 넘기고, 탭 명령은 `worker run --slug <slug>`). 직접 `worker run`을 `--slug` 없이 부르면 그 worktree의 진행 중 기록이 하나일 때만 붙이고, 여럿이면 붙이지 않고 경고합니다. 쓰기는 `--add-dir`(claude는 명령 끝, codex는 `exec` 뒤), claude 읽기는 `--allowedTools`에 `Read(//<경로>/**)` 규칙으로 더합니다. 대화형 claude(`--allowedTools` 없음)는 읽기를 탭에서 사람이 승인하고, codex는 샌드박스가 읽기를 막지 않는 것으로 보고 읽기를 따로 열지 않습니다(둘 다 실제 CLI로는 미검증). cursor·agy는 범위를 좁혀 여는 방법을 확인하지 못해 받지 않습니다.
+- **붙이는 방법:** 실행할 때(`worker start`의 headless·terminal 탭, `worker run`) 워커 기록의 리소스를 지금 설정으로 다시 확인해 붙입니다. 어느 기록인지는 slug로 고릅니다(`worker start`가 넘기고, 탭 명령은 `worker run --slug <slug>`). 직접 `worker run`을 `--slug` 없이 부르면 그 worktree의 진행 중 기록이 하나일 때만 붙이고, 여럿이면 붙이지 않고 경고합니다. 쓰기는 `--add-dir`(claude는 명령 끝, codex는 `exec` 뒤), claude 읽기는 `--allowedTools`에 `Read(//<경로>/**)` 규칙으로 더합니다(명령에 `--allowedTools`가 없으면 끝에 붙임). codex는 샌드박스가 읽기를 막지 않는 것으로 보고 읽기를 따로 열지 않습니다(claude 규칙·codex 읽기 모두 실제 CLI로는 미검증). 기록의 CLI와 실행 CLI가 다르면 붙이지 않습니다. cursor·agy는 범위를 좁혀 여는 방법을 확인하지 못해 받지 않습니다.
 - **승인을 거두면:** 설정에서 등록이나 `taskWritePaths`를 빼면 다음 실행부터 그 리소스를 붙이지 않고 경고 한 줄을 남깁니다(넓히는 쪽으로 실패하지 않음). 작업 리소스는 전역 설정(`workerWritableDirs`)으로 올리지 않습니다.
 
 ```sh

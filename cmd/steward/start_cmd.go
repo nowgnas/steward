@@ -236,7 +236,7 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 		// 실행할 때는 execWorker가 명령 확인 뒤 같은 경로를 덧붙인다. 여기 argv는 보여 주기용이다.
 		p.shownArgv, _ = worker.AddWritableDirs(p.w.CLI, p.argv, p.promptIdx,
 			append(append(append([]string{}, p.writableDirs...), p.gitDirs...), p.taskWrites...))
-		p.shownArgv, _ = worker.AddAllowedTools(p.w.CLI, p.shownArgv, p.taskReads)
+		p.shownArgv = worker.AddAllowedTools(p.w.CLI, p.shownArgv, p.taskReads)
 		return p, nil
 	}
 	exists := a.appExists
@@ -432,11 +432,7 @@ func (a app) printPlan(p startPlan) {
 		fmt.Fprintf(a.stdout, "           쓰기: %s (--add-dir, 이 작업에만)\n", strings.Join(p.taskWrites, ", "))
 	}
 	if len(p.taskReads) > 0 {
-		if p.mode == worker.ModeHeadless {
-			fmt.Fprintf(a.stdout, "           읽기: %s (--allowedTools에 더함, 이 작업에만)\n", strings.Join(p.taskReads, ", "))
-		} else {
-			fmt.Fprintln(a.stdout, "           읽기: 대화형 claude는 탭에서 사람이 승인합니다")
-		}
+		fmt.Fprintf(a.stdout, "           읽기: %s (--allowedTools에 더함, 없으면 붙임. 이 작업에만)\n", strings.Join(p.taskReads, ", "))
 	}
 	if p.w.CLI == config.CLICodex && hasRead(p.w.Resources) {
 		fmt.Fprintln(a.stdout, "           읽기: codex는 따로 열지 않습니다(샌드박스가 읽기를 막지 않는 것으로 봄, 미검증)")

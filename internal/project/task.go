@@ -80,8 +80,11 @@ func ResolveTaskResource(cfg config.Config, access, p, worktree, repoRoot string
 			// 승인 폴더는 링크를 풀지 않은 "루트+상대 경로" 그대로여야 한다. 그 경로 안에 링크가 있으면
 			// (예: generated → .git) 푼 경로가 승인하지 않은 곳이 되므로 받지 않는다.
 			want := filepath.Join(root, filepath.FromSlash(rel))
-			if resolve(want) != want {
-				linked = true
+			if real := resolve(want); real != want {
+				// 요청 경로가 이 링크 승인 폴더(또는 그 대상)에 걸릴 때만 링크를 사유로 든다.
+				if within(want, resolved) || within(real, resolved) {
+					linked = true
+				}
 				continue
 			}
 			if within(want, resolved) {

@@ -568,29 +568,38 @@ func Overlaps(a, b string) bool {
 	return under(a, b) || under(b, a) || under(ra, rb) || under(rb, ra)
 }
 
-// AddAllowedTools는 claude 명령의 `--allowedTools` 값(쉼표로 이은 하나의 인자, `--allowedTools=값` 형태 포함)에 rules를
-// 더한다. 명령 확인을 마친 뒤 steward가 찾은 작업 리소스의 읽기 규칙만 넣는다. `--allowedTools`가 없는 명령(대화형 등)이나
-// 다른 CLI는 그대로 두고 false를 돌려준다.
-func AddAllowedTools(cli string, argv []string, rules []string) ([]string, bool) {
-	if cli != config.CLIClaude || len(rules) == 0 {
-		return argv, len(rules) == 0
+// AddAllowedTools는 claude 명령(headless·terminal 모두)의 `--allowedTools`(별칭 `--allowed-tools`) 값에 rules를
+// 쉼표로 이어 더한다. 값은 다음 인자 또는 `=값` 형태 모두 받고, 값 없이 명령 끝에 온 옵션에는 값을 채운다.
+// 명령 확인을 마친 뒤 steward가 찾은 작업 리소스의 읽기 규칙만 넣는다. 옵션이 없으면 `--allowedTools <규칙>`을
+// `--`가 있으면 그 앞에, 없으면 명령 끝에 넣는다. `--` 뒤는 위치 인자라 옵션으로 보지 않는다. 다른 CLI는 그대로 둔다.
+func AddAllowedTools(cli string, argv []string, rules []string) []string {
+	if cli != config.CLIClaude || len(rules) == 0 || len(argv) == 0 {
+		return argv
 	}
+	rule := strings.Join(rules, ",")
 	join := func(v string) string {
 		if strings.TrimSpace(v) == "" {
-			return strings.Join(rules, ",")
+			return rule
 		}
-		return strings.Join(append([]string{v}, rules...), ",")
+		return v + "," + rule
 	}
+	out := append([]string{}, argv...)
 	for i := 1; i < len(argv); i++ {
-		out := append([]string{}, argv...)
+		arg := argv[i]
 		switch {
-		case argv[i] == "--allowedTools" && i+1 < len(argv):
+		case arg == "--":
+			return append(append(out[:i:i], "--allowedTools", rule), argv[i:]...)
+		case arg == "--allowedTools" || arg == "--allowed-tools":
+			if i+1 == len(argv) {
+				return append(out, rule)
+			}
 			out[i+1] = join(argv[i+1])
-			return out, true
-		case strings.HasPrefix(argv[i], "--allowedTools="):
-			out[i] = "--allowedTools=" + join(strings.TrimPrefix(argv[i], "--allowedTools="))
-			return out, true
+			return out
+		case strings.HasPrefix(arg, "--allowedTools=") || strings.HasPrefix(arg, "--allowed-tools="):
+			name, value, _ := strings.Cut(arg, "=")
+			out[i] = name + "=" + join(value)
+			return out
 		}
 	}
-	return argv, false
+	return append(out, "--allowedTools", rule)
 }
