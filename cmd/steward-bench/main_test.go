@@ -191,6 +191,28 @@ echo "고쳤습니다"`)
 	}
 }
 
+// TestTasksDirMixedNeedsFixture는 예제 저장소 과제와 replay 과제가 섞인 --tasks-dir에서 fixture가 없으면
+// 예제 저장소 과제 ID를 들어 실행 전에 오류를 내는지 본다.
+func TestTasksDirMixedNeedsFixture(t *testing.T) {
+	repo, base, solution := replaySource(t)
+	tmp := t.TempDir()
+	tasksDir := filepath.Join(tmp, "tasks")
+	writeFile(t, filepath.Join(tasksDir, "replay-double", "task.json"), `{"kind":"bug","title":"Double 고치기","source":{"repo":"`+repo+
+		`","base":"`+base+`","solution":"`+solution+`","acceptance":["calc/calc_test.go"],"acceptTests":["TestDouble"],"testPackages":["./calc"]}}`, 0o644)
+	writeFile(t, filepath.Join(tasksDir, "replay-double", "prompt.md"), "Double이 두 배를 돌려주게 고쳐 주세요.", 0o644)
+	if err := bench.CopyTree(filepath.Join(benchDir, "tasks", "ambiguous-slug-pretty"), filepath.Join(tasksDir, "ambiguous-local")); err != nil {
+		t.Fatal(err)
+	}
+	noBench := filepath.Join(tmp, "no-bench")
+	configs := fakeConfigs(t, tmp, "true")
+	for _, cmd := range [][]string{{"check"}, {"run", "--configs", configs, "--config", "F"}} {
+		args := append(append([]string{}, cmd...), "--bench", noBench, "--tasks-dir", tasksDir)
+		if code, _, stderr := runApp(args...); code != exitError || !strings.Contains(stderr, "예제 저장소 폴더") || !strings.Contains(stderr, "ambiguous-local") {
+			t.Errorf("%v: %d %s", args, code, stderr)
+		}
+	}
+}
+
 // TestTasksDirErrors는 잘못된 --tasks-dir(없는 폴더, 파일, 빈 폴더)를 실행 오류로 알리고, ~/를 홈 폴더로 푸는지 본다.
 func TestTasksDirErrors(t *testing.T) {
 	tmp := t.TempDir()
@@ -205,9 +227,10 @@ func TestTasksDirErrors(t *testing.T) {
 		{file, "과제 폴더를 읽을 수 없습니다"},
 		{empty, "과제가 없습니다"},
 	}
+	configs := fakeConfigs(t, tmp, "true")
 	for _, c := range cases {
 		dir, want := c.dir, c.want
-		for _, cmd := range [][]string{{"list"}, {"check"}, {"run", "--config", "A"}} {
+		for _, cmd := range [][]string{{"list"}, {"check"}, {"run", "--configs", configs, "--config", "F"}} {
 			args := append(append([]string{}, cmd...), "--bench", benchDir, "--tasks-dir", dir)
 			if code, _, stderr := runApp(args...); code != exitError || !strings.Contains(stderr, want) {
 				t.Errorf("%v: %d %s", args, code, stderr)

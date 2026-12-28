@@ -260,10 +260,17 @@ func TestReplaySelfOutsideRepo(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	src := `"repo":"self","base":"` + sha + `","solution":"` + sha + `","acceptance":["p/a_test.go"],"acceptTests":["TestA"]`
 	mk := func(root string) {
+		t.Helper()
 		d := filepath.Join(root, "replay-x")
-		_ = os.MkdirAll(d, 0o755)
-		_ = os.WriteFile(filepath.Join(d, "task.json"), []byte(`{"kind":"bug","title":"x","source":{`+src+`}}`), 0o644)
-		_ = os.WriteFile(filepath.Join(d, "prompt.md"), []byte("p"), 0o644)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "task.json"), []byte(`{"kind":"bug","title":"x","source":{`+src+`}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "prompt.md"), []byte("p"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	outside := t.TempDir()
 	if _, err := git(outside, "rev-parse", "--show-toplevel"); err == nil {

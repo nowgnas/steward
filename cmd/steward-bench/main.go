@@ -129,16 +129,24 @@ func fixturePath(benchDir string, tasks []bench.Task) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, t := range tasks {
-		if t.Source != nil {
-			continue
-		}
-		if fi, err := os.Stat(fixture); err != nil || !fi.IsDir() {
-			return "", fmt.Errorf("예제 저장소 폴더 %s가 없습니다(예제 저장소 과제 %s에 필요, --bench로 bench 폴더를 지정하세요)", fixture, t.ID)
-		}
-		break
+	needer := firstFixtureTask(tasks)
+	if needer == "" {
+		return fixture, nil
+	}
+	if fi, err := os.Stat(fixture); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("예제 저장소 폴더 %s가 없습니다(예제 저장소 과제 %s에 필요, --bench로 bench 폴더를 지정하세요)", fixture, needer)
 	}
 	return fixture, nil
+}
+
+// firstFixtureTask는 예제 저장소(fixture)를 쓰는 첫 과제(replay가 아닌 과제)의 ID를 돌려주고, 없으면 ""를 돌려준다.
+func firstFixtureTask(tasks []bench.Task) string {
+	for _, t := range tasks {
+		if t.Source == nil {
+			return t.ID
+		}
+	}
+	return ""
 }
 
 func (a app) loadTasks(benchDir, tasksDir, ids string) ([]bench.Task, int) {

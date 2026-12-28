@@ -90,6 +90,8 @@ bin/steward-bench summary bench/results/*.jsonl    # 구성별 지표와 과제�
 
 공개 저장소에 올릴 수 없는 과제(사내 저장소의 지난 PR 등)는 저장소 밖 폴더에 두고 `--tasks-dir <폴더>`로 읽습니다. `list`·`check`·`run` 모두 받고, 주면 `<bench>/tasks` 대신 그 폴더의 과제만 읽습니다(`~/` 허용). `--task`의 ID도 그 폴더 기준입니다.
 
+`--tasks-dir`에는 상위 폴더(`~/bench-private`)가 아니라 과제 폴더(`~/bench-private/tasks`) 자체를 줍니다.
+
 ```
 ~/bench-private/
   configs.json             (선택) bench/configs.json을 복사해 고친 구성
@@ -106,9 +108,11 @@ bin/steward-bench summary bench/results/*.jsonl    # 구성별 지표와 과제�
 bin/steward-bench list  --tasks-dir ~/bench-private/tasks
 bin/steward-bench check --tasks-dir ~/bench-private/tasks
 bin/steward-bench run   --tasks-dir ~/bench-private/tasks --configs ~/bench-private/configs.json \
-                        --config A --out ~/bench-private/results/A.jsonl
+                        --config A --out ~/bench-private/results/20261229-A.jsonl
 bin/steward-bench summary ~/bench-private/results/*.jsonl
 ```
+
+`--out`에 이미 있는 파일을 주면 뒤에 이어 쓰므로, 실행마다 파일명(날짜·구성)을 달리 줍니다.
 
 - **replay 과제가 맞습니다:** 과제 폴더 형식은 위와 같고, `source.repo`에 미리 클론해 둔 로컬 저장소의 절대 경로를 적습니다. 과제 폴더가 git 저장소 밖이면 `self`는 쓸 수 없습니다.
 - **예제 저장소:** 고른 과제가 모두 replay 과제면 `<bench>/fixture`를 쓰지 않으므로, steward 저장소 밖에서 `--tasks-dir`와 `--configs`만 주고 돌릴 수 있습니다. 예제 저장소 과제가 하나라도 있으면 `--bench`의 `fixture/`가 필요하고, 없으면 실행 전에 알립니다.
