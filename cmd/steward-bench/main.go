@@ -26,15 +26,18 @@ import (
 const usageText = `steward-bench — steward 평가 벤치마크 (bench/README.md)
 
 사용법:
-  steward-bench list [--bench <폴더>]
+  steward-bench list [--bench <폴더>] [--tasks-dir <폴더>]
         과제 목록
-  steward-bench check [--bench <폴더>] [--task <id,...>]
+  steward-bench check [--bench <폴더>] [--tasks-dir <폴더>] [--task <id,...>]
         과제 자체 검사: 기준 해답은 채점을 통과하고, 해답 없이는 통과하지 못하는지 확인(실제 CLI 없음)
-  steward-bench run --config <A|B|C> [--bench <폴더>] [--configs <파일>] [--task <id,...>] [--reps <N>]
-                    [--out <파일>] [--work <폴더>] [--keep] [--timeout <기간>] [--steward <실행 파일>]
+  steward-bench run --config <A|B|C> [--bench <폴더>] [--tasks-dir <폴더>] [--configs <파일>] [--task <id,...>]
+                    [--reps <N>] [--out <파일>] [--work <폴더>] [--keep] [--timeout <기간>] [--steward <실행 파일>]
         과제마다 구성의 명령을 N번 실행·채점해 결과를 JSONL로 남김(기본 bench/results/<UTC날짜>-<커밋>-<구성>.jsonl)
   steward-bench summary [--json] <결과 파일...>
         구성별 지표와 과제별 통과 표(Markdown)
+
+--tasks-dir를 주면 <bench>/tasks 대신 그 폴더에서 과제를 읽습니다(~/ 허용). 저장소 밖에 둔 비공개 과제용이고,
+고른 과제가 모두 replay 과제면 <bench>/fixture 없이도 check·run을 할 수 있습니다.
 
 종료 코드: 0 성공, 1 실행 오류, 2 사용법 오류
 `
@@ -103,8 +106,55 @@ func splitIDs(s string) []string {
 	return out
 }
 
-func (a app) loadTasks(benchDir, ids string) ([]bench.Task, int) {
-	all, err := bench.LoadTasks(filepath.Join(benchDir, "tasks"))
+// tasksPath는 과제 폴더다. --tasks-dir가 없으면 <bench>/tasks, 있으면 그 폴더(~/ 확장)다.
+func tasksPath(benchDir, tasksDir string) (string, error) {
+	switch {
+	case tasksDir == "":
+		return filepath.Join(benchDir, "tasks"), nil
+	case tasksDir == "~" || strings.HasPrefix(tasksDir, "~/"):
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("--tasks-dir %s: 홈 폴더를 알 수 없습니다: %w", tasksDir, err)
+		}
+		return filepath.Join(home, strings.TrimPrefix(tasksDir[1:], "/")), nil
+	}
+	return tasksDir, nil
+}
+
+// fixturePath는 예제 저장소 폴더(<bench>/fixture)의 절대 경로다. replay 과제는 예제 저장소를 쓰지 않으므로,
+// 고른 과제가 모두 replay 과제면 폴더가 없어도 된다(저장소 밖에서 --tasks-dir로 replay 과제만 돌릴 때).
+// 예제 저장소 과제가 하나라도 있으면 실행 전에 폴더를 확인해, 과제마다 같은 복사 오류로 실패하지 않게 한다.
+func fixturePath(benchDir string, tasks []bench.Task) (string, error) {
+	fixture, err := filepath.Abs(filepath.Join(benchDir, "fixture"))
+	if err != nil {
+		return "", err
+	}
+	needer := firstFixtureTask(tasks)
+	if needer == "" {
+		return fixture, nil
+	}
+	if fi, err := os.Stat(fixture); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("예제 저장소 폴더 %s가 없습니다(예제 저장소 과제 %s에 필요, --bench로 bench 폴더를 지정하세요)", fixture, needer)
+	}
+	return fixture, nil
+}
+
+// firstFixtureTask는 예제 저장소(fixture)를 쓰는 첫 과제(replay가 아닌 과제)의 ID를 돌려주고, 없으면 ""를 돌려준다.
+func firstFixtureTask(tasks []bench.Task) string {
+	for _, t := range tasks {
+		if t.Source == nil {
+			return t.ID
+		}
+	}
+	return ""
+}
+
+func (a app) loadTasks(benchDir, tasksDir, ids string) ([]bench.Task, int) {
+	dir, err := tasksPath(benchDir, tasksDir)
+	if err != nil {
+		return nil, a.fail(err)
+	}
+	all, err := bench.LoadTasks(dir)
 	if err != nil {
 		return nil, a.fail(err)
 	}
@@ -118,10 +168,11 @@ func (a app) loadTasks(benchDir, ids string) ([]bench.Task, int) {
 func (a app) list(args []string) int {
 	fs := newFlags("list")
 	dir := fs.String("bench", "bench", "")
+	tasksDir := fs.String("tasks-dir", "", "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return a.usage("사용법: steward-bench list [--bench <폴더>]")
+		return a.usage("사용법: steward-bench list [--bench <폴더>] [--tasks-dir <폴더>]")
 	}
-	tasks, code := a.loadTasks(*dir, "")
+	tasks, code := a.loadTasks(*dir, *tasksDir, "")
 	if code != exitOK {
 		return code
 	}
@@ -134,15 +185,16 @@ func (a app) list(args []string) int {
 func (a app) check(args []string) int {
 	fs := newFlags("check")
 	dir := fs.String("bench", "bench", "")
+	tasksDir := fs.String("tasks-dir", "", "")
 	ids := fs.String("task", "", "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return a.usage("사용법: steward-bench check [--bench <폴더>] [--task <id,...>]")
+		return a.usage("사용법: steward-bench check [--bench <폴더>] [--tasks-dir <폴더>] [--task <id,...>]")
 	}
-	tasks, code := a.loadTasks(*dir, *ids)
+	tasks, code := a.loadTasks(*dir, *tasksDir, *ids)
 	if code != exitOK {
 		return code
 	}
-	fixture, err := filepath.Abs(filepath.Join(*dir, "fixture"))
+	fixture, err := fixturePath(*dir, tasks)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -169,6 +221,7 @@ func (a app) check(args []string) int {
 func (a app) runBench(args []string) int {
 	fs := newFlags("run")
 	dir := fs.String("bench", "bench", "")
+	tasksDir := fs.String("tasks-dir", "", "")
 	configs := fs.String("configs", "", "")
 	name := fs.String("config", "", "")
 	ids := fs.String("task", "", "")
@@ -179,7 +232,7 @@ func (a app) runBench(args []string) int {
 	timeout := fs.Duration("timeout", 30*time.Minute, "")
 	stewardBin := fs.String("steward", "", "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *name == "" || *reps < 1 || *timeout <= 0 {
-		return a.usage("사용법: steward-bench run --config <이름> [--task <id,...>] [--reps <N>] [--out <파일>] ...")
+		return a.usage("사용법: steward-bench run --config <이름> [--tasks-dir <폴더>] [--task <id,...>] [--reps <N>] [--out <파일>] ...")
 	}
 	if *configs == "" {
 		*configs = filepath.Join(*dir, "configs.json")
@@ -197,7 +250,7 @@ func (a app) runBench(args []string) int {
 		sort.Strings(names)
 		return a.usage("모르는 구성 %q (가능한 값: %s)", *name, strings.Join(names, ", "))
 	}
-	tasks, code := a.loadTasks(*dir, *ids)
+	tasks, code := a.loadTasks(*dir, *tasksDir, *ids)
 	if code != exitOK {
 		return code
 	}
@@ -209,7 +262,7 @@ func (a app) runBench(args []string) int {
 			return a.fail(errors.New("steward 구성에는 PATH의 steward나 --steward <실행 파일>이 필요합니다"))
 		}
 	}
-	fixture, err := filepath.Abs(filepath.Join(*dir, "fixture"))
+	fixture, err := fixturePath(*dir, tasks)
 	if err != nil {
 		return a.fail(err)
 	}

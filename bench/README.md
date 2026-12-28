@@ -57,7 +57,7 @@ internal/bench/     과제 읽기·작업 폴더·실행·채점·요약
 }
 ```
 
-- **`repo`:** `self`(bench 폴더가 든 저장소)나 로컬 저장소의 절대 경로(`~/` 허용)입니다. 네트워크를 쓰지 않으므로 URL은 받지 않고, 미리 클론해 둔 경로를 씁니다. 두 커밋이 저장소에 있어야 합니다(얕은 클론이면 전체 이력을 받아 두세요).
+- **`repo`:** `self`(과제 폴더가 든 git 저장소, 기본 `bench/tasks`면 steward)나 로컬 저장소의 절대 경로(`~/` 허용)입니다. git 저장소 밖의 `--tasks-dir`에서 `self`를 쓰면 원인을 알리는 오류로 거부하니 절대 경로를 적으세요. 네트워크를 쓰지 않으므로 URL은 받지 않고, 미리 클론해 둔 경로를 씁니다. 두 커밋이 저장소에 있어야 합니다(얕은 클론이면 전체 이력을 받아 두세요).
 - **시작점:** 작업 폴더에는 `base` 커밋의 파일만 풉니다(`git archive`). 원본 이력을 옮기지 않으므로 에이전트가 해답 커밋을 볼 수 없습니다. 작업 폴더는 예제 저장소 과제처럼 커밋 하나짜리 새 저장소입니다.
 - **수용 테스트:** 채점 때 `acceptance`의 테스트 파일을 `solution` 시점 내용으로 덮어쓰고, `testPackages`(기본 `./...`)로 `go test`를 돌립니다. 전체가 통과하고 `acceptTests`(PR이 더한 테스트 함수)가 모두 통과해야 통과입니다. 돌지 않은 이름(빌드 실패 등)은 실패로 셉니다.
 - **기준 해답:** `base..solution` 변경 중 `acceptance` 파일을 뺀 나머지(수정·추가·삭제·실행 권한)입니다. `make bench-check`가 "해답은 통과, 시작점은 실패"를 확인합니다.
@@ -86,6 +86,39 @@ bin/steward-bench summary bench/results/*.jsonl    # 구성별 지표와 과제�
 - **steward 구성(`"steward": true`):** 실행마다 상태 폴더(`STEWARD_STATE_DIR`)·설정(`STEWARD_CONFIG`, `worktreeDir`도 실행 폴더 아래)과 README "Claude Code hook 연결"과 같은 hook 설정 파일을 새로 만들어, 사용자의 steward 기록·설정을 건드리지 않습니다. `--steward`로 준 실행 파일의 폴더를 PATH 앞에 붙입니다. cos 스킬은 설치된 것(`~/.claude/skills/cos/`)을 씁니다.
 - **환경 변수:** 명령에는 `STEWARD_BENCH_TASK`(과제 ID)와 `STEWARD_BENCH_CONFIG`(구성 이름)가 붙습니다.
 
+### 로컬 과제 폴더 (`--tasks-dir`)
+
+공개 저장소에 올릴 수 없는 과제(사내 저장소의 지난 PR 등)는 저장소 밖 폴더에 두고 `--tasks-dir <폴더>`로 읽습니다. `list`·`check`·`run` 모두 받고, 주면 `<bench>/tasks` 대신 그 폴더의 과제만 읽습니다(`~/` 허용). `--task`의 ID도 그 폴더 기준입니다.
+
+`--tasks-dir`에는 상위 폴더(`~/bench-private`)가 아니라 과제 폴더(`~/bench-private/tasks`) 자체를 줍니다.
+
+```
+~/bench-private/
+  configs.json             (선택) bench/configs.json을 복사해 고친 구성
+  tasks/
+    replay-orders-timeout/
+      task.json            {"kind": "bug", "title": "…", "source": {"repo": "~/src/orders", …}}
+      prompt.md
+      hidden/              (선택) TestHidden… 테스트
+    replay-orders-export/
+      …
+```
+
+```sh
+bin/steward-bench list  --tasks-dir ~/bench-private/tasks
+bin/steward-bench check --tasks-dir ~/bench-private/tasks
+bin/steward-bench run   --tasks-dir ~/bench-private/tasks --configs ~/bench-private/configs.json \
+                        --config A --out ~/bench-private/results/20261229-A.jsonl
+bin/steward-bench summary ~/bench-private/results/*.jsonl
+```
+
+`--out`에 이미 있는 파일을 주면 뒤에 이어 쓰므로, 실행마다 파일명(날짜·구성)을 달리 줍니다.
+
+- **replay 과제가 맞습니다:** 과제 폴더 형식은 위와 같고, `source.repo`에 미리 클론해 둔 로컬 저장소의 절대 경로를 적습니다. 과제 폴더가 git 저장소 밖이면 `self`는 쓸 수 없습니다.
+- **예제 저장소:** 고른 과제가 모두 replay 과제면 `<bench>/fixture`를 쓰지 않으므로, steward 저장소 밖에서 `--tasks-dir`와 `--configs`만 주고 돌릴 수 있습니다. 예제 저장소 과제가 하나라도 있으면 `--bench`의 `fixture/`가 필요하고, 없으면 실행 전에 알립니다.
+- **기본값:** `--configs`(기본 `<bench>/configs.json`)와 `--out`(기본 `<bench>/results/…`)은 여전히 `--bench` 기준이라, 저장소 밖에서 돌릴 때는 둘을 직접 주는 편이 낫습니다. 결과의 `commit`은 `--bench`가 든 저장소의 커밋이고, 모르면 `unknown`입니다.
+- **비공개 유지:** 과제·결과에는 저장소 경로와 요청 원문이 들어갑니다. 공유할 때는 `summary` 표만 내보내세요.
+
 ### 구성
 
 | 구성 | 내용 |
@@ -113,6 +146,24 @@ bin/steward-bench summary bench/results/*.jsonl    # 구성별 지표와 과제�
 | 수용 테스트 밖 결함 | 수용 테스트는 통과했지만 숨긴 테스트가 실패한 실행 수 |
 
 결과 파일은 한 줄이 실행 하나인 JSONL이고(`version` 1), `summary --json`으로 집계를 기계용으로 받을 수 있습니다.
+
+## 실사용 지표(`steward report`)와 함께 보기
+
+벤치는 정해진 과제에서 구성끼리 비교하고, `steward report`는 평소 steward 사용 기록(`events.jsonl`)을 기간별로 모읍니다. 이름이 비슷한 지표도 세는 단위와 기준이 달라 숫자를 그대로 맞대지 말고 방향(늘었나·줄었나)을 같이 봅니다.
+
+| 보고 싶은 것 | `steward report`(실사용) | `steward-bench summary`(벤치) | 다른 점 |
+| --- | --- | --- | --- |
+| 걸린 시간 | `lead`: 작업별 `worker_added`부터 첫 `done`까지. 요약 `Lead median/max`(JSON `medianLeadTimeSec`·`maxLeadTimeSec`)는 기간 안에 처음 끝난 작업 기준 | 시간(중앙값): 과제 실행 하나의 명령 시작부터 끝까지(채점 제외) | report는 사람이 기다리거나 다른 일을 한 시간도 들어갑니다. 벤치는 사람이 지켜보지 않는 한 번의 실행입니다 |
+| 사람 개입 | `interventions`: `worker intervene`의 `--kind`(test·commit·fix·rerun·other)별 수. `blocked`: 막힘으로 바뀐 수. `Hook denied`·`Hook denied by tool`: hook 차단(하한값) | 사람 개입(`worker intervene` 합계), 막힘, hook 차단(도구:사유별 상위 5개), 질문(답변에 물음표가 있는 실행 수) | 벤치에는 사람이 없으므로 개입은 관리 세션이 대신 한 일을 기록한 것입니다. 종류별로 보려면 실사용 report를 봅니다 |
+| 재작업 | `rework`: 작업별 `review`·`reviewing`·`done`에서 `running`으로 돌아간 수. 요약 `Rework ratio`: 기간 안에 등록된 작업 중 재작업이 한 번이라도 있는 비율 | 재작업: `review`·`reviewing`에서 `running`으로 돌린 횟수 합계. 꼭 고칠 것: 저장된 리뷰의 꼭 고칠 것 수 | report는 `done` 뒤 재개도 셉니다. report는 작업 비율, 벤치는 횟수입니다 |
+| 결과 | `results`(워커 보고 `done`·`partial`·`blocked`·`missing`·`invalid`), `Run failure rate`(종료 코드 기준) | 통과율(수용 테스트), 숨긴 테스트 결함, 시간 초과, 오류 | 실사용에는 정답이 없어 report는 통과율을 내지 않습니다. 품질은 벤치의 통과율·숨긴 테스트 결함으로 봅니다 |
+
+읽는 법:
+
+- **구성을 바꿨을 때:** 벤치에서 통과율이 같거나 오르고 사람 개입·재작업이 줄었다면, 바꾼 뒤 1~2주 `steward report --since 14d`로 리드타임 중앙값·`Rework ratio`·`interventions`가 같은 방향으로 움직이는지 봅니다. 벤치만 좋아지고 실사용이 그대로면 과제가 실제 작업을 닮지 않은 것이니 `--tasks-dir`에 실제 저장소의 replay 과제를 늘립니다.
+- **같은 기간끼리:** report 기간(`--from`·`--to`)은 바꾼 커밋 전후로 나누고, 벤치 결과는 결과 파일 이름과 `commit` 열로 같은 커밋끼리 묶습니다.
+- **표본 크기:** report는 기간 안 작업 수가, 벤치는 과제 수 × 회차가 표본입니다. 작업이 몇 개 안 되는 기간의 비율은 한두 건으로 크게 흔들립니다.
+- **기록 범위:** report는 회전 뒤 남은 이벤트만 보고(`oldestEventAt` 경고), hook 차단은 둘 다 하한값입니다. 벤치는 실행마다 상태 폴더를 새로 만들어 사용자의 report 기록에 섞이지 않습니다.
 
 ## 과제 추가
 

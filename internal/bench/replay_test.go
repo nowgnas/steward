@@ -253,3 +253,48 @@ func TestReplayLoadRejects(t *testing.T) {
 		t.Error("replay 과제에 solution/이 있으면 오류")
 	}
 }
+
+// TestReplaySelfOutsideRepo는 git 저장소 밖 과제 폴더(--tasks-dir)의 replay 과제가 source.repo "self"를 쓰면
+// 원인(과제 폴더가 저장소 밖)과 고칠 방법(절대 경로)을 알려 주는지, 저장소 안이면 그 저장소로 푸는지 본다.
+func TestReplaySelfOutsideRepo(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	src := `"repo":"self","base":"` + sha + `","solution":"` + sha + `","acceptance":["p/a_test.go"],"acceptTests":["TestA"]`
+	mk := func(root string) {
+		t.Helper()
+		d := filepath.Join(root, "replay-x")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "task.json"), []byte(`{"kind":"bug","title":"x","source":{`+src+`}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "prompt.md"), []byte("p"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := t.TempDir()
+	if _, err := git(outside, "rev-parse", "--show-toplevel"); err == nil {
+		t.Skip("임시 폴더가 git 저장소 안에 있음")
+	}
+	mk(outside)
+	_, err := LoadTasks(outside)
+	if err == nil || !strings.Contains(err.Error(), outside) || !strings.Contains(err.Error(), "git 저장소 안에 있지 않습니다") ||
+		!strings.Contains(err.Error(), "절대 경로") {
+		t.Fatalf("저장소 밖 self: %v", err)
+	}
+
+	repo := t.TempDir()
+	if _, err := git(repo, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	tasksDir := filepath.Join(repo, "private-tasks")
+	mk(tasksDir)
+	tasks, err := LoadTasks(tasksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.EvalSymlinks(repo)
+	if got, _ := filepath.EvalSymlinks(tasks[0].Source.RepoPath()); got != want {
+		t.Fatalf("self는 과제 폴더가 든 저장소: %s, 기대 %s", got, want)
+	}
+}
