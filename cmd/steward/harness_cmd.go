@@ -56,7 +56,10 @@ var commandSpec = harness.Spec{
 	"report":  {Flags: []string{"since", "from", "to", "json"}},
 	"status":  {Flags: []string{"watch", "w", "interval", "compact", "json", "no-color", "repo", "events", "width", "all"}},
 	"repos":   {Flags: []string{"json", "limit"}},
-	"git":     {PassThrough: true},
+	"project": {NeedsSub: true, Subs: map[string]harness.Command{
+		"list": {Flags: []string{"json"}}, "doctor": {Flags: []string{"json", "cwd", "read", "write"}}, "launch-args": {Flags: []string{"cwd"}},
+	}},
+	"git": {PassThrough: true},
 	"terminal": {NeedsSub: true, Subs: map[string]harness.Command{
 		"list": {}, "launcher": {Flags: []string{"terminal", "title", "dir"}},
 	}},

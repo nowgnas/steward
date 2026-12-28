@@ -101,6 +101,14 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             --watch: 실시간 대시보드(기본 2s, Ctrl+C로 종료), --compact: 한 줄 요약
                                             --watch 키(터미널): j/k·↓/↑ 한 줄, space/b 한 화면, g/G 처음/끝, d Done 펼치기, q 종료
                                             --all: Done 워커를 펼친 채 시작
+  steward project list [--json]            설정 projects에 사용자가 등록한 프로젝트(저장소 루트)와 관리 문서 폴더
+                                            (notes/_projects/<id>)를 표시. 등록은 사용자가 설정 파일로만 함
+  steward project doctor [--cwd <절대 경로>] [--read <경로>]... [--write <경로>]... [--json]
+                                            관리 세션이 경로를 읽고 쓸 때 막는 계층(steward 정책·CLI 작업 폴더·경로 오류)을
+                                            나눠 진단(고치지 않음, 막는 항목이 있으면 5. CLI 칸은 steward-open 기준 추정)
+  steward project launch-args [--cwd <절대 경로>]
+                                            관리 세션 CLI에 더할 --add-dir 인자(메모 폴더·등록된 프로젝트 루트)를
+                                            인자마다 NUL로 끝내 출력. 등록이 없으면 출력 없음(steward-open이 씀)
   steward git [-C <경로>]... <status|diff|log|show|ls-files|rev-parse> [인자...]
                                             저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·
                                             gpg.program·pager·훅·원격 helper)을 끈 채로 git 조회를 실행
@@ -113,7 +121,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward help
 
 종료 코드: 0 성공, 1 실행 오류, 2 사용법 오류, 3 사용 가능한 CLI 없음(route --live),
-          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check, handoff check 충돌, worker doctor 막는 항목)
+          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check, handoff check 충돌, worker doctor·project doctor 막는 항목)
 `
 
 type app struct {
@@ -193,6 +201,8 @@ func (a app) run(args []string) int {
 		return a.runStatus(args[1:])
 	case "repos":
 		return a.runRepos(args[1:])
+	case "project":
+		return a.runProject(args[1:])
 	case "git":
 		return a.runGit(args[1:])
 	case "terminal":
