@@ -888,7 +888,7 @@ go test -run '^$' -bench . -benchtime=200x ./internal/hook/
 
 ### 평가 벤치마크
 
-같은 과제 세트(예제 저장소 하나, 과제 12개)로 단일 에이전트 세션(A), steward와 워커 하나(B), 다른 계열 교차 리뷰를 더한 steward(C)를 비교합니다. `steward-bench run --config A|B|C`가 과제마다 여러 번 실행·채점해 결과를 `bench/results/`에 JSONL로 남기고, `steward-bench summary`가 통과율·시간·비용·사람 개입·꼭 고칠 것·재작업·숨긴 테스트 결함을 표로 냅니다. 실제 CLI를 쓰므로 CI에서는 가짜 CLI로 러너·채점기만 검증합니다. 원시 결과 `bench/results/`는 git에서 제외합니다. 결과를 공유할 때는 `steward-bench summary` 출력을 사용합니다. 자세한 내용은 [`bench/README.md`](bench/README.md)에 있습니다.
+같은 과제 세트(예제 저장소 하나, 과제 12개)로 단일 에이전트 세션(A), steward와 워커 하나(B), 다른 계열 교차 리뷰를 더한 steward(C)를 비교합니다. `steward-bench run --config A|B|C`가 과제마다 여러 번 실행·채점해 결과를 `bench/results/`에 JSONL로 남기고, `steward-bench summary`가 통과율·시간·비용·사람 개입·꼭 고칠 것·재작업·숨긴 테스트 결함을 표로 냅니다. 실제 CLI를 쓰므로 CI에서는 가짜 CLI로 러너·채점기만 검증합니다. 원시 결과 `bench/results/`는 git에서 제외합니다. 결과를 공유할 때는 `steward-bench summary` 출력을 사용합니다. 공개할 수 없는 과제(다른 저장소의 지난 PR을 다시 푸는 replay 과제 등)는 저장소 밖 폴더에 두고 `list`·`check`·`run`에 `--tasks-dir <폴더>`로 넘깁니다. 자세한 내용은 [`bench/README.md`](bench/README.md)에 있습니다.
 
 ## 레포 구조
 
