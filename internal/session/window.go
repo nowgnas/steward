@@ -8,13 +8,14 @@ const (
 	LongWindow     = 1_000_000
 )
 
-// claudeWindows는 공식 문서에서 200,000 토큰 창으로 확인한 Claude 모델이다.
+// claudeWindows는 공식 문서에서 컨텍스트 창 크기를 확인한 Claude 모델이다.
+// Claude 5 세대(opus-5-5·sonnet-5-5·haiku-5-5·fable-5-2)는 LongWindow(1,000,000), 그 이전 모델은 StandardWindow(200,000)다.
 // 날짜 접미사(예: claude-sonnet-4-5-20250929)가 붙은 이름도 맞춘다. 여기 없는 모델은 추정하지 않는다(설정 contextWindows로 더한다).
 var claudeWindows = map[string]int{
-	"claude-opus-5-5":   StandardWindow,
-	"claude-sonnet-5-5": StandardWindow,
-	"claude-haiku-5-5":  StandardWindow,
-	"claude-fable-5-2":  StandardWindow,
+	"claude-opus-5-5":   LongWindow,
+	"claude-sonnet-5-5": LongWindow,
+	"claude-haiku-5-5":  LongWindow,
+	"claude-fable-5-2":  LongWindow,
 	"claude-opus-4-6":   StandardWindow,
 	"claude-opus-4-5":   StandardWindow,
 	"claude-opus-4-1":   StandardWindow,
