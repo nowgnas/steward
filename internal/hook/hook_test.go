@@ -825,3 +825,65 @@ func TestManagerOutsideCwd(t *testing.T) {
 		t.Fatal("WriteAllowed가 pre-tool-use 판정과 다름")
 	}
 }
+
+// TestStewardRetroWrites는 관리 세션에서 steward retro의 읽기 전용 실행은 허용하고, PR 생성(--create-pr)과
+// 쓰기 루트 밖 --output은 막는지 본다(allowedBashPrefixes로도 넓힐 수 없음).
+func TestStewardRetroWrites(t *testing.T) {
+	env := newEnv(t)
+	env.cfg.AllowedBashPrefixes = []string{"steward retro"}
+	extra := filepath.Join(filepath.Dir(env.repo), "reports")
+	if err := os.MkdirAll(extra, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env.cfg.AllowedWritePaths = []string{extra}
+	link := filepath.Join(env.notes, "out")
+	if err := os.Symlink(env.repo, link); err != nil {
+		t.Fatal(err)
+	}
+	bash := func(cmd, cwd string) Input {
+		ti, _ := json.Marshal(map[string]string{"command": cmd})
+		return Input{ToolName: "Bash", ToolInput: ti, Cwd: cwd}
+	}
+	inNotes := filepath.Join(env.notes, "retro.md")
+	cases := []struct {
+		name  string
+		in    Input
+		allow bool
+	}{
+		{"읽기 전용", bash("steward retro", env.repo), true},
+		{"--json", bash("steward retro --json --since 7d", env.repo), true},
+		{"--dry-run", bash("steward retro --dry-run --repo "+env.repo, env.repo), true},
+		{"--dry-run --json", bash("steward retro --dry-run --json --repo .", env.repo), true},
+		{"--create-pr", bash("steward retro --create-pr --repo .", env.repo), false},
+		{"-create-pr", bash("steward retro -create-pr --repo .", env.repo), false},
+		{"--create-pr=true", bash("steward retro --create-pr=true --repo .", env.repo), false},
+		{"--create-pr=1", bash("steward retro --create-pr=1 --repo .", env.repo), false},
+		{"--create-pr=모름", bash("steward retro --create-pr=yes --repo .", env.repo), false},
+		{"--create-pr=false", bash("steward retro --create-pr=false", env.repo), true},
+		{"--dry-run 뒤 --create-pr", bash("steward retro --dry-run --create-pr --repo .", env.repo), false},
+		{"-- 뒤 --create-pr", bash("steward retro -- --create-pr", env.repo), false},
+		{"파이프 뒤 --create-pr", bash("ls | steward retro --create-pr --repo .", env.repo), false},
+		{"--output 메모 폴더", bash("steward retro --output "+inNotes, env.repo), true},
+		{"--output= 메모 폴더", bash("steward retro --output="+inNotes, env.repo), true},
+		{"-output 메모 폴더", bash("steward retro -output "+inNotes+" --json", env.repo), true},
+		{"--output allowedWritePaths", bash("steward retro --output "+filepath.Join(extra, "r.md"), env.repo), true},
+		{"--output 상대 경로 메모 폴더", bash("steward retro --output notes/r.md", env.stateDir), true},
+		{"--output 저장소", bash("steward retro --output "+filepath.Join(env.repo, "r.md"), env.repo), false},
+		{"--output 상대 경로 밖", bash("steward retro --output r.md", env.repo), false},
+		{"--output= 밖", bash("steward retro --output=/tmp/r.md", env.repo), false},
+		{"--output .. 우회", bash("steward retro --output "+env.notes+"/../r.md", env.repo), false},
+		{"--output 심볼릭 링크 우회", bash("steward retro --output "+filepath.Join(link, "r.md"), env.repo), false},
+		{"--output glob", bash("steward retro --output '"+env.notes+"/*'", env.repo), false},
+		{"--output 메모 폴더 자체", bash("steward retro --output "+env.notes, env.repo), false},
+		{"--output 값 없음", bash("steward retro --output", env.repo), false},
+		{"--output 상대 cwd", bash("steward retro --output notes/r.md", "rel"), false},
+		{"--output 두 번 중 하나 밖", bash("steward retro --output "+inNotes+" --output /tmp/r.md", env.repo), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Evaluate(tc.in, env.cfg); got != tc.allow {
+				t.Fatalf("Evaluate = %v, want %v", got, tc.allow)
+			}
+		})
+	}
+}

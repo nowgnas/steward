@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/nowgnas/steward/internal/config"
@@ -361,6 +362,10 @@ func (p bashPolicy) allowSegment(words []string) bool {
 	if !p.safeLocations(cmd, args) {
 		return false
 	}
+	// steward retro의 쓰기(PR 생성·리포트 파일 저장)는 allowedBashPrefixes·managerCommands로도 넓히지 않는다.
+	if cmd == "steward" && len(args) > 0 && args[0] == "retro" && !p.allowStewardRetro(args[1:]) {
+		return false
+	}
 	if builtinAllowed(cmd, args) {
 		return true
 	}
@@ -429,6 +434,65 @@ func (p bashPolicy) safeLocations(cmd string, args []string) bool {
 		}
 	}
 	return true
+}
+
+// allowStewardRetro는 관리 세션의 `steward retro` 인자를 본다. 원격에 브랜치를 올리고 PR을 여는 --create-pr은
+// 막고(값이 false로 해석될 때만 허용), --output 대상은 쓰기 루트(notes/·allowedWritePaths) 안일 때만 허용한다.
+// steward는 Go flag 규칙이라 -x와 --x가 같고 값은 다음 인자나 = 뒤에 온다. `--` 뒤 인자도 retro가 다시
+// 해석하므로(parseInterspersed) 끝까지 본다. 해석이 애매하면 막는다.
+func (p bashPolicy) allowStewardRetro(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" {
+			continue
+		}
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-"), "=")
+		switch name {
+		case "create-pr":
+			if !hasValue {
+				return false
+			}
+			if v, err := strconv.ParseBool(value); err != nil || v {
+				return false
+			}
+		case "output":
+			if !hasValue {
+				if i+1 >= len(args) {
+					return false
+				}
+				i++
+				value = args[i]
+			}
+			if !p.insideWriteRoots(value) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// insideWriteRoots는 경로 v(cwd 기준)가 쓰기 루트 아래인지 본다. WriteAllowed와 같은 규칙이고, 판단할 수 없으면 false다.
+func (p bashPolicy) insideWriteRoots(v string) bool {
+	if v == "" || unsafePathArg(v) || hasComponent(v, "..") {
+		return false
+	}
+	v = expandHome(v)
+	if !filepath.IsAbs(v) {
+		if !filepath.IsAbs(p.cwd) {
+			return false
+		}
+		v = filepath.Join(p.cwd, v)
+	}
+	target, err := canonicalPath(v)
+	if err != nil || hasComponent(target, ".git") {
+		return false
+	}
+	for _, root := range p.writeRoots {
+		if isStrictlyUnder(root, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // fileURLPath는 file: URL(file:///p, file://localhost/p, file:p)이면 가리키는 로컬 경로를, 아니면 v를 그대로
