@@ -18,7 +18,7 @@ import (
 const (
 	PRCreated        = "created"
 	PRRecovered      = "recovered"        // 원격 브랜치는 있는데 PR이 없어(push 뒤 PR 생성 실패) PR만 다시 만듦
-	PRSkippedBranch  = "skipped_branch"   // 원격에 같은 브랜치가 있는데 내용이 개선안 문서 1건이 아님
+	PRSkippedBranch  = "skipped_branch"   // 원격에 같은 브랜치가 있는데 내용이 이번 개선안 문서 1건이 아님
 	PRSkippedOpen    = "skipped_open_pr"  // 열린 retro PR이 이미 있음
 	PRSkippedExists  = "skipped_exists"   // 기본 브랜치에 같은 날짜 문서가 이미 있음
 	PRSkippedMinimum = "skipped_mincount" // 신호 수가 minCount 미만
@@ -49,7 +49,7 @@ type gitFunc func(dir string, args ...string) (string, error)
 
 // CreatePR는 격리된 임시 worktree에서 개선안 문서 1개만 커밋해 검증된 origin에 올리고 Draft PR을 연다.
 // 열린 retro PR이나 기본 브랜치의 같은 날짜 문서가 있으면 아무것도 만들지 않는다(멱등). 원격 브랜치가 이미 있고
-// 그 내용이 기본 브랜치 위의 개선안 문서 커밋 1개뿐이면(앞선 실행이 push 뒤 PR 생성에 실패한 경우) 다시 push하지
+// 그 내용이 기본 브랜치 위의 같은 개선안 문서 커밋 1개뿐이면(앞선 실행이 push 뒤 PR 생성에 실패한 경우) 다시 push하지
 // 않고 그 브랜치로 Draft PR만 다시 만든다. 머지는 하지 않는다.
 func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err error) {
 	res = PRResult{Branch: Branch(req.Day), File: DocPath(req.Day)}
@@ -146,7 +146,8 @@ func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err
 }
 
 // recoverPR는 원격에 이미 있는 retro 브랜치로 Draft PR만 다시 만든다. 기본 브랜치에 문서가 이미 있으면(머지됨)
-// 건너뛰고, 브랜치 내용이 기본 브랜치 위의 개선안 문서 커밋 1개가 아니면 손대지 않고 건너뛴다. push는 하지 않는다.
+// 건너뛰고, 브랜치 내용이 기본 브랜치 위의 개선안 문서 커밋 1개가 아니거나 그 문서 내용이 req.Document와 다르면
+// 손대지 않고 건너뛴다. push는 하지 않는다.
 func recoverPR(ctx context.Context, run Runner, req PRRequest, res PRResult, baseRef, ghRepo string) (PRResult, error) {
 	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
 	if _, err := git(req.Toplevel, "cat-file", "-e", baseRef+":"+res.File); err == nil {
@@ -162,6 +163,15 @@ func recoverPR(ctx context.Context, run Runner, req PRRequest, res PRResult, bas
 		return res, nil
 	} else if err != nil {
 		return res, err
+	}
+	// 파일 이름만 같고 내용이 다른 브랜치(다른 실행·사람이 올린 것)로 PR을 열지 않는다. cat-file blob은 저장된 원본 바이트다.
+	doc, err := git(req.Toplevel, "cat-file", "blob", headRef+":"+res.File)
+	if err != nil {
+		return res, fmt.Errorf("원격 브랜치의 개선안 문서를 읽지 못했습니다: %w", err)
+	}
+	if doc != req.Document {
+		res.Status = PRSkippedBranch
+		return res, nil
 	}
 	url, err := createDraft(ctx, run, req.Toplevel, ghRepo, strings.TrimPrefix(baseRef, "refs/remotes/origin/"), req)
 	if err != nil {

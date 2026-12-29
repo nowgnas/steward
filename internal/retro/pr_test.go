@@ -29,6 +29,7 @@ type fakeRunner struct {
 	parent    string // rev-parse <rev>^1 결과(빈 값이면 기본 브랜치와 같음)
 	revCount  string // rev-list --count 결과(빈 값이면 1)
 	diffTree  string // diff-tree 출력(빈 값이면 개선안 문서 1건)
+	remoteDoc string // cat-file blob 출력(빈 값이면 prRequest의 문서와 같음)
 	// beforeWrite는 worktree를 만든 뒤 호출해 worktree 안에 미리 파일·링크를 둘 때 쓴다.
 	beforeWrite func(wt string)
 	extra       string // status에 더할 예상 밖 줄
@@ -76,6 +77,9 @@ func (f *fakeRunner) Run(_ context.Context, dir, name string, args ...string) (s
 	case "diff-tree":
 		return or(f.diffTree, "docs/retro/2026-12-30.md\n"), nil
 	case "cat-file":
+		if args[1] == "blob" {
+			return or(f.remoteDoc, "# doc\n"), nil
+		}
 		if f.merged {
 			return "", nil
 		}
@@ -192,6 +196,8 @@ func TestCreatePRIdempotent(t *testing.T) {
 		{"원격 브랜치 있는데 내용이 문서 1건 아님", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", diffTree: "docs/retro/2026-12-30.md\nMakefile\n"}, PRSkippedBranch},
 		{"원격 브랜치 있는데 커밋 여러 개", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", revCount: "2"}, PRSkippedBranch},
 		{"원격 브랜치 있는데 기본 브랜치 위가 아님", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", parent: "other"}, PRSkippedBranch},
+		{"원격 브랜치 있는데 문서 내용이 다름", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", remoteDoc: "# other\n"}, PRSkippedBranch},
+		{"원격 브랜치 있는데 문서 끝 줄바꿈만 다름", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", remoteDoc: "# doc"}, PRSkippedBranch},
 		{"원격 브랜치 있고 이미 머지됨", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", merged: true}, PRSkippedExists},
 		{"열린 retro PR 있음", &fakeRunner{origin: "https://github.com/me/proj", prList: `[{"headRefName":"feat/x"},{"headRefName":"retro/2026-12-29"}]`}, PRSkippedOpen},
 		{"같은 날짜 열린 PR(--head)", &fakeRunner{origin: "https://github.com/me/proj", prList: "[]", prHead: `[{"headRefName":"retro/2026-12-30","url":"https://github.com/me/proj/pull/3"}]`}, PRSkippedOpen},
@@ -306,6 +312,7 @@ func TestCreatePRRecoversMissingPR(t *testing.T) {
 		"git cat-file -e refs/remotes/origin/main:docs/retro/2026-12-30.md",
 		"git fetch --no-tags --no-recurse-submodules origin +refs/heads/retro/2026-12-30:refs/remotes/origin/retro/2026-12-30",
 		"git diff-tree --no-commit-id --name-only -r refs/remotes/origin/retro/2026-12-30",
+		"git cat-file blob refs/remotes/origin/retro/2026-12-30:docs/retro/2026-12-30.md",
 		"gh pr create --draft --repo me/proj --base main --head retro/2026-12-30",
 	} {
 		if !f.has(want) {
@@ -321,6 +328,13 @@ func TestCreatePRRecoversMissingPR(t *testing.T) {
 		fail: map[string]error{"gh pr create": errors.New("gh pr 실패(종료 코드 1)")}}
 	if _, err := CreatePR(context.Background(), f, prRequest(t)); err == nil || f.has("git push") {
 		t.Fatalf("복구 실패 = %v", err)
+	}
+
+	// 원격 문서를 읽지 못하면 PR을 만들지 않고 오류로 알린다.
+	f = &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]",
+		fail: map[string]error{"git cat-file blob": errors.New("git cat-file 실패(종료 코드 128)")}}
+	if _, err := CreatePR(context.Background(), f, prRequest(t)); err == nil || f.has("gh pr create") || f.has("git push") {
+		t.Fatalf("문서 읽기 실패 = %v\n%v", err, f.calls)
 	}
 }
 
