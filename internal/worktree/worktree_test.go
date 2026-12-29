@@ -163,7 +163,7 @@ func TestCreateWithBranch(t *testing.T) {
 	m := newManager(t, repo, stateDir)
 	ctx := context.Background()
 
-	for _, bad := range []string{"-x", "a..b", "a b", " feat", "bad~1"} {
+	for _, bad := range []string{"-x", "a..b", "a b", " feat", "bad~1", "@", "refs/heads/foo"} {
 		if _, err := m.Create(ctx, "feat-a", bad); !errors.Is(err, ErrInvalidBranch) {
 			t.Fatalf("%q: ErrInvalidBranch여야 함: %v", bad, err)
 		}
@@ -187,6 +187,32 @@ func TestCreateWithBranch(t *testing.T) {
 	}
 	if _, err := m.Create(ctx, "feat-b", "feature/login"); err == nil {
 		t.Fatal("이미 있는 브랜치는 실행 오류여야 함")
+	}
+}
+
+// TestCreateRejectsBranchOnOrigin은 직접 준 브랜치 이름이 origin에만 있으면 원격과 갈라지는 새 브랜치를
+// 만들지 않고, 기본 이름(steward/<slug>)은 기존처럼 원격 추적 ref와 무관하게 만드는지 본다.
+func TestCreateRejectsBranchOnOrigin(t *testing.T) {
+	repo := newRepo(t, "main")
+	head := run(t, repo, "rev-parse", "HEAD")
+	run(t, repo, "update-ref", "refs/remotes/origin/feature/login", head)
+	run(t, repo, "update-ref", "refs/remotes/origin/steward/feat-b", head)
+	stateDir := filepath.Join(t.TempDir(), "state")
+	m := newManager(t, repo, stateDir)
+	ctx := context.Background()
+
+	_, err := m.Create(ctx, "feat-a", "feature/login")
+	if err == nil || errors.Is(err, ErrInvalidBranch) || !strings.Contains(err.Error(), "origin") {
+		t.Fatalf("origin에 있는 이름은 실행 오류여야 함: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(repo), "repo-wt", "feat-a")); err == nil {
+		t.Fatal("origin에 있는 이름이면 worktree 폴더가 만들어지면 안 됨")
+	}
+	if got := run(t, repo, "branch", "--list", "feature/login"); got != "" {
+		t.Fatalf("로컬 브랜치가 만들어지면 안 됨: %q", got)
+	}
+	if _, err := m.Create(ctx, "feat-b", ""); err != nil {
+		t.Fatalf("기본 이름은 기존처럼 만들어야 함: %v", err)
 	}
 }
 

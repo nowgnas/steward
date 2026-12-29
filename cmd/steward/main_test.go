@@ -293,46 +293,73 @@ func TestWtCreateBranch(t *testing.T) {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	create := func(tty bool, stdin string, args ...string) (int, string, string) {
+	// create는 stdin·stderr가 터미널인지와 --json 여부를 정해 wt create를 실행하고 쓴 브랜치 이름을 돌려준다.
+	type tty struct{ stdin, stderr bool }
+	create := func(t *testing.T, term tty, asJSON bool, stdin string, args ...string) (int, string, string) {
+		t.Helper()
 		var stdout, stderr bytes.Buffer
 		a := app{stdin: strings.NewReader(stdin), stdout: &stdout, stderr: &stderr,
-			stdinTTY: func() bool { return tty }}
-		code := a.run(append([]string{"wt", "create", "--repo", repo, "--json"}, args...))
-		return code, stdout.String(), stderr.String()
-	}
-	branchOf := func(t *testing.T, out string) string {
-		t.Helper()
-		var res struct {
-			Branch string `json:"branch"`
+			stdinTTY: func() bool { return term.stdin },
+			tty:      func(w io.Writer) bool { return w == io.Writer(&stderr) && term.stderr }}
+		argv := []string{"wt", "create", "--repo", repo}
+		if asJSON {
+			argv = append(argv, "--json")
 		}
-		if err := json.Unmarshal([]byte(out), &res); err != nil {
-			t.Fatalf("JSON: %v %q", err, out)
+		code := a.run(append(argv, args...))
+		if code != exitOK {
+			return code, "", stderr.String()
 		}
-		return res.Branch
+		if asJSON {
+			var res struct {
+				Branch string `json:"branch"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+				t.Fatalf("JSON: %v %q", err, stdout.String())
+			}
+			return code, res.Branch, stderr.String()
+		}
+		for _, line := range strings.Split(stdout.String(), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "브랜치:"); ok {
+				return code, strings.TrimSpace(v), stderr.String()
+			}
+		}
+		t.Fatalf("출력에 브랜치가 없음: %q", stdout.String())
+		return code, "", ""
 	}
+	both := tty{stdin: true, stderr: true}
 
 	// 비대화형: 입력이 있어도 묻지 않고 steward/<slug>를 쓴다.
-	code, out, stderr := create(false, "ignored\n", "auto")
-	if code != exitOK || branchOf(t, out) != "steward/auto" || strings.Contains(stderr, "브랜치 이름") {
-		t.Fatalf("비대화형: %d %q %q", code, out, stderr)
+	code, branch, stderr := create(t, tty{}, false, "ignored\n", "auto")
+	if code != exitOK || branch != "steward/auto" || strings.Contains(stderr, "브랜치 이름") {
+		t.Fatalf("비대화형: %d %q %q", code, branch, stderr)
 	}
 	// 대화형 + Enter: 기본값.
-	code, out, stderr = create(true, "\n", "enter")
-	if code != exitOK || branchOf(t, out) != "steward/enter" || !strings.Contains(stderr, "브랜치 이름 [steward/enter]") {
-		t.Fatalf("대화형 Enter: %d %q %q", code, out, stderr)
+	code, branch, stderr = create(t, both, false, "\n", "enter")
+	if code != exitOK || branch != "steward/enter" || !strings.Contains(stderr, "브랜치 이름 [steward/enter]") {
+		t.Fatalf("대화형 Enter: %d %q %q", code, branch, stderr)
 	}
 	// 대화형 + 입력: 그 이름을 그대로 쓴다.
-	code, out, stderr = create(true, "feature/typed\n", "typed")
-	if code != exitOK || branchOf(t, out) != "feature/typed" {
-		t.Fatalf("대화형 입력: %d %q %q", code, out, stderr)
+	code, branch, stderr = create(t, both, false, "feature/typed\n", "typed")
+	if code != exitOK || branch != "feature/typed" {
+		t.Fatalf("대화형 입력: %d %q %q", code, branch, stderr)
+	}
+	// stdin만 터미널이고 stderr가 리다이렉트됐으면 안내가 보이지 않으므로 묻지 않는다.
+	code, branch, stderr = create(t, tty{stdin: true}, false, "feature/hidden\n", "hidden")
+	if code != exitOK || branch != "steward/hidden" || strings.Contains(stderr, "브랜치 이름") {
+		t.Fatalf("stderr 리다이렉트: %d %q %q", code, branch, stderr)
+	}
+	// --json은 둘 다 터미널이어도 묻지 않는다(pty를 잡은 자동화가 멈추지 않게).
+	code, branch, stderr = create(t, both, true, "feature/json\n", "json")
+	if code != exitOK || branch != "steward/json" || strings.Contains(stderr, "브랜치 이름") {
+		t.Fatalf("--json: %d %q %q", code, branch, stderr)
 	}
 	// --branch: 묻지 않고 그 이름을 쓴다.
-	code, out, stderr = create(true, "", "flag", "--branch", "fix/flag")
-	if code != exitOK || branchOf(t, out) != "fix/flag" || strings.Contains(stderr, "브랜치 이름") {
-		t.Fatalf("--branch: %d %q %q", code, out, stderr)
+	code, branch, stderr = create(t, both, false, "", "flag", "--branch", "fix/flag")
+	if code != exitOK || branch != "fix/flag" || strings.Contains(stderr, "브랜치 이름") {
+		t.Fatalf("--branch: %d %q %q", code, branch, stderr)
 	}
 	// 잘못된 브랜치 이름은 사용법 오류다.
-	if code, _, stderr := create(false, "", "bad", "--branch", "a..b"); code != exitUsage {
+	if code, _, stderr := create(t, tty{}, true, "", "bad", "--branch", "a..b"); code != exitUsage {
 		t.Fatalf("잘못된 --branch: %d %q", code, stderr)
 	}
 	// --branch는 wt create 전용이다.

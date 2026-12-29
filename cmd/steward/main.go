@@ -586,7 +586,7 @@ func (a app) runWorktree(args []string) int {
 }
 
 func (a app) wtCreate(ctx context.Context, m *worktree.Manager, slug, branch string, asJSON bool) int {
-	if branch == "" && a.stdinIsTerminal() {
+	if branch == "" && !asJSON && a.stdinIsTerminal() && a.isTerminal(a.stderr) {
 		branch = a.promptBranch(slug)
 	}
 	res, err := m.Create(ctx, slug, branch)
@@ -613,6 +613,8 @@ func (a app) wtCreate(ctx context.Context, m *worktree.Manager, slug, branch str
 }
 
 // stdinIsTerminal은 사람이 터미널에서 직접 실행했는지(stdin이 TTY인지) 본다. 파이프·스크립트·에이전트 호출은 false다.
+// wt create는 이것과 함께 stderr도 터미널이고 --json이 아닐 때만 묻는다. 안내가 보이지 않는 채로
+// 입력을 기다리거나, pty를 잡은 자동화의 --json 호출이 멈추지 않게 하려는 것이다.
 func (a app) stdinIsTerminal() bool {
 	if a.stdinTTY != nil {
 		return a.stdinTTY()

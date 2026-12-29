@@ -684,7 +684,7 @@ steward git show --stat HEAD
 ### wt
 
 ```sh
-steward wt create fix-login              # ../<repo>-wt/fix-login 에 steward/fix-login 브랜치로 생성(터미널에서 직접 실행하면 브랜치 이름을 물음)
+steward wt create fix-login              # ../<repo>-wt/fix-login 에 steward/fix-login 브랜치로 생성(터미널에서 직접 실행하면 브랜치 이름을 물음, --json이면 묻지 않음)
 steward wt create fix-login --branch feature/login  # 브랜치 이름을 그대로 지정(묻지 않음)
 steward wt list                          # 경로·브랜치·머지 여부·변경 유무·잠금·고아 표시
 steward wt clean                         # dry-run(기본): 지울 목록과 사유만 출력
@@ -698,7 +698,7 @@ steward wt clean --discard-ignored --apply # ignored 항목을 복사 없이 모
 
 - slug는 소문자·숫자·하이픈만 쓰고, 하이픈으로 시작할 수 없으며 63자 이하입니다.
 - 다른 worktree 안에서 실행해도 메인 저장소 기준 위치를 씁니다.
-- **브랜치 이름(`wt create`):** `--branch <이름>`을 주면 `steward/` 접두어 없이 그 이름을 그대로 씁니다(`git check-ref-format --branch` 규칙, 하이픈 시작 금지 — 어기면 사용법 오류 2). `--branch`가 없고 stdin이 터미널이면 `브랜치 이름 [steward/<slug>]: `을 stderr에 묻고, Enter만 치면 기본값을 씁니다. stdin이 터미널이 아니면(파이프·스크립트·에이전트 호출) 묻지 않고 `steward/<slug>`를 씁니다. `--json`의 `branch`는 실제 쓴 이름입니다. `steward/`로 시작하지 않는 브랜치의 worktree는 `wt clean`이 자동 정리하지 않으며(건너뜀), `status`의 "워커가 없는 worktree" 목록에도 나오지 않습니다.
+- **브랜치 이름(`wt create`):** `--branch <이름>`을 주면 `steward/` 접두어 없이 그 이름을 그대로 씁니다(`git check-ref-format --branch` 규칙, 하이픈 시작 금지 — 어기면 사용법 오류 2). `--branch`가 없고 stdin과 stderr가 모두 터미널이며 `--json`이 아니면 `브랜치 이름 [steward/<slug>]: `을 stderr에 묻고, Enter만 치면 기본값을 씁니다. 그 밖의 경우(파이프·스크립트·에이전트 호출, stderr 리다이렉트, `--json`)에는 묻지 않고 `steward/<slug>`를 씁니다. `@`, `refs/`로 시작하는 이름도 거부합니다. 직접 준 이름의 브랜치가 `origin`에 이미 있으면(마지막으로 받은 원격 추적 ref 기준) 원격과 갈라지지 않게 만들지 않고 실행 오류 1로 끝납니다. `--json`의 `branch`는 실제 쓴 이름입니다. `steward/`로 시작하지 않는 브랜치의 worktree는 `wt clean`이 자동 정리하지 않으며(건너뜀), `status`의 "워커가 없는 worktree" 목록에도 나오지 않습니다.
 - `wt create --base-from remote|local` > 설정 `worktreeBase` > 기본 `remote` 순서로 기준 모드를 선택합니다. 브랜치 이름은 `--base` > `origin/HEAD` > `main` > `master` 순서입니다.
 - `remote`는 메인 저장소에서만 `git fetch --no-tags --no-recurse-submodules origin +refs/heads/<base>:refs/remotes/origin/<base>`를 실행합니다(30초 제한, 터미널 인증 질문 없음). 성공하면 `origin/<base>`의 SHA에서 생성합니다. 실패하면 마지막 `origin/<base>`, 그것도 없으면 로컬 `<base>`를 쓰고 실패 이유를 경고합니다. `origin` 자체가 없으면 경고 없이 로컬 우선, 없으면 기존 `origin/<base>` 기준입니다. 로컬 브랜치와 메인 체크아웃은 갱신하지 않습니다.
 - `local`은 fetch 없이 로컬 `<base>` 우선, 없으면 기존 `origin/<base>`를 씁니다. 로컬이 마지막 원격 추적 ref보다 뒤처진 경고는 이 모드에서만 표시합니다.
