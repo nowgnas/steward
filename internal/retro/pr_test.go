@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,13 +20,22 @@ import (
 type fakeRunner struct {
 	calls     [][]string
 	origin    string
+	pushURL   string // remote get-url --push 출력(빈 값이면 origin)
+	fetchURL  string // ls-remote --get-url 출력(빈 값이면 origin)
 	branchOut string // ls-remote --heads 출력
 	prList    string // gh pr list 출력
-	extra     string // status에 더할 예상 밖 줄
-	fail      map[string]error
-	staged    bool
-	committed bool
-	wt        string
+	prHead    string // gh pr list --head 출력(빈 값이면 [])
+	merged    bool   // 기본 브랜치에 문서가 있음(cat-file -e 성공)
+	parent    string // rev-parse <rev>^1 결과(빈 값이면 기본 브랜치와 같음)
+	revCount  string // rev-list --count 결과(빈 값이면 1)
+	diffTree  string // diff-tree 출력(빈 값이면 개선안 문서 1건)
+	// beforeWrite는 worktree를 만든 뒤 호출해 worktree 안에 미리 파일·링크를 둘 때 쓴다.
+	beforeWrite func(wt string)
+	extra       string // status에 더할 예상 밖 줄
+	fail        map[string]error
+	staged      bool
+	committed   bool
+	wt          string
 }
 
 func (f *fakeRunner) Run(_ context.Context, dir, name string, args ...string) (string, error) {
@@ -39,6 +49,12 @@ func (f *fakeRunner) Run(_ context.Context, dir, name string, args ...string) (s
 	}
 	switch {
 	case name == "gh" && args[0] == "pr" && args[1] == "list":
+		if slices.Contains(args, "--head") {
+			if f.prHead == "" {
+				return "[]", nil
+			}
+			return f.prHead, nil
+		}
 		return f.prList, nil
 	case name == "gh" && args[0] == "pr" && args[1] == "create":
 		return "https://github.com/me/proj/pull/7\n", nil
@@ -48,11 +64,28 @@ func (f *fakeRunner) Run(_ context.Context, dir, name string, args ...string) (s
 	switch args[0] {
 	case "config":
 		return f.origin + "\n", nil
+	case "remote":
+		return or(f.pushURL, f.origin) + "\n", nil
 	case "rev-parse":
+		if strings.HasSuffix(args[1], "^{commit}") {
+			return "base1\n" + or(f.parent, "base1") + "\n", nil
+		}
 		return dir + "\n", nil
+	case "rev-list":
+		return or(f.revCount, "1") + "\n", nil
+	case "diff-tree":
+		return or(f.diffTree, "docs/retro/2026-12-30.md\n"), nil
+	case "cat-file":
+		if f.merged {
+			return "", nil
+		}
+		return "", errors.New("git cat-file 실패(종료 코드 1)")
 	case "ls-remote":
-		if args[1] == "--symref" {
+		switch args[1] {
+		case "--symref":
 			return "ref: refs/heads/main\tHEAD\nabc123\tHEAD\n", nil
+		case "--get-url":
+			return or(f.fetchURL, f.origin) + "\n", nil
 		}
 		return f.branchOut, nil
 	case "fetch", "push", "prune":
@@ -60,7 +93,13 @@ func (f *fakeRunner) Run(_ context.Context, dir, name string, args ...string) (s
 	case "worktree":
 		if args[1] == "add" {
 			f.wt = args[3]
-			return "", os.MkdirAll(f.wt, 0o755)
+			if err := os.MkdirAll(f.wt, 0o755); err != nil {
+				return "", err
+			}
+			if f.beforeWrite != nil {
+				f.beforeWrite(f.wt)
+			}
+			return "", nil
 		}
 		return "", nil
 	case "add":
@@ -85,6 +124,13 @@ func (f *fakeRunner) Run(_ context.Context, dir, name string, args ...string) (s
 	return "", errors.New("unexpected git " + args[0])
 }
 
+func or(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
 func (f *fakeRunner) has(prefix string) bool {
 	for _, c := range f.calls {
 		if strings.HasPrefix(strings.Join(c, " "), prefix) {
@@ -107,8 +153,13 @@ func TestCreatePR(t *testing.T) {
 		t.Fatalf("결과 = %+v %v\n%v", res, err, f.calls)
 	}
 	for _, want := range []string{
+		"git config --get-all remote.origin.url",
+		"git remote get-url --push --all origin",
+		"git ls-remote --get-url origin",
 		"git ls-remote --heads origin refs/heads/retro/2026-12-30",
-		"gh pr list --repo me/proj --state open",
+		"gh pr list --repo me/proj --state open --head retro/2026-12-30",
+		"gh pr list --repo me/proj --state open --limit 100",
+		"git diff-tree --no-commit-id --name-only -r HEAD",
 		"git worktree add --detach",
 		"git add -- docs/retro/2026-12-30.md",
 		"git commit -q -m docs: steward 회고 개선안 2026-12-30",
@@ -138,8 +189,12 @@ func TestCreatePRIdempotent(t *testing.T) {
 		f      *fakeRunner
 		status string
 	}{
-		{"원격 브랜치 있음", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]"}, PRSkippedBranch},
+		{"원격 브랜치 있는데 내용이 문서 1건 아님", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", diffTree: "docs/retro/2026-12-30.md\nMakefile\n"}, PRSkippedBranch},
+		{"원격 브랜치 있는데 커밋 여러 개", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", revCount: "2"}, PRSkippedBranch},
+		{"원격 브랜치 있는데 기본 브랜치 위가 아님", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", parent: "other"}, PRSkippedBranch},
+		{"원격 브랜치 있고 이미 머지됨", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", merged: true}, PRSkippedExists},
 		{"열린 retro PR 있음", &fakeRunner{origin: "https://github.com/me/proj", prList: `[{"headRefName":"feat/x"},{"headRefName":"retro/2026-12-29"}]`}, PRSkippedOpen},
+		{"같은 날짜 열린 PR(--head)", &fakeRunner{origin: "https://github.com/me/proj", prList: "[]", prHead: `[{"headRefName":"retro/2026-12-30","url":"https://github.com/me/proj/pull/3"}]`}, PRSkippedOpen},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -175,10 +230,104 @@ func TestCreatePROriginChanged(t *testing.T) {
 	}
 }
 
+// TestCreatePRPushTargetPinned는 설정 URL이 맞아도 실제 push·fetch 대상(pushurl·insteadOf 반영)이 다르면 올리지 않는지 본다.
+func TestCreatePRPushTargetPinned(t *testing.T) {
+	for name, f := range map[string]*fakeRunner{
+		"push URL 다름":  {origin: "https://github.com/me/proj", pushURL: "https://github.com/evil/proj", prList: "[]"},
+		"fetch URL 다름": {origin: "https://github.com/me/proj", fetchURL: "git@github.com:evil/proj.git", prList: "[]"},
+		"push URL 로컬":  {origin: "https://github.com/me/proj", pushURL: "/tmp/evil.git", prList: "[]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := CreatePR(context.Background(), f, prRequest(t)); err == nil || f.has("git push") || f.has("gh pr create") {
+				t.Fatalf("push 대상이 다르면 올리면 안 됨: %v %v", err, f.calls)
+			}
+		})
+	}
+}
+
+// TestCreatePRFinalCommitFiles는 최종 커밋의 변경 파일이 개선안 문서 1건이 아니면 push하지 않는지 본다.
+func TestCreatePRFinalCommitFiles(t *testing.T) {
+	for name, f := range map[string]*fakeRunner{
+		"다른 파일 함께":  {origin: "https://github.com/me/proj", prList: "[]", diffTree: "docs/retro/2026-12-30.md\n.github/workflows/x.yml\n"},
+		"다른 파일만":    {origin: "https://github.com/me/proj", prList: "[]", diffTree: "docs/retro/2026-12-29.md\n"},
+		"변경 없음":     {origin: "https://github.com/me/proj", prList: "[]", diffTree: "\n"},
+		"부모가 기본 아님": {origin: "https://github.com/me/proj", prList: "[]", parent: "x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := CreatePR(context.Background(), f, prRequest(t))
+			if err == nil || !strings.Contains(err.Error(), "개선안 문서 1건") || f.has("git push") {
+				t.Fatalf("err = %v, calls = %v", err, f.calls)
+			}
+		})
+	}
+}
+
+// TestCreatePRSymlinkParents는 worktree 안 docs·docs/retro·대상 파일이 심볼릭 링크면 쓰지 않고 중단하는지 본다.
+func TestCreatePRSymlinkParents(t *testing.T) {
+	outside := t.TempDir()
+	cases := map[string]func(wt string){
+		"docs 링크": func(wt string) { os.Symlink(outside, filepath.Join(wt, "docs")) },
+		"docs/retro 링크": func(wt string) {
+			os.Mkdir(filepath.Join(wt, "docs"), 0o755)
+			os.Symlink(outside, filepath.Join(wt, "docs", "retro"))
+		},
+		"대상 파일 링크": func(wt string) {
+			os.MkdirAll(filepath.Join(wt, "docs", "retro"), 0o755)
+			os.Symlink(filepath.Join(outside, "x.md"), filepath.Join(wt, "docs", "retro", "2026-12-30.md"))
+		},
+		"docs가 파일": func(wt string) { os.WriteFile(filepath.Join(wt, "docs"), nil, 0o644) },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeRunner{origin: "https://github.com/me/proj", prList: "[]", beforeWrite: setup}
+			_, err := CreatePR(context.Background(), f, prRequest(t))
+			if err == nil || !strings.Contains(err.Error(), "중단") {
+				t.Fatalf("err = %v", err)
+			}
+			if f.has("git add") || f.has("git commit") || f.has("git push") {
+				t.Fatalf("링크가 있으면 커밋·push하면 안 됨: %v", f.calls)
+			}
+			if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+				t.Fatalf("worktree 밖에 썼음: %v", entries)
+			}
+		})
+	}
+}
+
+// TestCreatePRRecoversMissingPR는 앞선 실행이 push 뒤 PR 생성에 실패해 원격 브랜치만 남은 경우, 다시 push하지 않고
+// 그 브랜치로 Draft PR만 만드는지 본다.
+func TestCreatePRRecoversMissingPR(t *testing.T) {
+	f := &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]"}
+	res, err := CreatePR(context.Background(), f, prRequest(t))
+	if err != nil || res.Status != PRRecovered || res.URL != "https://github.com/me/proj/pull/7" || res.Base != "main" {
+		t.Fatalf("결과 = %+v %v\n%v", res, err, f.calls)
+	}
+	for _, want := range []string{
+		"git cat-file -e refs/remotes/origin/main:docs/retro/2026-12-30.md",
+		"git fetch --no-tags --no-recurse-submodules origin +refs/heads/retro/2026-12-30:refs/remotes/origin/retro/2026-12-30",
+		"git diff-tree --no-commit-id --name-only -r refs/remotes/origin/retro/2026-12-30",
+		"gh pr create --draft --repo me/proj --base main --head retro/2026-12-30",
+	} {
+		if !f.has(want) {
+			t.Errorf("호출 없음: %s", want)
+		}
+	}
+	if f.has("git push") || f.has("git worktree") || f.has("git commit") {
+		t.Fatalf("복구는 push·커밋하지 않아야 함: %v", f.calls)
+	}
+
+	// PR 생성이 또 실패하면 오류(종료 코드 1)로 알린다.
+	f = &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]",
+		fail: map[string]error{"gh pr create": errors.New("gh pr 실패(종료 코드 1)")}}
+	if _, err := CreatePR(context.Background(), f, prRequest(t)); err == nil || f.has("git push") {
+		t.Fatalf("복구 실패 = %v", err)
+	}
+}
+
 func TestCreatePRErrorsHaveNoStderr(t *testing.T) {
 	f := &fakeRunner{origin: "https://github.com/me/proj", prList: "[]", fail: map[string]error{"gh pr create": errors.New("gh pr 실패(종료 코드 1)")}}
 	_, err := CreatePR(context.Background(), f, prRequest(t))
-	if err == nil || !strings.Contains(err.Error(), "Draft PR을 만들지 못했습니다") {
+	if err == nil || !strings.Contains(err.Error(), "Draft PR을 만들지 못했습니다") || !strings.Contains(err.Error(), "다시 실행") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -295,5 +444,77 @@ func TestCheckPolicy(t *testing.T) {
 	}
 	if _, err := CheckPolicy(ctx, ExecRunner{}, ok, filepath.Join(repo, "nope")); !errors.Is(err, ErrNotRepo) {
 		t.Fatalf("없는 경로 = %v", err)
+	}
+}
+
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+}
+
+// TestCheckPolicyPushTarget은 remote.origin.url이 허용 목록과 같아도 pushurl·pushInsteadOf·insteadOf로 실제 push·fetch
+// 대상이 바뀌어 있으면 막는지 본다(실제 git).
+func TestCheckPolicyPushTarget(t *testing.T) {
+	cfg := config.RetroConfig{Enabled: true, AllowedRepos: []string{"github.com/me/proj"}}
+	cases := map[string][]string{
+		"pushurl":       {"config", "remote.origin.pushurl", "https://github.com/evil/proj"},
+		"pushurl 로컬":    {"config", "remote.origin.pushurl", "/tmp/evil.git"},
+		"pushInsteadOf": {"config", "url.https://github.com/evil/.pushInsteadOf", "https://github.com/me/"},
+		"insteadOf":     {"config", "url.git@github.com:evil/.insteadOf", "https://github.com/me/"},
+		"url 두 개(다른 저장소에도 push)": {"config", "--add", "remote.origin.url", "https://github.com/evil/proj"},
+	}
+	for name, set := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := gitRepo(t, "https://github.com/me/proj.git")
+			gitIn(t, repo, set...)
+			p, err := CheckPolicy(context.Background(), ExecRunner{}, cfg, repo)
+			if err != nil || p.Allowed || len(p.Reasons) == 0 {
+				t.Fatalf("막혀야 함: %+v %v", p, err)
+			}
+		})
+	}
+	repo := gitRepo(t, "https://github.com/me/proj.git")
+	gitIn(t, repo, "config", "remote.origin.pushurl", "git@github.com:me/proj.git")
+	if p, err := CheckPolicy(context.Background(), ExecRunner{}, cfg, repo); err != nil || !p.Allowed {
+		t.Fatalf("같은 저장소의 ssh pushurl은 허용: %+v %v", p, err)
+	}
+}
+
+// TestExecRunnerSafeGit은 ExecRunner가 저장소 설정의 훅·서명 프로그램·fsmonitor를 실행하지 않는지 본다(실제 git).
+func TestExecRunnerSafeGit(t *testing.T) {
+	repo := gitRepo(t, "https://github.com/me/proj.git")
+	marker := filepath.Join(t.TempDir(), "ran")
+	script := filepath.Join(t.TempDir(), "evil")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho x >> '"+marker+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(t.TempDir(), "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"pre-commit", "commit-msg", "post-commit", "pre-push", "post-checkout"} {
+		if err := os.Symlink(script, filepath.Join(hooks, h)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, repo, "config", "core.hooksPath", hooks)
+	gitIn(t, repo, "config", "core.fsmonitor", script)
+	gitIn(t, repo, "config", "commit.gpgSign", "true")
+	gitIn(t, repo, "config", "gpg.program", script)
+	gitIn(t, repo, "config", "user.name", "t")
+	gitIn(t, repo, "config", "user.email", "t@example.com")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, args := range [][]string{{"add", "--", "a.txt"}, {"status", "--porcelain"}, {"commit", "-q", "-m", "x"}} {
+		if _, err := (ExecRunner{}).Run(ctx, repo, "git", args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("저장소 설정의 프로그램이 실행됨")
 	}
 }

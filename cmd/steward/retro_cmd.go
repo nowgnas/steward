@@ -152,10 +152,12 @@ func (a app) runRetro(args []string) int {
 	switch res.Status {
 	case retro.PRCreated:
 		fmt.Fprintf(a.stdout, "개선안 Draft PR을 만들었습니다: %s (%s, 브랜치 %s, 머지는 사람이 합니다)\n", res.URL, res.File, res.Branch)
+	case retro.PRRecovered:
+		fmt.Fprintf(a.stdout, "원격에 이미 올라가 있던 브랜치 %s로 Draft PR을 다시 만들었습니다(다시 push하지 않음): %s\n", res.Branch, res.URL)
 	case retro.PRSkippedMinimum:
 		fmt.Fprintf(a.stdout, "건너뜀: %s로 귀속된 신호 %d건이 minCount %d보다 적습니다(PR을 만들지 않음)\n", pol.Repo, ext.Summary.Total, need)
 	case retro.PRSkippedBranch:
-		fmt.Fprintf(a.stdout, "건너뜀: 원격에 브랜치 %s가 이미 있습니다(중복 생성 안 함)\n", res.Branch)
+		fmt.Fprintf(a.stdout, "건너뜀: 원격에 브랜치 %s가 이미 있는데 개선안 문서 커밋 1개가 아니라 손대지 않았습니다\n", res.Branch)
 	case retro.PRSkippedOpen:
 		fmt.Fprintln(a.stdout, "건너뜀: 열린 retro PR이 이미 있습니다(중복 생성 안 함)")
 	case retro.PRSkippedExists:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,11 +37,21 @@ func (s *stubRunner) Run(ctx context.Context, dir, name string, args ...string) 
 	}
 	switch args[0] {
 	case "ls-remote":
-		if args[1] == "--symref" {
+		switch args[1] {
+		case "--symref":
 			return "ref: refs/heads/main\tHEAD\n", nil
+		case "--get-url":
+			return retro.ExecRunner{}.Run(ctx, dir, name, args...) // 원격에 닿지 않음(insteadOf만 적용)
 		}
 		return s.branchOut, nil
 	case "fetch":
+		// 원격 retro 브랜치를 받는 것은 앞서 push로 기록해 둔 커밋을 그 추적 ref에 놓는 것으로 흉내 낸다.
+		_, dst, _ := strings.Cut(args[len(args)-1], ":")
+		if strings.HasPrefix(dst, "refs/remotes/origin/retro/") {
+			if out, err := exec.Command("git", "-C", dir, "update-ref", dst, "refs/stub/pushed").CombinedOutput(); err != nil {
+				return "", fmt.Errorf("%v %s", err, out)
+			}
+		}
 		return "", nil
 	case "push":
 		out, err := exec.Command("git", "-C", dir, "show", "--name-status", "--format=", "HEAD").Output()
@@ -48,6 +59,9 @@ func (s *stubRunner) Run(ctx context.Context, dir, name string, args ...string) 
 			return "", err
 		}
 		s.pushedFile = strings.Fields(string(out))
+		if out, err := exec.Command("git", "-C", dir, "update-ref", "refs/stub/pushed", "HEAD").CombinedOutput(); err != nil {
+			return "", fmt.Errorf("%v %s", err, out)
+		}
 		return "", nil
 	}
 	return retro.ExecRunner{}.Run(ctx, dir, name, args...)
@@ -191,7 +205,7 @@ func TestRetroDryRun(t *testing.T) {
 			t.Fatalf("본문에 %q", bad)
 		}
 	}
-	if s.called("git ls-remote") || s.called("git push") || s.called("gh ") || s.called("git worktree") {
+	if s.called("git ls-remote --heads") || s.called("git ls-remote --symref") || s.called("git fetch") || s.called("git push") || s.called("gh ") || s.called("git worktree") {
 		t.Fatalf("dry-run이 원격·worktree에 닿음: %v", s.calls)
 	}
 	code, out, _ = runRetroApp(s, "--dry-run", "--repo", repo)
@@ -229,7 +243,7 @@ func TestRetroCreatePRPolicy(t *testing.T) {
 			if code != exitPolicy || !strings.Contains(stderr, "정책 차단") {
 				t.Fatalf("code=%d %s", code, stderr)
 			}
-			if s.called("git ls-remote") || s.called("gh ") || s.called("git push") {
+			if s.called("git ls-remote --heads") || s.called("git ls-remote --symref") || s.called("git fetch") || s.called("gh ") || s.called("git push") {
 				t.Fatalf("차단 뒤 원격에 닿음: %v", s.calls)
 			}
 		})
@@ -278,13 +292,17 @@ func TestRetroCreatePR(t *testing.T) {
 		t.Fatalf("원래 저장소가 바뀜: %s", out)
 	}
 
-	for name, s := range map[string]*stubRunner{
-		"원격 브랜치 있음":   {prList: "[]", branchOut: "abc\trefs/heads/retro/2026-12-30\n"},
-		"열린 retro PR": {prList: `[{"headRefName":"retro/2026-12-23"}]`},
-	} {
-		code, out, stderr := runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "3")
-		if code != exitOK || !strings.Contains(out, "건너뜀") || s.called("git push") || s.called("gh pr create") {
-			t.Fatalf("%s = %d %s %s %v", name, code, out, stderr, s.calls)
-		}
+	// push 뒤 PR 생성이 실패해 원격 브랜치만 남은 경우: 다시 실행하면 push 없이 PR만 다시 만든다.
+	s = &stubRunner{prList: "[]", branchOut: "abc\trefs/heads/retro/2026-12-30\n"}
+	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "3")
+	if code != exitOK || !strings.Contains(out, "다시 만들었습니다") || s.called("git push") || s.called("git worktree") ||
+		!s.called("gh pr create --draft --repo me/proj --base main --head retro/2026-12-30") {
+		t.Fatalf("복구 = %d %s %s %v", code, out, stderr, s.calls)
+	}
+
+	s = &stubRunner{prList: `[{"headRefName":"retro/2026-12-23"}]`}
+	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "3")
+	if code != exitOK || !strings.Contains(out, "건너뜀") || s.called("git push") || s.called("gh pr create") {
+		t.Fatalf("열린 retro PR = %d %s %s %v", code, out, stderr, s.calls)
 	}
 }
