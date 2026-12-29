@@ -36,6 +36,7 @@ const (
 	exitNoCLI        = 3 // route --live: 후보 CLI가 모두 쿨다운
 	exitUnknownModel = 4 // review check: 등급표에 없는 모델이 있어 판단 불가
 	exitCheckFail    = 5 // review check: 등급 미달·같은 계열
+	exitPolicy       = 5 // retro --create-pr: 정책 차단(retro.enabled·allowedRepos)
 )
 
 const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
@@ -103,6 +104,11 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward wt list [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
+  steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--dry-run] [--create-pr --repo <경로>]
+                                            재지시·불수용·오작업 신호(explicit·inferred·운영 지표)와 원인 후보를 분석(기본 읽기 전용,
+                                            날짜는 YYYY-MM-DD(KST) 또는 RFC3339). --output: 로컬 파일 저장, --dry-run: PR 미리보기.
+                                            --create-pr: 설정 retro(enabled·allowedRepos 정확 일치)를 통과하고 minCount 이상일 때만
+                                            개선안 Draft PR 생성(정책 차단 5, 미달·중복은 건너뛰고 0, 머지 없음)
   steward status [--watch|-w [--interval <기간>] [--all]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
   steward repos [--limit <N>] [--json]
                                             확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
@@ -129,7 +135,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward help
 
 종료 코드: 0 성공, 1 실행 오류, 2 사용법 오류, 3 사용 가능한 CLI 없음(route --live),
-          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check, handoff check 충돌, worker doctor·project doctor 막는 항목)
+          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check, handoff check 충돌, worker doctor·project doctor 막는 항목, retro --create-pr 정책 차단)
 `
 
 type app struct {
@@ -208,6 +214,8 @@ func (a app) run(args []string) int {
 		return a.runHarness(args[1:])
 	case "report":
 		return a.runReport(args[1:])
+	case "retro":
+		return a.runRetro(args[1:])
 	case "status":
 		return a.runStatus(args[1:])
 	case "repos":

@@ -22,37 +22,9 @@ func (a app) runReport(args []string) int {
 	if err != nil || len(rest) > 0 {
 		return a.usage("report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]")
 	}
-	to := a.clock().UTC()
-	from := to.Add(-7 * 24 * time.Hour)
-	if *since != "" {
-		if *fromArg != "" || *toArg != "" {
-			return a.usage("--since conflicts with --from/--to")
-		}
-		value := *since
-		if strings.HasSuffix(value, "d") {
-			n, e := strconv.ParseFloat(strings.TrimSuffix(value, "d"), 64)
-			if e != nil || n <= 0 || n > 365000 {
-				return a.usage("invalid duration")
-			}
-			value = fmt.Sprintf("%gh", n*24)
-		}
-		d, e := time.ParseDuration(value)
-		if e != nil || d <= 0 {
-			return a.usage("invalid duration")
-		}
-		from = to.Add(-d)
-	}
-	if *fromArg != "" || *toArg != "" {
-		from, err = time.Parse(time.RFC3339, *fromArg)
-		if err != nil {
-			return a.usage("invalid --from")
-		}
-		if *toArg != "" {
-			to, err = time.Parse(time.RFC3339, *toArg)
-		}
-		if err != nil || !from.Before(to) {
-			return a.usage("invalid --to")
-		}
+	from, to, msg := parsePeriod(a.clock(), *since, *fromArg, *toArg, false)
+	if msg != "" {
+		return a.usage("%s", msg)
 	}
 	cfg, err := a.loadConfig()
 	if err != nil {
@@ -68,6 +40,53 @@ func (a app) runReport(args []string) int {
 	}
 	a.printReport(r)
 	return exitOK
+}
+
+// parsePeriod는 --since·--from·--to로 [from, to) 기간을 정한다(기본: 지금까지 7일). 잘못되면 사용법 오류 문장을 돌려준다.
+// --since는 Go 기간 또는 <N>d, --from·--to는 RFC3339이고 allowDate면 YYYY-MM-DD(KST 0시)도 받는다.
+func parsePeriod(now time.Time, since, fromArg, toArg string, allowDate bool) (from, to time.Time, msg string) {
+	to = now.UTC()
+	from = to.Add(-7 * 24 * time.Hour)
+	if since != "" {
+		if fromArg != "" || toArg != "" {
+			return from, to, "--since conflicts with --from/--to"
+		}
+		value := since
+		if strings.HasSuffix(value, "d") {
+			n, e := strconv.ParseFloat(strings.TrimSuffix(value, "d"), 64)
+			if e != nil || n <= 0 || n > 365000 {
+				return from, to, "invalid duration"
+			}
+			value = fmt.Sprintf("%gh", n*24)
+		}
+		d, e := time.ParseDuration(value)
+		if e != nil || d <= 0 {
+			return from, to, "invalid duration"
+		}
+		return to.Add(-d), to, ""
+	}
+	if fromArg == "" && toArg == "" {
+		return from, to, ""
+	}
+	parse := func(s string) (time.Time, error) {
+		if allowDate {
+			if d, err := time.ParseInLocation("2006-01-02", s, reportKST); err == nil {
+				return d, nil
+			}
+		}
+		return time.Parse(time.RFC3339, s)
+	}
+	var err error
+	if from, err = parse(fromArg); err != nil {
+		return from, to, "invalid --from"
+	}
+	if toArg != "" {
+		to, err = parse(toArg)
+	}
+	if err != nil || !from.Before(to) {
+		return from, to, "invalid --to"
+	}
+	return from.UTC(), to.UTC(), ""
 }
 
 var reportKST = time.FixedZone("KST", 9*60*60)

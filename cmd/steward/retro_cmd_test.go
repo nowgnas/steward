@@ -1,0 +1,290 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nowgnas/steward/internal/retro"
+	"github.com/nowgnas/steward/internal/state"
+)
+
+var retroNow = time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC) // KST 12:00
+
+// stubRunner는 로컬에서 되는 git 호출은 실제로 실행하고, 네트워크·원격에 닿는 호출(ls-remote·fetch·push·gh)은 기록만 하고
+// 정해 둔 값을 돌려준다. push 때 올릴 커밋의 변경 파일을 기록한다.
+type stubRunner struct {
+	calls      []string
+	branchOut  string
+	prList     string
+	pushedFile []string
+}
+
+func (s *stubRunner) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
+	s.calls = append(s.calls, name+" "+strings.Join(args, " "))
+	if name == "gh" {
+		if args[1] == "list" {
+			return s.prList, nil
+		}
+		return "https://github.com/me/proj/pull/1\n", nil
+	}
+	switch args[0] {
+	case "ls-remote":
+		if args[1] == "--symref" {
+			return "ref: refs/heads/main\tHEAD\n", nil
+		}
+		return s.branchOut, nil
+	case "fetch":
+		return "", nil
+	case "push":
+		out, err := exec.Command("git", "-C", dir, "show", "--name-status", "--format=", "HEAD").Output()
+		if err != nil {
+			return "", err
+		}
+		s.pushedFile = strings.Fields(string(out))
+		return "", nil
+	}
+	return retro.ExecRunner{}.Run(ctx, dir, name, args...)
+}
+
+func (s *stubRunner) called(prefix string) bool {
+	for _, c := range s.calls {
+		if strings.HasPrefix(c, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func runRetroApp(r retro.Runner, args ...string) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, now: func() time.Time { return retroNow }, retroRunner: r}
+	code := a.run(append([]string{"retro"}, args...))
+	return code, stdout.String(), stderr.String()
+}
+
+// retroEnv는 origin이 github.com/me/proj인 저장소(origin/main 추적 ref 포함)와, 그 저장소로 귀속된 신호 n건·
+// 다른 저장소·미귀속 신호를 이벤트 로그에 둔다.
+func retroEnv(t *testing.T, n int) string {
+	t.Helper()
+	isolate(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo := filepath.Join(t.TempDir(), "repo")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "config", "user.name", "t"},
+		{"-C", repo, "config", "user.email", "t@example.com"},
+		{"-C", repo, "commit", "-q", "--allow-empty", "-m", "init"},
+		{"-C", repo, "remote", "add", "origin", "git@github.com:me/proj.git"},
+		{"-C", repo, "update-ref", "refs/remotes/origin/main", "HEAD"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	store := state.Open(os.Getenv("STEWARD_STATE_DIR"))
+	add := func(e state.Event) {
+		if err := store.AppendEvent(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := retroNow.Add(-24 * time.Hour)
+	for i := 0; i < n; i++ {
+		add(state.Event{At: base.Add(time.Duration(i) * time.Minute), Type: state.EventUserFeedback, Slug: "secret-slug-" + string(rune('a'+i)), Kind: "redo", Detail: "category spec", Repo: "github.com/me/proj"})
+	}
+	add(state.Event{At: base, Type: state.EventUserFeedback, Slug: "other-repo-job", Kind: "wrong", Repo: "github.com/me/other"})
+	add(state.Event{At: base, Type: state.EventUserFeedback, Slug: "unattributed-job", Kind: "wrong"})
+	add(state.Event{At: base, Type: state.EventWorkerIntervened, Slug: "secret-slug-a", Kind: "fix", Detail: "note with " + repo, Repo: "github.com/me/proj"})
+	return repo
+}
+
+func writeRetroConfig(t *testing.T, enabled bool, allowed ...string) {
+	t.Helper()
+	list, _ := json.Marshal(allowed)
+	writeTestConfig(t, `{"retro": {"enabled": `+map[bool]string{true: "true", false: "false"}[enabled]+`, "allowedRepos": `+string(list)+`}}`)
+}
+
+func TestRetroReport(t *testing.T) {
+	retroEnv(t, 3)
+	code, out, stderr := runRetroApp(nil, "--json")
+	if code != exitOK {
+		t.Fatalf("retro --json: %d %s", code, stderr)
+	}
+	var r retro.Report
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatal(err)
+	}
+	// 로컬 리포트는 저장소 필터 없이 모든 신호(다른 저장소·미귀속 포함)를 센다.
+	if r.Version != 1 || r.Summary.Total != 6 || r.Summary.Explicit.Redo != 3 || r.Summary.Inferred.Wrong != 1 || r.IncompletePeriod != true {
+		t.Fatalf("리포트 = %+v", r)
+	}
+	if !strings.Contains(out, `"incompletePeriod":true`) {
+		t.Fatal("incompletePeriod가 JSON에 있어야 함")
+	}
+	code, out, _ = runRetroApp(nil, "--since", "3d")
+	if code != exitOK || !strings.Contains(out, "# steward 회고 리포트") || !strings.Contains(out, "로그 회전") {
+		t.Fatalf("한국어 리포트 = %d %s", code, out)
+	}
+	code, out, _ = runRetroApp(nil, "--from", "2026-12-29", "--to", "2026-12-30", "--json")
+	if code != exitOK || !strings.Contains(out, `"from":"2026-12-28T15:00:00Z"`) {
+		t.Fatalf("날짜 기간 = %d %s", code, out)
+	}
+
+	path := filepath.Join(t.TempDir(), "retro.md")
+	if code, out, stderr := runRetroApp(nil, "--output", path); code != exitOK || out != "" {
+		t.Fatalf("--output = %d %s %s", code, out, stderr)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "## 원인 후보") {
+		t.Fatalf("저장 파일 = %s %v", data, err)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("권한 = %v", fi.Mode().Perm())
+	}
+}
+
+func TestRetroUsage(t *testing.T) {
+	retroEnv(t, 0)
+	for _, args := range [][]string{
+		{"--create-pr"},
+		{"--repo", "."},
+		{"--since", "1d", "--from", "2026-12-01"},
+		{"--from", "2026-12-30", "--to", "2026-12-01"},
+		{"--from", "yesterday"},
+		{"--since", "-3h"},
+		{"--min-count", "-1"},
+		{"extra"},
+		{"--bogus"},
+	} {
+		if code, _, _ := runRetroApp(nil, args...); code != exitUsage {
+			t.Errorf("%v = %d, want 2", args, code)
+		}
+	}
+}
+
+// TestRetroDryRun은 --dry-run이 PR 없이 브랜치·파일·제목·본문·정책 결과를 보여 주고, 원격에 닿지 않으며,
+// 본문에 slug·로컬 경로·detail 원문이 없는지 본다. 정책이 막혀도 미리보기는 0이다.
+func TestRetroDryRun(t *testing.T) {
+	repo := retroEnv(t, 3)
+	writeRetroConfig(t, true, "github.com/me/proj")
+	s := &stubRunner{}
+	code, out, stderr := runRetroApp(s, "--dry-run", "--repo", repo, "--json")
+	if code != exitOK {
+		t.Fatalf("dry-run: %d %s", code, stderr)
+	}
+	var p retroPreview
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		t.Fatal(err)
+	}
+	if !p.DryRun || !p.Policy.Allowed || p.Branch != "retro/2026-12-30" || p.File != "docs/retro/2026-12-30.md" || p.Signals != 4 || !p.MeetsMinCount || p.Version != 1 {
+		t.Fatalf("미리보기 = %+v", p)
+	}
+	for _, bad := range []string{"secret-slug", "other-repo-job", "unattributed-job", repo, "note with", "/tmp/"} {
+		if strings.Contains(p.Body, bad) {
+			t.Fatalf("본문에 %q", bad)
+		}
+	}
+	if s.called("git ls-remote") || s.called("git push") || s.called("gh ") || s.called("git worktree") {
+		t.Fatalf("dry-run이 원격·worktree에 닿음: %v", s.calls)
+	}
+	code, out, _ = runRetroApp(s, "--dry-run", "--repo", repo)
+	if code != exitOK || !strings.Contains(out, "정책 검사: 통과") || !strings.Contains(out, "브랜치: retro/2026-12-30") || !strings.Contains(out, "PR 제목: retro: 회고 개선안 2026-12-30") {
+		t.Fatalf("미리보기 = %d %s", code, out)
+	}
+
+	writeRetroConfig(t, false, "github.com/me/proj")
+	code, out, _ = runRetroApp(s, "--dry-run", "--repo", repo)
+	if code != exitOK || !strings.Contains(out, "정책 검사: 차단") || !strings.Contains(out, "retro.enabled") {
+		t.Fatalf("막힌 미리보기 = %d %s", code, out)
+	}
+	if code, out, _ := runRetroApp(s, "--dry-run"); code != exitOK || !strings.Contains(out, "--repo") {
+		t.Fatalf("--repo 없는 미리보기 = %d %s", code, out)
+	}
+}
+
+// TestRetroCreatePRPolicy는 정책 차단이면 종료 코드 5이고 원격·worktree에 닿지 않는지 본다.
+func TestRetroCreatePRPolicy(t *testing.T) {
+	repo := retroEnv(t, 5)
+	cases := []struct {
+		name    string
+		enabled bool
+		allowed []string
+	}{
+		{"꺼짐", false, []string{"github.com/me/proj"}},
+		{"허용 목록 없음", true, nil},
+		{"다른 저장소", true, []string{"github.com/me/other"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			writeRetroConfig(t, c.enabled, c.allowed...)
+			s := &stubRunner{}
+			code, _, stderr := runRetroApp(s, "--create-pr", "--repo", repo)
+			if code != exitPolicy || !strings.Contains(stderr, "정책 차단") {
+				t.Fatalf("code=%d %s", code, stderr)
+			}
+			if s.called("git ls-remote") || s.called("gh ") || s.called("git push") {
+				t.Fatalf("차단 뒤 원격에 닿음: %v", s.calls)
+			}
+		})
+	}
+	writeRetroConfig(t, true, "github.com/me/proj")
+	if code, _, _ := runRetroApp(&stubRunner{}, "--create-pr", "--repo", t.TempDir()); code != exitError {
+		t.Fatalf("git 저장소 아님 = %d", code)
+	}
+}
+
+// TestRetroCreatePR는 minCount 미달이면 건너뛰고(0), 충족하면 임시 worktree에서 문서 1개만 커밋해 올리고 Draft PR을
+// 만들며, 원격 브랜치·열린 retro PR이 있으면 중복 생성하지 않는지 본다. gh 호출에 merge가 없어야 한다.
+func TestRetroCreatePR(t *testing.T) {
+	repo := retroEnv(t, 2) // 대상 저장소 신호: 피드백 2 + 개입 1 = 3
+	writeTestConfig(t, `{"retro": {"enabled": true, "allowedRepos": ["github.com/me/proj"], "minCount": 4}}`)
+	s := &stubRunner{prList: "[]"}
+	code, out, stderr := runRetroApp(s, "--create-pr", "--repo", repo)
+	if code != exitOK || !strings.Contains(out, "minCount 4") || s.called("git push") || s.called("git worktree") {
+		t.Fatalf("minCount 미달 = %d %s %s %v", code, out, stderr, s.calls)
+	}
+
+	s = &stubRunner{prList: "[]"}
+	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "3", "--json")
+	if code != exitOK {
+		t.Fatalf("create-pr: %d %s %s", code, out, stderr)
+	}
+	var res retroPROutput
+	if err := json.Unmarshal([]byte(out), &res); err != nil || res.Status != retro.PRCreated || res.URL == "" || res.Branch != "retro/2026-12-30" {
+		t.Fatalf("결과 = %s %v", out, err)
+	}
+	if strings.Join(s.pushedFile, " ") != "A docs/retro/2026-12-30.md" {
+		t.Fatalf("올린 커밋의 변경 = %v", s.pushedFile)
+	}
+	if !s.called("gh pr create --draft --repo me/proj --base main --head retro/2026-12-30") || !s.called("git push origin HEAD:refs/heads/retro/2026-12-30") {
+		t.Fatalf("호출 = %v", s.calls)
+	}
+	for _, c := range s.calls {
+		if strings.HasPrefix(c, "gh ") && strings.Contains(c, "merge") {
+			t.Fatalf("gh 머지 호출: %s", c)
+		}
+	}
+	if out, _ := exec.Command("git", "-C", repo, "worktree", "list").Output(); strings.Count(string(out), "\n") != 1 {
+		t.Fatalf("임시 worktree가 남음: %s", out)
+	}
+	if out, _ := exec.Command("git", "-C", repo, "status", "--porcelain").Output(); len(out) != 0 {
+		t.Fatalf("원래 저장소가 바뀜: %s", out)
+	}
+
+	for name, s := range map[string]*stubRunner{
+		"원격 브랜치 있음":   {prList: "[]", branchOut: "abc\trefs/heads/retro/2026-12-30\n"},
+		"열린 retro PR": {prList: `[{"headRefName":"retro/2026-12-23"}]`},
+	} {
+		code, out, stderr := runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "3")
+		if code != exitOK || !strings.Contains(out, "건너뜀") || s.called("git push") || s.called("gh pr create") {
+			t.Fatalf("%s = %d %s %s %v", name, code, out, stderr, s.calls)
+		}
+	}
+}

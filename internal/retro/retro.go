@@ -136,7 +136,7 @@ type Report struct {
 	OldestEventAt *time.Time `json:"oldestEventAt"`
 	// IncompletePeriod는 기간 시작이 가장 오래된 보존 이벤트보다 앞선다는 뜻이다(회전으로 앞부분이 빠졌을 수 있음).
 	IncompletePeriod bool `json:"incompletePeriod"`
-	// Repo가 있으면 Event.Repo가 이 값과 정확히 같은 이벤트만 셌다(외부 산출물용 집계).
+	// Repo가 있으면 Event.Repo가 이 값과 정확히 같은 이벤트만 셌다(외부 산출물용 집계, Options.External).
 	Repo    string   `json:"repo,omitempty"`
 	Summary Summary  `json:"summary"`
 	Causes  []Cause  `json:"causes"`
@@ -145,8 +145,10 @@ type Report struct {
 
 // Options는 Build의 선택 사항이다.
 type Options struct {
-	// Repo가 있으면 Event.Repo == Repo인 이벤트만 신호·지표로 센다. repo가 비었거나 다른 이벤트는 무조건 뺀다(fail-closed).
-	Repo string
+	// External이면 Event.Repo == Repo인 이벤트만 신호·지표로 센다(외부 산출물용). repo가 비었거나 다른 이벤트는
+	// 무조건 빼고, Repo가 비어 있으면 아무것도 세지 않는다(fail-closed).
+	External bool
+	Repo     string
 }
 
 // Build는 [from, to) 안의 이벤트를 분류한다. 재작업 전이 판단에 쓰는 작업 상태는 기간 앞 이벤트로도 이어 간다
@@ -170,7 +172,7 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 			continue
 		}
 		inside := !e.At.Before(from)
-		counted := inside && (opts.Repo == "" || e.Repo == opts.Repo)
+		counted := inside && (!opts.External || (opts.Repo != "" && e.Repo == opts.Repo))
 		add := func(confidence, kind, source, category string) int {
 			signals = append(signals, Signal{At: e.At, Slug: e.Slug, Repo: e.Repo, Confidence: confidence, Kind: kind, Source: source, Category: category})
 			return len(signals) - 1

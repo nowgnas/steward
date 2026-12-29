@@ -166,9 +166,13 @@ func TestRepoFilterFailClosed(t *testing.T) {
 	if all.Summary.Total != 4 || all.Summary.Operational.HookDenied != 1 {
 		t.Fatalf("필터 없음 = %+v", all.Summary)
 	}
-	r := Build(events, t0, at(60), Options{Repo: repoA})
+	r := Build(events, t0, at(60), Options{External: true, Repo: repoA})
 	if r.Summary.Total != 1 || r.Signals[0].Slug != "a" || r.Summary.Operational.HookDenied != 0 || r.Repo != repoA {
 		t.Fatalf("필터 = %+v", r)
+	}
+	// 대상 저장소를 확인하지 못했으면(빈 값) repo가 빈 이벤트를 포함해 아무것도 세지 않는다.
+	if none := Build(events, t0, at(60), Options{External: true}); none.Summary.Total != 0 || none.Summary.Operational.HookDenied != 0 {
+		t.Fatalf("빈 대상 = %+v", none.Summary)
 	}
 }
 
@@ -258,7 +262,7 @@ func TestExternalRenderPrivacy(t *testing.T) {
 		)
 	}
 	events = append(events, state.Event{Version: 1, At: at(50), Type: state.EventHookDenied, Tool: "Bash", Detail: secretDetail, Repo: repoA})
-	r := Build(events, t0, at(60), Options{Repo: repoA})
+	r := Build(events, t0, at(60), Options{External: true, Repo: repoA})
 	if r.Summary.Total < 3 {
 		t.Fatalf("신호 = %+v", r.Summary)
 	}
