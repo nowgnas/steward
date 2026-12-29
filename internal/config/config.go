@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/nowgnas/steward/internal/repoid"
 )
 
 // NotesDirName은 관리 세션이 메모를 쓸 수 있는 상태 폴더 하위 폴더 이름이다.
@@ -198,6 +200,8 @@ type Config struct {
 	ReviewSensitivePathsByRepo []ReviewSensitiveRepo `json:"reviewSensitivePathsByRepo,omitempty"`
 	// Notify는 선택적 Slack 알림 설정이다. 기본은 꺼짐이다.
 	Notify Notify `json:"notify,omitempty"`
+	// Retro는 steward retro의 개선안 PR 정책이다. 기본은 꺼짐이고, 켜도 allowedRepos에 정확히 적은 저장소에만 PR을 만든다.
+	Retro RetroConfig `json:"retro,omitempty"`
 	// SessionLogRoots는 CLI별 세션 기록(transcript·rollout) 루트다(키: claude·codex). 비면 기본 루트를 쓴다.
 	// steward는 이 루트 아래(심볼릭 링크를 푼 실제 경로 기준)의 기록만 연다.
 	SessionLogRoots map[string]string `json:"sessionLogRoots,omitempty"`
@@ -569,6 +573,48 @@ func (n Notify) validate() error {
 	return nil
 }
 
+// DefaultRetroMinCount는 retro 개선안 PR을 만드는 최소 신호 수의 기본값이다(소량 집계로 개별 작업을 유추하지 않게).
+const DefaultRetroMinCount = 3
+
+// RetroConfig는 steward retro의 개선안 PR 정책이다.
+type RetroConfig struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// AllowedRepos는 개선안 PR을 만들어도 되는 저장소의 정규화 원격 식별자(`host/owner/repo`)다.
+	// 정확히 일치해야 하며 glob·로컬 경로·URL은 받지 않는다.
+	AllowedRepos []string `json:"allowedRepos,omitempty"`
+	// MinCount는 PR을 만드는 최소 신호(explicit+inferred) 수다. 0이면 기본값.
+	MinCount int `json:"minCount,omitempty"`
+}
+
+// normalize는 retro 설정의 기본값을 채우고 allowedRepos가 정확한 식별자인지 확인한다.
+func (r *RetroConfig) normalize() error {
+	if r.MinCount == 0 {
+		r.MinCount = DefaultRetroMinCount
+	}
+	if r.MinCount < 1 {
+		return fmt.Errorf("retro.minCount는 1 이상이어야 합니다: %d", r.MinCount)
+	}
+	seen := map[string]bool{}
+	for _, repo := range r.AllowedRepos {
+		switch {
+		case strings.TrimSpace(repo) == "":
+			return errors.New("retro.allowedRepos에 빈 항목이 있습니다")
+		case strings.ContainsAny(repo, "*?["):
+			return fmt.Errorf("retro.allowedRepos는 glob을 받지 않습니다(정확한 host/owner/repo만): %q", repo)
+		case strings.HasPrefix(repo, "/") || strings.HasPrefix(repo, "~") || strings.HasPrefix(repo, "."):
+			return fmt.Errorf("retro.allowedRepos는 로컬 경로를 받지 않습니다(host/owner/repo 형식, 예: github.com/owner/repo): %q", repo)
+		case strings.Contains(repo, "://") || strings.Contains(repo, "@") || strings.Contains(repo, ":"):
+			return fmt.Errorf("retro.allowedRepos는 URL이 아니라 host/owner/repo 형식이어야 합니다(예: github.com/owner/repo): %q", repo)
+		case !repoid.Valid(repo):
+			return fmt.Errorf("retro.allowedRepos 항목은 host/owner/repo 형식이어야 합니다(소문자 host, 예: github.com/owner/repo): %q", repo)
+		case seen[repo]:
+			return fmt.Errorf("retro.allowedRepos에 같은 항목이 두 번 있습니다: %q", repo)
+		}
+		seen[repo] = true
+	}
+	return nil
+}
+
 // ResolveConfigPath는 STEWARD_CONFIG → $XDG_CONFIG_HOME/steward/config.json →
 // ~/.config/steward/config.json 순서로 설정 파일 경로를 정한다.
 // macOS도 Linux와 같은 경로를 쓰도록 os.UserConfigDir는 쓰지 않는다.
@@ -735,6 +781,10 @@ func (c *Config) normalize(configPath string) error {
 	}
 
 	if err := c.Notify.validate(); err != nil {
+		return err
+	}
+
+	if err := c.Retro.normalize(); err != nil {
 		return err
 	}
 
