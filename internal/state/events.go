@@ -44,6 +44,9 @@ const (
 	EventReviewSaved        = "review_saved"
 	EventNotifySent         = "notify_sent"
 	EventNotifyFailed       = "notify_failed"
+	// EventUserFeedback은 사용자가 재지시·불수용·오작업을 명시적으로 지적한 기록이다(kind: redo|reject|wrong,
+	// detail: "category <spec|verify|scope|style|other>"). 자유 텍스트는 넣지 않는다.
+	EventUserFeedback = "user_feedback"
 )
 
 // Event는 events.jsonl의 한 줄이다. 소스 코드·토큰·로컬 경로는 넣지 않는다(Detail은 짧은 비민감 요약).
@@ -59,6 +62,9 @@ type Event struct {
 	CLI           string    `json:"cli,omitempty"`
 	Status        string    `json:"status,omitempty"`
 	Detail        string    `json:"detail,omitempty"`
+	// Repo는 이벤트가 속한 저장소의 정규화 원격 식별자(`host/owner/repo`)다. 로컬 경로는 넣지 않는다.
+	// 원격을 모르거나 이 필드 전 이벤트면 비어 있다.
+	Repo string `json:"repo,omitempty"`
 }
 
 // AppendEvent는 이벤트 한 줄을 events.jsonl 끝에 더한다. At이 비면 지금(UTC, 초 단위)을 쓴다.

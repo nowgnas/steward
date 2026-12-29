@@ -102,7 +102,12 @@ func (a app) reviewRecord(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	a.recordEvent(cfg, state.Event{Type: state.EventReviewRecorded, Slug: slug, CLI: cli, Detail: "impl model " + reviewEventModel(table, model)})
+	recorded := state.Event{Type: state.EventReviewRecorded, Slug: slug, CLI: cli, Detail: "impl model " + reviewEventModel(table, model)}
+	if *newRound {
+		// --new는 slug를 다른 작업에 다시 쓰는 것이라 retro가 직전 재작업 전이를 재지시로 세지 않게 표시한다.
+		recorded.Kind = "new"
+	}
+	a.recordEvent(cfg, recorded)
 	if _, ok := table.Lookup(model); !ok {
 		fmt.Fprintf(a.stderr, "steward: 경고: %s는 등급표에 없습니다. review check는 판단 불가(종료 코드 4)가 됩니다. 설정 modelGrades에 추가하세요\n", table.Normalize(model))
 	}

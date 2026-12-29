@@ -690,11 +690,12 @@ func (a app) wtClean(ctx context.Context, m *worktree.Manager, opts worktree.Cle
 	}
 	if apply {
 		if cfg, err := config.Load(); err == nil {
+			repo := a.repoIDOf(m.MainRoot())
 			for _, it := range rep.Items {
 				if !it.EventDone || it.Action == worktree.ActionSkip || !strings.HasPrefix(it.Branch, worktree.BranchPrefix) {
 					continue
 				}
-				a.recordEvent(cfg, state.Event{Type: state.EventWorktreeCleaned, Slug: strings.TrimPrefix(it.Branch, worktree.BranchPrefix), Detail: it.ReasonCode})
+				a.recordEvent(cfg, state.Event{Type: state.EventWorktreeCleaned, Slug: strings.TrimPrefix(it.Branch, worktree.BranchPrefix), Detail: it.ReasonCode, Repo: repo})
 			}
 		}
 	}

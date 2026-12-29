@@ -7,6 +7,7 @@ import (
 
 	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/notify"
+	"github.com/nowgnas/steward/internal/repoid"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worker"
@@ -14,13 +15,43 @@ import (
 
 // recordEvent는 events.jsonl에 한 줄을 더한다. 실패는 경고만 내고 본 명령의 결과를 바꾸지 않는다.
 // detail에는 코드·경로·토큰을 넣지 않는다(짧은 비민감 요약만).
+// Repo가 비어 있고 slug의 워커 기록이 있으면 그 저장소의 정규화 원격 식별자를 채운다(원격이 없으면 빈 값).
 func (a app) recordEvent(cfg config.Config, e state.Event) {
 	if e.At.IsZero() {
 		e.At = a.clock()
 	}
+	if e.Repo == "" && e.Slug != "" {
+		e.Repo = a.workerRepo(cfg, e.Slug)
+	}
 	if err := state.Open(cfg.StateDir).AppendEvent(e); err != nil {
 		fmt.Fprintf(a.stderr, "steward: 경고: 이벤트를 기록하지 못했습니다(%s): %v\n", e.Type, err)
 	}
+}
+
+// workerRepo는 slug 워커 기록의 저장소 식별자다. 기록·원격이 없거나 읽지 못하면 빈 문자열이다.
+func (a app) workerRepo(cfg config.Config, slug string) string {
+	workers, err := state.Open(cfg.StateDir).ListWorkers()
+	if err != nil {
+		return ""
+	}
+	for _, w := range workers {
+		if w.Slug == slug {
+			return a.repoIDOf(w.RepoRoot)
+		}
+	}
+	return ""
+}
+
+// repoIDOf는 저장소 폴더의 정규화 원격 식별자다. 폴더가 비었거나 원격이 없으면 빈 문자열이다.
+func (a app) repoIDOf(root string) string {
+	if root == "" {
+		return ""
+	}
+	id, err := repoid.FromRepo(context.Background(), root)
+	if err != nil {
+		return ""
+	}
+	return id
 }
 
 // notifyTransition은 워커가 완료·사람 리뷰·막힘으로 바뀌었을 때 알림을 보낸다. 정책(기본 꺼짐,
