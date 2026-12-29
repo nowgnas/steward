@@ -605,7 +605,7 @@ func (r *RetroConfig) normalize() error {
 			return fmt.Errorf("retro.allowedRepos는 로컬 경로를 받지 않습니다(host/owner/repo 형식, 예: github.com/owner/repo): %q", repo)
 		case strings.Contains(repo, "://") || strings.Contains(repo, "@") || strings.Contains(repo, ":"):
 			return fmt.Errorf("retro.allowedRepos는 URL이 아니라 host/owner/repo 형식이어야 합니다(예: github.com/owner/repo): %q", repo)
-		case !repoid.Valid(repo):
+		case !repoid.ValidID(repo):
 			return fmt.Errorf("retro.allowedRepos 항목은 host/owner/repo 형식이어야 합니다(소문자 host, 예: github.com/owner/repo): %q", repo)
 		case seen[repo]:
 			return fmt.Errorf("retro.allowedRepos에 같은 항목이 두 번 있습니다: %q", repo)

@@ -72,7 +72,7 @@ func ResolveRepo(ctx context.Context, run Runner, path string) (toplevel, id str
 	if err != nil {
 		return top, "", repoid.ErrNoOrigin
 	}
-	if id = repoid.Normalize(url); id == "" {
+	if id = repoid.NormalizeRemoteURL(url); id == "" {
 		return top, "", repoid.ErrNoOrigin
 	}
 	return top, id, nil

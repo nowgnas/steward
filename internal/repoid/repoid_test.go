@@ -6,13 +6,20 @@ import (
 	"testing"
 )
 
-func TestNormalize(t *testing.T) {
+func TestNormalizeRemoteURL(t *testing.T) {
 	cases := map[string]string{
 		"git@github.com:nowgnas/steward.git":                 "github.com/nowgnas/steward",
 		"https://user:secret@GitHub.com/nowgnas/steward.git": "github.com/nowgnas/steward",
 		"ssh://git@github.com:22/nowgnas/steward":            "github.com/nowgnas/steward",
 		"https://github.com/nowgnas/steward/":                "github.com/nowgnas/steward",
-		"github.com/nowgnas/steward":                         "github.com/nowgnas/steward",
+		"github.com/nowgnas/steward":                         "",
+		"./github.com/nowgnas/steward":                       "",
+		"http://github.com/nowgnas/steward":                  "github.com/nowgnas/steward",
+		"github.com:nowgnas/steward":                         "github.com/nowgnas/steward",
+		"git://github.com/nowgnas/steward":                   "",
+		"ext::ssh -i x github.com/nowgnas/steward":           "",
+		"git+ssh://github.com/nowgnas/steward":               "",
+		"a/b:c@github.com:nowgnas/steward":                   "",
 		" git@gitlab.example.com:team/app.git\n":             "gitlab.example.com/team/app",
 		"":                                                   "",
 		"/srv/git/steward.git":                               "",
@@ -30,25 +37,25 @@ func TestNormalize(t *testing.T) {
 		"git@github.com:nowgnas/steward.git/":                "github.com/nowgnas/steward",
 	}
 	for in, want := range cases {
-		if got := Normalize(in); got != want {
-			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)
+		if got := NormalizeRemoteURL(in); got != want {
+			t.Errorf("NormalizeRemoteURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
 
-func TestValid(t *testing.T) {
+func TestValidID(t *testing.T) {
 	ok := []string{"github.com/nowgnas/steward", "git.example.co.kr/a_b/c.d-e"}
 	bad := []string{"", "github.com/nowgnas", "github.com/*/steward", "github.com/nowgnas/ste?ard", "github.com/[a]/b",
 		"/home/me/steward", "~/steward", "./x/y", "https://github.com/a/b", "GitHub.com/a/b", "github.com/a/b.git",
 		"github.com/a/b/c", "github.com:22/a/b", "user@github.com/a/b", "github.com/../b", "localhost/a/b"}
 	for _, s := range ok {
-		if !Valid(s) {
-			t.Errorf("Valid(%q) = false", s)
+		if !ValidID(s) {
+			t.Errorf("ValidID(%q) = false", s)
 		}
 	}
 	for _, s := range bad {
-		if Valid(s) {
-			t.Errorf("Valid(%q) = true", s)
+		if ValidID(s) {
+			t.Errorf("ValidID(%q) = true", s)
 		}
 	}
 }

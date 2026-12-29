@@ -47,7 +47,7 @@ type PRResult struct {
 // 원격 브랜치나 열린 retro PR이 있으면 아무것도 만들지 않고 건너뛴다(멱등). 머지는 하지 않는다.
 func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err error) {
 	res = PRResult{Branch: Branch(req.Day), File: DocPath(req.Day)}
-	if req.Toplevel == "" || !repoid.Valid(req.Repo) {
+	if req.Toplevel == "" || !repoid.ValidID(req.Repo) {
 		return res, errors.New("검증된 대상 저장소가 없습니다")
 	}
 	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
@@ -154,7 +154,7 @@ func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err
 
 func verifyOrigin(git func(string, ...string) (string, error), dir, want string) error {
 	url, err := git(dir, "config", "--get", "remote.origin.url")
-	if err != nil || repoid.Normalize(url) != want {
+	if err != nil || repoid.NormalizeRemoteURL(url) != want {
 		return errors.New("origin이 검증한 대상 저장소와 다릅니다")
 	}
 	return nil
