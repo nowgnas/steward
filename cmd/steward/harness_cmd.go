@@ -38,6 +38,7 @@ var commandSpec = harness.Spec{
 		"add":       {Flags: []string{"cli", "worktree", "session", "model", "json", "read", "write"}},
 		"update":    {Flags: []string{"status", "session", "model", "force", "json"}},
 		"intervene": {Flags: []string{"kind", "note"}},
+		"feedback":  {Flags: []string{"kind", "category", "repo", "json"}},
 		"list":      {Flags: []string{"json"}},
 		"stale":     {Flags: []string{"idle", "json"}},
 		"remove":    {Flags: []string{"force"}},

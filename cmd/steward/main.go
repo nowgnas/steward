@@ -19,6 +19,7 @@ import (
 	"github.com/nowgnas/steward/internal/hook"
 	"github.com/nowgnas/steward/internal/notify"
 	"github.com/nowgnas/steward/internal/project"
+	"github.com/nowgnas/steward/internal/retro"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/status"
@@ -69,6 +70,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             에이전트 리뷰는 알리지 않음)
   steward worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]
                                             --note에 경로·비밀을 넣지 마세요
+  steward worker feedback <slug> --kind <redo|reject|wrong> [--category <spec|verify|scope|style|other>] [--repo <경로>] [--json]
+                                            사용자가 재지시·불수용·오작업을 지적한 것을 기록(자유 텍스트 없음, 기록 실패 시 1).
+                                            저장소는 워커 기록에서, worker remove 뒤에는 --repo로 지정
   steward worker list [--json]              워커 기록 목록
   steward worker stale [--idle <기간>] [--json]
                                             완료됐거나 오래 갱신되지 않은 워커 목록(종료는 하지 않음)
@@ -164,6 +168,8 @@ type app struct {
 	openIDE func(ide status.IDE, path string) error
 	// appendEvent는 실패하면 명령도 실패해야 하는 이벤트(review dismiss)를 기록한다(nil이면 상태 폴더에 기록).
 	appendEvent func(state.Event) error
+	// retroRunner는 retro·worker feedback의 git·gh 실행기다(nil이면 PATH의 git·gh).
+	retroRunner retro.Runner
 }
 
 func (a app) clock() time.Time {

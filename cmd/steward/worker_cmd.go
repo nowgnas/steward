@@ -17,7 +17,7 @@ import (
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
-const workerUsage = "사용법: steward worker <run|start|add|update|list|stale|remove|doctor> (steward help 참고)"
+const workerUsage = "사용법: steward worker <run|start|add|update|intervene|feedback|list|stale|remove|doctor> (steward help 참고)"
 
 func (a app) runWorker(args []string) int {
 	if len(args) == 0 {
@@ -26,6 +26,8 @@ func (a app) runWorker(args []string) int {
 	switch args[0] {
 	case "intervene":
 		return a.workerIntervene(args[1:])
+	case "feedback":
+		return a.workerFeedback(args[1:])
 	case "run":
 		return a.runWorkerRun(args[1:])
 	case "start":
