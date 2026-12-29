@@ -111,7 +111,7 @@ func TestCreate(t *testing.T) {
 	m := newManager(t, repo, stateDir)
 	ctx := context.Background()
 
-	res, err := m.Create(ctx, "feat-a")
+	res, err := m.Create(ctx, "feat-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +133,11 @@ func TestCreate(t *testing.T) {
 		t.Fatalf("상태 기록 = %+v", rec)
 	}
 
-	if _, err := m.Create(ctx, "feat-a"); err == nil || errors.Is(err, ErrInvalidSlug) {
+	if _, err := m.Create(ctx, "feat-a", ""); err == nil || errors.Is(err, ErrInvalidSlug) {
 		t.Fatalf("같은 브랜치는 실행 오류여야 함: %v", err)
 	}
 	for _, bad := range []string{"Feat", "-x", "a/b", ""} {
-		if _, err := m.Create(ctx, bad); !errors.Is(err, ErrInvalidSlug) {
+		if _, err := m.Create(ctx, bad, ""); !errors.Is(err, ErrInvalidSlug) {
 			t.Fatalf("%q: ErrInvalidSlug여야 함: %v", bad, err)
 		}
 	}
@@ -147,12 +147,72 @@ func TestCreate(t *testing.T) {
 	if inner.MainRoot() != repo {
 		t.Fatalf("worktree 안에서 메인 저장소 = %s", inner.MainRoot())
 	}
-	res2, err := inner.Create(ctx, "feat-b")
+	res2, err := inner.Create(ctx, "feat-b", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res2.Path != filepath.Join(filepath.Dir(repo), "repo-wt", "feat-b") {
 		t.Fatalf("중첩된 위치: %s", res2.Path)
+	}
+}
+
+// TestCreateWithBranch는 브랜치 이름을 주면 접두어 없이 그대로 쓰고, 잘못된 이름은 만들기 전에 거부하는지 본다.
+func TestCreateWithBranch(t *testing.T) {
+	repo := newRepo(t, "main")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	m := newManager(t, repo, stateDir)
+	ctx := context.Background()
+
+	for _, bad := range []string{"-x", "a..b", "a b", " feat", "bad~1"} {
+		if _, err := m.Create(ctx, "feat-a", bad); !errors.Is(err, ErrInvalidBranch) {
+			t.Fatalf("%q: ErrInvalidBranch여야 함: %v", bad, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(repo), "repo-wt", "feat-a")); err == nil {
+		t.Fatal("잘못된 브랜치 이름이면 worktree 폴더가 만들어지면 안 됨")
+	}
+
+	res, err := m.Create(ctx, "feat-a", "feature/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Branch != "feature/login" || res.Slug != "feat-a" {
+		t.Fatalf("결과 = %+v", res)
+	}
+	if got := run(t, res.Path, "rev-parse", "--abbrev-ref", "HEAD"); got != "feature/login" {
+		t.Fatalf("worktree 브랜치 = %s", got)
+	}
+	if rec, ok, err := state.Open(stateDir).GetWorktree(repo, "feature/login"); err != nil || !ok || rec.Slug != "feat-a" {
+		t.Fatalf("상태 기록 = %+v %v", rec, err)
+	}
+	if _, err := m.Create(ctx, "feat-b", "feature/login"); err == nil {
+		t.Fatal("이미 있는 브랜치는 실행 오류여야 함")
+	}
+}
+
+// TestCreateRejectsBranchExpansion은 git이 다른 이름으로 확장하는 `@{-1}` 같은 입력을 만들기 전에 거부해
+// 실제 생성 브랜치와 기록된 branch가 어긋나지 않는지 본다.
+func TestCreateRejectsBranchExpansion(t *testing.T) {
+	repo := newRepo(t, "main")
+	run(t, repo, "checkout", "-q", "-b", "prev")
+	run(t, repo, "checkout", "-q", "main")
+	if got := run(t, repo, "check-ref-format", "--branch", "@{-1}"); got != "prev" {
+		t.Fatalf("전제: @{-1}이 prev로 확장돼야 함, got %q", got)
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	m := newManager(t, repo, stateDir)
+	ctx := context.Background()
+
+	for _, bad := range []string{"@{-1}", "feat@{-1}"} {
+		if _, err := m.Create(ctx, "feat-a", bad); !errors.Is(err, ErrInvalidBranch) {
+			t.Fatalf("%q: ErrInvalidBranch여야 함: %v", bad, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(repo), "repo-wt", "feat-a")); err == nil {
+		t.Fatal("확장 문법 브랜치면 worktree 폴더가 만들어지면 안 됨")
+	}
+	if _, ok, err := state.Open(stateDir).GetWorktree(repo, "prev"); err != nil || ok {
+		t.Fatalf("확장된 브랜치로 기록되면 안 됨: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -165,7 +225,7 @@ func TestCreateStopsOnCorruptState(t *testing.T) {
 	m := newManager(t, repo, stateDir)
 	ctx := context.Background()
 
-	if _, err := m.Create(ctx, "feat-a"); !errors.Is(err, state.ErrCorrupt) {
+	if _, err := m.Create(ctx, "feat-a", ""); !errors.Is(err, state.ErrCorrupt) {
 		t.Fatalf("손상 오류여야 함: %v", err)
 	}
 	if out := run(t, repo, "branch", "--list", "steward/feat-a"); out != "" {
@@ -178,7 +238,7 @@ func TestCreateStopsOnCorruptState(t *testing.T) {
 		t.Fatalf("손상 파일은 옮겨져야 함: %v", moved)
 	}
 
-	if _, err := m.Create(ctx, "feat-a"); err != nil {
+	if _, err := m.Create(ctx, "feat-a", ""); err != nil {
 		t.Fatalf("다시 실행하면 만들어야 함: %v", err)
 	}
 	if _, ok, err := state.Open(stateDir).GetWorktree(repo, "steward/feat-a"); err != nil || !ok {
@@ -193,7 +253,7 @@ func TestCreateWithWorktreeDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := m.Create(context.Background(), "x")
+	res, err := m.Create(context.Background(), "x", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +313,7 @@ func buildScenario(t *testing.T) scenario {
 	ctx := context.Background()
 	paths := map[string]string{}
 	create := func(slug string) string {
-		res, err := m.Create(ctx, slug)
+		res, err := m.Create(ctx, slug, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -494,7 +554,7 @@ func TestCleanSkipsWhenOnlyOriginMerged(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	m := newManager(t, repo, stateDir)
 	ctx := context.Background()
-	res, err := m.Create(ctx, "remote-only")
+	res, err := m.Create(ctx, "remote-only", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +591,7 @@ func TestCleanKeepsForeignOrphan(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	m := newManager(t, repo, stateDir)
 	ctx := context.Background()
-	res, err := m.Create(ctx, "gone")
+	res, err := m.Create(ctx, "gone", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +669,7 @@ func TestCreateWarnsWhenBaseBehindOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := m.Create(context.Background(), "stale")
+	res, err := m.Create(context.Background(), "stale", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,7 +679,7 @@ func TestCreateWarnsWhenBaseBehindOrigin(t *testing.T) {
 
 	up := newRepo(t, "main")
 	run(t, up, "update-ref", "refs/remotes/origin/main", run(t, up, "rev-parse", "HEAD"))
-	res, err = newManager(t, up, "").Create(context.Background(), "fresh")
+	res, err = newManager(t, up, "").Create(context.Background(), "fresh", "")
 	if err != nil || len(res.Warnings) != 0 {
 		t.Fatalf("최신 base는 경고 없음: %+v %v", res, err)
 	}
@@ -723,7 +783,7 @@ func TestRemoveRechecksBeforeDelete(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			repo := newRepo(t, "main")
 			m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-			res, err := m.Create(ctx, "racy")
+			res, err := m.Create(ctx, "racy", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -968,7 +1028,7 @@ func mergedWorktreeWithSubmodule(t *testing.T) (m *Manager, wt, subSrc string) {
 	t.Helper()
 	repo, subSrc, _ := subRepoWithGitlink(t)
 	m = newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "with-sub")
+	res, err := m.Create(context.Background(), "with-sub", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1300,7 +1360,7 @@ exec "$STEWARD_TEST_REAL_GIT" "$@"
 	t.Setenv("GCM_INTERACTIVE", "always")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "remote")
+	res, err := m.Create(context.Background(), "remote", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1345,7 +1405,7 @@ func TestCreateRemoteFallback(t *testing.T) {
 				run(t, repo, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
 			}
 			m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-			res, err := m.Create(context.Background(), "fallback")
+			res, err := m.Create(context.Background(), "fallback", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1380,7 +1440,7 @@ func TestCreateRemoteFromLinkedWorktreeUsesMainConfig(t *testing.T) {
 	// This URL must never be used by Create's fetch.
 	run(t, linked, "config", "--worktree", "remote.origin.url", filepath.Join(t.TempDir(), "missing.git"))
 	m := newManager(t, linked, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "from-linked")
+	res, err := m.Create(context.Background(), "from-linked", "")
 	if err != nil {
 		t.Fatal(err)
 	}

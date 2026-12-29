@@ -67,7 +67,7 @@ var commandSpec = harness.Spec{
 	"help":    {},
 }
 
-var wtFlags = []string{"repo", "project", "base", "base-from", "json", "dry-run", "apply", "include-fresh", "keep-artifacts", "discard-ignored"}
+var wtFlags = []string{"repo", "project", "base", "base-from", "branch", "json", "dry-run", "apply", "include-fresh", "keep-artifacts", "discard-ignored"}
 
 // harnessFile은 점검 대상 파일 하나다.
 type harnessFile struct {
