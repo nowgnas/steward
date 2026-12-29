@@ -198,14 +198,32 @@ type CreateResult struct {
 	Warnings   []string `json:"warnings,omitempty"`
 }
 
-// Create는 `<wtDir>/<slug>`에 `steward/<slug>` 브랜치로 worktree를 만들고 base 커밋을 기록한다.
-func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error) {
+// ErrInvalidBranch는 브랜치 이름이 git 규칙에 맞지 않는 경우다(사용법 오류).
+var ErrInvalidBranch = errors.New("올바른 브랜치 이름이 아닙니다")
+
+// DefaultBranch는 slug의 기본 브랜치 이름(`steward/<slug>`)이다.
+func DefaultBranch(slug string) string { return BranchPrefix + slug }
+
+// Create는 `<wtDir>/<slug>`에 branch 브랜치로 worktree를 만들고 base 커밋을 기록한다.
+// branch가 빈 문자열이면 `steward/<slug>`를 쓴다.
+func (m *Manager) Create(ctx context.Context, slug, branch string) (CreateResult, error) {
 	if !ValidSlug(slug) {
 		return CreateResult{}, fmt.Errorf("%w: %q", ErrInvalidSlug, slug)
 	}
-	branch := BranchPrefix + slug
+	explicit := branch != ""
+	if !explicit {
+		branch = DefaultBranch(slug)
+	} else if err := checkBranchName(ctx, m.mainRoot, branch); err != nil {
+		return CreateResult{}, err
+	}
 	if m.refExists(ctx, "refs/heads/"+branch) {
 		return CreateResult{}, fmt.Errorf("브랜치 %s가 이미 있습니다", branch)
+	}
+	// 직접 준 이름(기본값과 같은 이름이라도)이 origin에만 있으면 base 커밋에서 같은 이름의 브랜치를 새로 만들어
+	// 원격과 갈라진다. 이어서 작업하려던 것인지 알 수 없으므로 만들지 않는다. 원격 추적 ref가 낡았을 수 있어
+	// 있는 경우만 잡는다. branch를 비워 기본 이름을 쓰는 호출은 기존 동작을 그대로 둔다.
+	if explicit && m.refExists(ctx, "refs/remotes/origin/"+branch) {
+		return CreateResult{}, fmt.Errorf("브랜치 %s가 origin에 이미 있습니다. 새 브랜치로 만들면 원격과 갈라지므로 다른 이름을 주세요", branch)
 	}
 	path := filepath.Join(m.wtDir, slug)
 	if _, err := os.Lstat(path); err == nil {
@@ -255,6 +273,24 @@ func (m *Manager) Create(ctx context.Context, slug string) (CreateResult, error)
 		}
 	}
 	return res, nil
+}
+
+// checkBranchName은 사용자가 준 브랜치 이름을 `git check-ref-format --branch`로 확인한다.
+// 옵션으로 읽히지 않게 하이픈으로 시작하거나 앞뒤 공백이 있는 이름은 먼저 거부한다.
+// `@{-1}` 같은 확장 문법은 git이 다른 브랜치 이름으로 바꾸므로, 만들 브랜치와 기록할 이름이 어긋나지 않게
+// `@{`가 들어간 이름과 check-ref-format 결과가 입력과 다른 이름은 모두 거부한다.
+// git은 받아 주지만 헷갈리는 이름도 거부한다: `@`는 rev 해석에서 HEAD와 겹치고, `refs/`로 시작하면
+// `refs/heads/refs/...` 브랜치가 생겨 전체 ref 이름과 혼동된다.
+func checkBranchName(ctx context.Context, dir, branch string) error {
+	if strings.HasPrefix(branch, "-") || strings.TrimSpace(branch) != branch || strings.Contains(branch, "@{") ||
+		branch == "@" || strings.HasPrefix(branch, "refs/") {
+		return fmt.Errorf("%w: %q", ErrInvalidBranch, branch)
+	}
+	out, err := git(ctx, dir, "check-ref-format", "--branch", branch)
+	if err != nil || out != branch {
+		return fmt.Errorf("%w: %q", ErrInvalidBranch, branch)
+	}
+	return nil
 }
 
 // creationBase는 메인 저장소에서만 fetch하고 실패하면 마지막 원격 ref 또는 로컬을 쓴다.

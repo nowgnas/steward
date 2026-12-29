@@ -33,7 +33,7 @@ func changesByPath(t *testing.T, wt state.Worktree) map[string]FileChange {
 func TestChangesCommittedAndUncommitted(t *testing.T) {
 	repo := newRepo(t, "main")
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "job")
+	res, err := m.Create(context.Background(), "job", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestChangesBaseCannotBeMovedByWorker(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newRepo(t, "main")
 			m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-			res, err := m.Create(context.Background(), "job")
+			res, err := m.Create(context.Background(), "job", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -165,7 +165,7 @@ func TestChangesBaseCannotBeMovedByWorker(t *testing.T) {
 func TestChangesWithoutBaseCommit(t *testing.T) {
 	repo := newRepo(t, "main")
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "job")
+	res, err := m.Create(context.Background(), "job", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestChangesWithoutBaseCommit(t *testing.T) {
 func TestChangesIgnoresReplaceRefs(t *testing.T) {
 	repo := newRepo(t, "main")
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "job")
+	res, err := m.Create(context.Background(), "job", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestChangesHiddenTrackedFiles(t *testing.T) {
 		t.Run(flag, func(t *testing.T) {
 			repo := newRepo(t, "main")
 			m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-			res, err := m.Create(context.Background(), "job")
+			res, err := m.Create(context.Background(), "job", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -241,7 +241,7 @@ func TestChangesUntrackedExcludes(t *testing.T) {
 	writeFile(t, global, "*.swp\n")
 	writeFile(t, os.Getenv("GIT_CONFIG_GLOBAL"), "[core]\n\texcludesFile = "+global+"\n")
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "job")
+	res, err := m.Create(context.Background(), "job", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestChangesMissingWorktree(t *testing.T) {
 func TestChangesIgnoresPlantedPrograms(t *testing.T) {
 	repo := newRepo(t, "main")
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "job")
+	res, err := m.Create(context.Background(), "job", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestUntrackedCountLimits(t *testing.T) {
 	// Changes도 같은 상한을 쓴다.
 	repo := newRepo(t, "main")
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "job")
+	res, err := m.Create(context.Background(), "job", "")
 	if err != nil {
 		t.Fatal(err)
 	}

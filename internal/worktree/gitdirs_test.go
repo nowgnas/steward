@@ -14,7 +14,7 @@ import (
 func createdWorktree(t *testing.T, repo string) state.Worktree {
 	t.Helper()
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state"))
-	res, err := m.Create(context.Background(), "job")
+	res, err := m.Create(context.Background(), "job", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestVerifyGitDirs(t *testing.T) {
 
 	// 같은 저장소의 다른 worktree gitdir을 빌려 쓰는 .git 파일.
 	m := newManager(t, repo, filepath.Join(t.TempDir(), "state2"))
-	res2, err := m.Create(ctx, "other")
+	res2, err := m.Create(ctx, "other", "")
 	if err != nil {
 		t.Fatal(err)
 	}

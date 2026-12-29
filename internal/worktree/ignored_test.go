@@ -32,7 +32,7 @@ func mergedWithIgnored(t *testing.T, slug string, files map[string]string) (*Man
 	run(t, repo, "commit", "-q", "-m", "ignore")
 	stateDir := filepath.Join(t.TempDir(), "state")
 	m := newManager(t, repo, stateDir)
-	res, err := m.Create(context.Background(), slug)
+	res, err := m.Create(context.Background(), slug, "")
 	if err != nil {
 		t.Fatal(err)
 	}

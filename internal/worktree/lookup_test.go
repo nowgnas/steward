@@ -16,7 +16,7 @@ func TestLookupWorker(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	m := newManager(t, repo, stateDir)
 	ctx := context.Background()
-	res, err := m.Create(ctx, "feat-a")
+	res, err := m.Create(ctx, "feat-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}

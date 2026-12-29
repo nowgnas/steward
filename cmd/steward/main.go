@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -94,7 +95,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward harness check [--file <경로>]... [--json]
                                             관리 세션 하네스 지시(설치된 cos 스킬·cos.local.md·--file 문서)와 설정 파일에서
                                             없는 steward 명령·플래그, 설정에 없는 키를 파일·줄과 함께 찾음(읽기 전용, 경고만)
-  steward wt create <slug> [--repo <경로>|--project <id>] [--base <브랜치>] [--base-from remote|local] [--json]
+  steward wt create <slug> [--repo <경로>|--project <id>] [--base <브랜치>] [--base-from remote|local] [--branch <이름>] [--json]
   steward wt list [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
@@ -135,6 +136,7 @@ type app struct {
 	// 아래는 테스트에서만 바꾼다. 0 값이면 실제 값을 쓴다.
 	ctx            context.Context      // status --watch의 상위 ctx(nil이면 Background)
 	tty            func(io.Writer) bool // 출력이 터미널인지(nil이면 worker.IsTerminal)
+	stdinTTY       func() bool          // stdin이 터미널인지(nil이면 worker.IsTerminal(stdin))
 	notifyEndpoint string               // Slack API 주소(빈 값이면 실제 주소)
 	notifyClient   notify.Doer          // Slack 전송기(nil이면 기본 클라이언트)
 	appExists      func(string) bool    // 터미널 앱 설치 여부(nil이면 os.Stat)
@@ -492,6 +494,7 @@ func (a app) runWorktree(args []string) int {
 	projectID := fs.String("project", "", "")
 	base := fs.String("base", "", "")
 	baseFrom := fs.String("base-from", "", "")
+	branch := fs.String("branch", "", "")
 	asJSON := fs.Bool("json", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
 	apply := fs.Bool("apply", false, "")
@@ -507,12 +510,18 @@ func (a app) runWorktree(args []string) int {
 	if err != nil {
 		return a.usage("%s", flagError(err))
 	}
-	baseFromSet := false
+	baseFromSet, branchSet := false, false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "base-from" {
+		switch f.Name {
+		case "base-from":
 			baseFromSet = true
+		case "branch":
+			branchSet = true
 		}
 	})
+	if branchSet && (sub != "create" || *branch == "") {
+		return a.usage("--branch는 wt create에서 브랜치 이름과 함께 지정하세요")
+	}
 	if baseFromSet && (sub != "create" || (*baseFrom != "remote" && *baseFrom != "local")) {
 		return a.usage("--base-from은 wt create에서 remote 또는 local로 지정하세요")
 	}
@@ -567,7 +576,7 @@ func (a app) runWorktree(args []string) int {
 			id = project.ProjectForRepo(cfg, m.MainRoot())
 		}
 		m.SetProject(id)
-		return a.wtCreate(ctx, m, rest[0], *asJSON)
+		return a.wtCreate(ctx, m, rest[0], *branch, *asJSON)
 	case "list":
 		return a.wtList(ctx, m, *asJSON)
 	default:
@@ -576,10 +585,13 @@ func (a app) runWorktree(args []string) int {
 	}
 }
 
-func (a app) wtCreate(ctx context.Context, m *worktree.Manager, slug string, asJSON bool) int {
-	res, err := m.Create(ctx, slug)
+func (a app) wtCreate(ctx context.Context, m *worktree.Manager, slug, branch string, asJSON bool) int {
+	if branch == "" && !asJSON && a.stdinIsTerminal() && a.isTerminal(a.stderr) {
+		branch = a.promptBranch(slug)
+	}
+	res, err := m.Create(ctx, slug, branch)
 	if err != nil {
-		if errors.Is(err, worktree.ErrInvalidSlug) {
+		if errors.Is(err, worktree.ErrInvalidSlug) || errors.Is(err, worktree.ErrInvalidBranch) {
 			return a.usage("%v", err)
 		}
 		return a.fail(err)
@@ -598,6 +610,24 @@ func (a app) wtCreate(ctx context.Context, m *worktree.Manager, slug string, asJ
 		fmt.Fprintf(a.stderr, "steward: 경고: %s\n", w)
 	}
 	return exitOK
+}
+
+// stdinIsTerminal은 사람이 터미널에서 직접 실행했는지(stdin이 TTY인지) 본다. 파이프·스크립트·에이전트 호출은 false다.
+// wt create는 이것과 함께 stderr도 터미널이고 --json이 아닐 때만 묻는다. 안내가 보이지 않는 채로
+// 입력을 기다리거나, pty를 잡은 자동화의 --json 호출이 멈추지 않게 하려는 것이다.
+func (a app) stdinIsTerminal() bool {
+	if a.stdinTTY != nil {
+		return a.stdinTTY()
+	}
+	return worker.IsTerminal(a.stdin)
+}
+
+// promptBranch는 wt create의 브랜치 이름을 묻는다. 빈 입력(Enter)이나 읽기 실패는 기본값
+// `steward/<slug>`를 뜻하는 빈 문자열을 돌려준다. 안내는 --json 출력과 섞이지 않게 stderr에 쓴다.
+func (a app) promptBranch(slug string) string {
+	fmt.Fprintf(a.stderr, "브랜치 이름 [%s]: ", worktree.DefaultBranch(slug))
+	line, _ := bufio.NewReader(a.stdin).ReadString('\n')
+	return strings.TrimSpace(line)
 }
 
 func (a app) wtList(ctx context.Context, m *worktree.Manager, asJSON bool) int {

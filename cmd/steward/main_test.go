@@ -279,6 +279,99 @@ func workerEnv(t *testing.T) (wtPath, binDir string) {
 	return res.Path, t.TempDir()
 }
 
+// TestWtCreateBranch는 wt create의 브랜치 이름 결정(--branch·대화형 프롬프트·비대화형 기본값)을 본다.
+func TestWtCreateBranch(t *testing.T) {
+	isolate(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo := filepath.Join(t.TempDir(), "repo")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	// create는 stdin·stderr가 터미널인지와 --json 여부를 정해 wt create를 실행하고 쓴 브랜치 이름을 돌려준다.
+	type tty struct{ stdin, stderr bool }
+	create := func(t *testing.T, term tty, asJSON bool, stdin string, args ...string) (int, string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		a := app{stdin: strings.NewReader(stdin), stdout: &stdout, stderr: &stderr,
+			stdinTTY: func() bool { return term.stdin },
+			tty:      func(w io.Writer) bool { return w == io.Writer(&stderr) && term.stderr }}
+		argv := []string{"wt", "create", "--repo", repo}
+		if asJSON {
+			argv = append(argv, "--json")
+		}
+		code := a.run(append(argv, args...))
+		if code != exitOK {
+			return code, "", stderr.String()
+		}
+		if asJSON {
+			var res struct {
+				Branch string `json:"branch"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+				t.Fatalf("JSON: %v %q", err, stdout.String())
+			}
+			return code, res.Branch, stderr.String()
+		}
+		for _, line := range strings.Split(stdout.String(), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "브랜치:"); ok {
+				return code, strings.TrimSpace(v), stderr.String()
+			}
+		}
+		t.Fatalf("출력에 브랜치가 없음: %q", stdout.String())
+		return code, "", ""
+	}
+	both := tty{stdin: true, stderr: true}
+
+	// 비대화형: 입력이 있어도 묻지 않고 steward/<slug>를 쓴다.
+	code, branch, stderr := create(t, tty{}, false, "ignored\n", "auto")
+	if code != exitOK || branch != "steward/auto" || strings.Contains(stderr, "브랜치 이름") {
+		t.Fatalf("비대화형: %d %q %q", code, branch, stderr)
+	}
+	// 대화형 + Enter: 기본값.
+	code, branch, stderr = create(t, both, false, "\n", "enter")
+	if code != exitOK || branch != "steward/enter" || !strings.Contains(stderr, "브랜치 이름 [steward/enter]") {
+		t.Fatalf("대화형 Enter: %d %q %q", code, branch, stderr)
+	}
+	// 대화형 + 입력: 그 이름을 그대로 쓴다.
+	code, branch, stderr = create(t, both, false, "feature/typed\n", "typed")
+	if code != exitOK || branch != "feature/typed" {
+		t.Fatalf("대화형 입력: %d %q %q", code, branch, stderr)
+	}
+	// stdin만 터미널이고 stderr가 리다이렉트됐으면 안내가 보이지 않으므로 묻지 않는다.
+	code, branch, stderr = create(t, tty{stdin: true}, false, "feature/hidden\n", "hidden")
+	if code != exitOK || branch != "steward/hidden" || strings.Contains(stderr, "브랜치 이름") {
+		t.Fatalf("stderr 리다이렉트: %d %q %q", code, branch, stderr)
+	}
+	// --json은 둘 다 터미널이어도 묻지 않는다(pty를 잡은 자동화가 멈추지 않게).
+	code, branch, stderr = create(t, both, true, "feature/json\n", "json")
+	if code != exitOK || branch != "steward/json" || strings.Contains(stderr, "브랜치 이름") {
+		t.Fatalf("--json: %d %q %q", code, branch, stderr)
+	}
+	// --branch: 묻지 않고 그 이름을 쓴다.
+	code, branch, stderr = create(t, both, false, "", "flag", "--branch", "fix/flag")
+	if code != exitOK || branch != "fix/flag" || strings.Contains(stderr, "브랜치 이름") {
+		t.Fatalf("--branch: %d %q %q", code, branch, stderr)
+	}
+	// 잘못된 slug는 브랜치 이름을 묻기 전에 사용법 오류로 끝난다(runWorktree가 wtCreate 전에 검사).
+	if code, _, stderr := create(t, both, false, "feature/x\n", "Bad_Slug"); code != exitUsage || strings.Contains(stderr, "브랜치 이름 [") {
+		t.Fatalf("잘못된 slug: %d %q", code, stderr)
+	}
+	// 잘못된 브랜치 이름은 사용법 오류다.
+	if code, _, stderr := create(t, tty{}, true, "", "bad", "--branch", "a..b"); code != exitUsage {
+		t.Fatalf("잘못된 --branch: %d %q", code, stderr)
+	}
+	// --branch는 wt create 전용이다.
+	if code, _, _ := runApp("", "wt", "list", "--repo", repo, "--branch", "x"); code != exitUsage {
+		t.Fatalf("wt list --branch: %d", code)
+	}
+}
+
 // basePath는 git과 시스템 기본 도구(/usr/bin, /bin)만 있는 PATH다.
 // 이 PC에 설치된 실제 claude·codex가 테스트에서 실행되지 않게 한다.
 // macOS는 sed·awk·grep 같은 도구가 /bin이 아닌 /usr/bin에 있어서 /usr/bin도 넣는다.
