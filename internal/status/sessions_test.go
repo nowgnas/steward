@@ -69,7 +69,7 @@ func newSessionFixture(t *testing.T, managerTokens int) sessionFixture {
 	}
 
 	f.worker = writeLog(t, filepath.Join(f.claudeRoot, session.ProjectDirName(wt("fix-login")), "w-1.jsonl"), claudeLine("claude-sonnet-4-5", 124000))
-	writeLog(t, filepath.Join(f.claudeRoot, session.ProjectDirName(wt("new-model")), "w-2.jsonl"), claudeLine("claude-opus-5-5", 124000))
+	writeLog(t, filepath.Join(f.claudeRoot, session.ProjectDirName(wt("new-model")), "w-2.jsonl"), claudeLine("claude-opus-9-9", 124000))
 	day := now.Format("2006/01/02")
 	writeLog(t, filepath.Join(f.codexRoot, day, "rollout-2026-12-21T13-00-00-cdx-1.jsonl"),
 		`{"type":"session_meta","payload":{"id":"cdx-1","cwd":"`+wt("add-api")+`"}}`+"\n"+
