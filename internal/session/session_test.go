@@ -239,6 +239,8 @@ func TestWindow(t *testing.T) {
 		{"claude 5 sonnet", WindowInput{CLI: "claude", Model: "claude-sonnet-5-5"}, 1000000},
 		{"claude 5 haiku", WindowInput{CLI: "claude", Model: "claude-haiku-5-5"}, 1000000},
 		{"claude 5 fable", WindowInput{CLI: "claude", Model: "claude-fable-5-2"}, 1000000},
+		{"claude 5 opus(소수점 없음)", WindowInput{CLI: "claude", Model: "claude-opus-5"}, 1000000},
+		{"claude 5 sonnet(소수점 없음)", WindowInput{CLI: "claude", Model: "claude-sonnet-5"}, 1000000},
 		{"모르는 claude 모델", WindowInput{CLI: "claude", Model: "claude-opus-9-9"}, 0},
 		{"비슷한 이름은 추정하지 않음", WindowInput{CLI: "claude", Model: "claude-sonnet-4-5-preview"}, 0},
 		{"설정 우선", WindowInput{CLI: "claude", Model: "claude-opus-5-5", Overrides: over}, 500000},
