@@ -36,12 +36,11 @@ func mapCauses(s Summary) []Cause {
 	attributed := 0
 
 	specScope := s.ExplicitByCategory["spec"] + s.ExplicitByCategory["scope"]
-	mustFix := s.InferredBySource[SourceReviewMustFix]
-	rework := s.InferredBySource[SourceRework]
-	// must fix 뒤 재작업이 반복될 때만 관측 후보를 지시문 부족의 근거로 본다(재작업만으로는 원인을 가를 수 없음).
+	// 같은 (repo, slug)에서 must fix 리뷰 뒤에 재작업으로 돌아간 일이 반복될 때만 관측 후보를 지시문 부족의 근거로 본다
+	// (재작업이나 must fix 하나만으로는 원인을 가를 수 없음). 짝지은 must fix 리뷰와 재작업만 이 후보에 귀속한다.
 	paired := 0
-	if mustFix >= 1 && rework >= minEvidence {
-		paired = mustFix + rework
+	if s.ReworkAfterMustFix >= minEvidence {
+		paired = s.MustFixBeforeRework + s.ReworkAfterMustFix
 	}
 	if n := specScope + paired; n >= minEvidence {
 		attributed += n
@@ -50,7 +49,7 @@ func mapCauses(s Summary) []Cause {
 			ev = append(ev, fmt.Sprintf("명시 피드백 중 spec·scope 카테고리 %d건", specScope))
 		}
 		if paired > 0 {
-			ev = append(ev, fmt.Sprintf("리뷰 필수 수정(must fix) 발견 %d건, 그 뒤 검토·완료 상태에서 재작업으로 돌아간 전이 %d건", mustFix, rework))
+			ev = append(ev, fmt.Sprintf("같은 작업에서 리뷰 필수 수정(must fix) 뒤 검토·완료 상태에서 재작업으로 돌아간 전이 %d건(그 앞의 must fix 리뷰 %d건)", s.ReworkAfterMustFix, s.MustFixBeforeRework))
 		}
 		causes = append(causes, Cause{
 			ID: CauseTaskSpec, Title: "작업지시문(목표·범위·완료 기준·검증 명령) 부족", Signals: n, Evidence: ev,

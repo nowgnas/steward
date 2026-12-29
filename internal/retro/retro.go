@@ -86,6 +86,8 @@ type Signal struct {
 	Source     string    `json:"source"`
 	Category   string    `json:"category,omitempty"`
 	dropped    bool
+	// afterMustFix는 재작업 신호보다 앞서 같은 (repo, slug)에서 나온 must fix 리뷰 신호의 위치다.
+	afterMustFix []int
 }
 
 // KindCounts는 신호 종류별 개수다.
@@ -125,7 +127,11 @@ type Summary struct {
 	Inferred           KindCounts     `json:"inferred"`
 	ExplicitByCategory map[string]int `json:"explicitByCategory"`
 	InferredBySource   map[string]int `json:"inferredBySource"`
-	Operational        Operational    `json:"operational"`
+	// ReworkAfterMustFix는 같은 (repo, slug)에서 must fix 리뷰(review_saved) 뒤에 일어난 재작업 전이 수다.
+	// MustFixBeforeRework는 그 뒤에 재작업이 한 번 이상 일어난 must fix 리뷰 수다.
+	ReworkAfterMustFix  int         `json:"reworkAfterMustFix"`
+	MustFixBeforeRework int         `json:"mustFixBeforeRework"`
+	Operational         Operational `json:"operational"`
 }
 
 // Report는 retro 분석 결과다.
@@ -164,8 +170,16 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 		r.IncompletePeriod = from.Before(at)
 	}
 	ops := Operational{HookDeniedByReason: map[string]int{}}
-	status := map[string]string{}
-	lastRework := map[string]int{} // slug → 마지막 worker_updated가 만든 재작업 신호의 위치(없으면 -1)
+	// 작업 상태는 (repo, slug)로 따로 둔다. 다른 저장소의 같은 slug가 전이 판단을 흐리지 않게 한다.
+	type workKey struct{ repo, slug string }
+	status := map[workKey]string{}
+	lastRework := map[workKey]int{}    // 마지막 worker_updated가 만든 재작업 신호의 위치(없으면 -1)
+	mustFixSeen := map[workKey][]int{} // 이 작업에서 지금까지 나온 must fix 리뷰 신호의 위치
+	reset := func(k workKey) {
+		delete(status, k)
+		delete(lastRework, k)
+		delete(mustFixSeen, k)
+	}
 	var signals []Signal
 	for _, e := range events {
 		if !e.At.Before(to) {
@@ -177,32 +191,35 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 			signals = append(signals, Signal{At: e.At, Slug: e.Slug, Repo: e.Repo, Confidence: confidence, Kind: kind, Source: source, Category: category})
 			return len(signals) - 1
 		}
+		key := workKey{e.Repo, e.Slug}
 		switch e.Type {
 		case state.EventWorkerAdded:
 			if e.Slug != "" {
-				status[e.Slug] = e.Status
-				lastRework[e.Slug] = -1
+				reset(key)
+				status[key] = e.Status
 			}
 		case state.EventWorkerUpdated:
 			if e.Slug == "" {
 				continue
 			}
-			prev := status[e.Slug]
-			lastRework[e.Slug] = -1
+			prev := status[key]
+			lastRework[key] = -1
 			if counted && e.Status == "running" && (prev == "review" || prev == "reviewing" || prev == "done") {
-				lastRework[e.Slug] = add(Inferred, KindRedo, SourceRework, "")
+				i := add(Inferred, KindRedo, SourceRework, "")
+				lastRework[key] = i
+				signals[i].afterMustFix = mustFixSeen[key]
 			}
-			status[e.Slug] = e.Status
+			status[key] = e.Status
 		case state.EventWorkerRemoved:
-			delete(status, e.Slug)
-			delete(lastRework, e.Slug)
+			reset(key)
 		case state.EventReviewRecorded:
-			// review record --new는 slug를 다른 작업에 다시 쓴 것이라 바로 앞의 재작업 전이를 재지시로 보지 않는다.
-			if e.Kind == "new" {
-				if i, ok := lastRework[e.Slug]; ok && i >= 0 {
+			// review record --new는 slug를 다른 작업에 다시 쓴 것이다. 앞 작업의 상태를 지워 이후의 시작(→ running)을
+			// 재작업으로 보지 않고, 이미 running으로 바뀐 뒤에 기록됐으면 바로 앞의 재작업 전이를 재지시로 보지 않는다.
+			if e.Kind == "new" && e.Slug != "" {
+				if i, ok := lastRework[key]; ok && i >= 0 {
 					signals[i].dropped = true
 				}
-				lastRework[e.Slug] = -1
+				reset(key)
 			}
 		case state.EventUserFeedback:
 			if counted && e.Slug != "" && ValidKind(e.Kind) {
@@ -220,7 +237,7 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 			}
 		case state.EventReviewSaved:
 			if counted && e.Slug != "" && mustFixCount(e.Detail) >= 1 {
-				add(Inferred, KindWrong, SourceReviewMustFix, "")
+				mustFixSeen[key] = append(mustFixSeen[key], add(Inferred, KindWrong, SourceReviewMustFix, ""))
 			}
 		case state.EventHookDenied:
 			if counted {
@@ -234,6 +251,7 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 		}
 	}
 	s := Summary{ExplicitByCategory: map[string]int{}, InferredBySource: map[string]int{}, Operational: ops}
+	followed := map[int]bool{}
 	for _, sig := range signals {
 		if sig.dropped {
 			continue
@@ -251,7 +269,14 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 			s.Inferred.add(sig.Kind)
 			s.InferredBySource[sig.Source]++
 		}
+		if len(sig.afterMustFix) > 0 {
+			s.ReworkAfterMustFix++
+			for _, i := range sig.afterMustFix {
+				followed[i] = true
+			}
+		}
 	}
+	s.MustFixBeforeRework = len(followed)
 	r.Summary = s
 	r.Causes = mapCauses(s)
 	return r

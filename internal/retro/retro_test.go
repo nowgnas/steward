@@ -2,6 +2,7 @@ package retro
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -297,5 +298,134 @@ func TestNames(t *testing.T) {
 	day := time.Date(2026, 12, 29, 16, 0, 0, 0, time.UTC) // KST 12-30 01:00
 	if Branch(day) != "retro/2026-12-30" || DocPath(day) != "docs/retro/2026-12-30.md" || !strings.HasSuffix(Title(day), "2026-12-30") {
 		t.Fatal(Branch(day), DocPath(day), Title(day))
+	}
+}
+
+func inRepo(repo string, f func(*state.Event)) func(*state.Event) {
+	return func(e *state.Event) {
+		e.Repo = repo
+		if f != nil {
+			f(e)
+		}
+	}
+}
+
+// TestStateKeyedByRepo는 작업 상태를 (repo, slug)로 따로 두어 다른 저장소의 같은 slug가 재작업 판단에 끼지 않는지 본다.
+func TestStateKeyedByRepo(t *testing.T) {
+	const repoB = "github.com/me/other"
+	events := []state.Event{
+		ev(0, state.EventWorkerAdded, "job", withStatus("running")),
+		ev(1, state.EventWorkerUpdated, "job", withStatus("review")),
+		// 다른 저장소의 같은 slug가 시작한다. A의 review 상태에서 이어진 재작업으로 세면 안 된다.
+		ev(2, state.EventWorkerAdded, "job", inRepo(repoB, withStatus("queued"))),
+		ev(3, state.EventWorkerUpdated, "job", inRepo(repoB, withStatus("running"))),
+		// B를 지워도 A의 상태는 남는다.
+		ev(4, state.EventWorkerRemoved, "job", inRepo(repoB, nil)),
+		ev(5, state.EventWorkerUpdated, "job", withStatus("running")),
+	}
+	r := Build(events, t0, at(60), Options{})
+	if len(r.Signals) != 1 || r.Signals[0].Repo != repoA || r.Signals[0].Source != SourceRework || !r.Signals[0].At.Equal(at(5)) {
+		t.Fatalf("신호 = %+v", r.Signals)
+	}
+	// B의 must fix는 A의 재작업과 짝짓지 않는다.
+	events = []state.Event{
+		ev(0, state.EventWorkerAdded, "job", withStatus("running")),
+		ev(1, state.EventReviewSaved, "job", inRepo(repoB, withDetail("must fix 2 · improve 0"))),
+		ev(2, state.EventWorkerUpdated, "job", withStatus("review")), ev(3, state.EventWorkerUpdated, "job", withStatus("running")),
+		ev(4, state.EventWorkerUpdated, "job", withStatus("review")), ev(5, state.EventWorkerUpdated, "job", withStatus("running")),
+	}
+	if r := Build(events, t0, at(60), Options{}); r.Summary.ReworkAfterMustFix != 0 || r.Summary.MustFixBeforeRework != 0 {
+		t.Fatalf("다른 저장소 must fix와 짝지음: %+v", r.Summary)
+	}
+}
+
+// TestReviewRecordNewBothOrders는 review record --new가 worker_updated running보다 먼저 와도, 나중에 와도
+// 새 작업 시작을 재지시로 세지 않는지 본다.
+func TestReviewRecordNewBothOrders(t *testing.T) {
+	base := []state.Event{
+		ev(0, state.EventWorkerAdded, "job", withStatus("running")),
+		ev(5, state.EventWorkerUpdated, "job", withStatus("done")),
+	}
+	orders := map[string][]state.Event{
+		"running 뒤 --new": {ev(10, state.EventWorkerUpdated, "job", withStatus("running")), ev(11, state.EventReviewRecorded, "job", withKind("new"))},
+		"--new 뒤 running": {ev(10, state.EventReviewRecorded, "job", withKind("new")), ev(11, state.EventWorkerUpdated, "job", withStatus("running"))},
+	}
+	for name, tail := range orders {
+		t.Run(name, func(t *testing.T) {
+			r := Build(append(append([]state.Event(nil), base...), tail...), t0, at(60), Options{})
+			if len(r.Signals) != 0 || r.Summary.Total != 0 {
+				t.Fatalf("새 작업 시작을 재지시로 셈: %+v", r.Signals)
+			}
+		})
+	}
+	// --new 뒤 새 작업이 다시 리뷰에서 돌아오면 그것은 재작업이다. 앞 작업의 must fix와는 짝짓지 않는다.
+	events := []state.Event{
+		ev(0, state.EventWorkerAdded, "job", withStatus("running")),
+		ev(1, state.EventReviewSaved, "job", withDetail("must fix 1 · improve 0")),
+		ev(5, state.EventWorkerUpdated, "job", withStatus("done")),
+		ev(10, state.EventReviewRecorded, "job", withKind("new")),
+		ev(11, state.EventWorkerUpdated, "job", withStatus("running")),
+		ev(12, state.EventWorkerUpdated, "job", withStatus("review")),
+		ev(13, state.EventWorkerUpdated, "job", withStatus("running")),
+	}
+	r := Build(events, t0, at(60), Options{})
+	if r.Summary.InferredBySource[SourceRework] != 1 || r.Summary.ReworkAfterMustFix != 0 {
+		t.Fatalf("요약 = %+v", r.Summary)
+	}
+}
+
+// TestReworkAfterMustFixOrder는 "must fix 뒤 재작업" 근거가 같은 (repo, slug)에서 must fix 리뷰가 먼저 있고
+// 그 뒤에 일어난 재작업만 세는지 본다(순서 없는 합산이 아님).
+func TestReworkAfterMustFixOrder(t *testing.T) {
+	rework := func(min int, slug string) []state.Event {
+		return []state.Event{ev(min, state.EventWorkerUpdated, slug, withStatus("review")), ev(min+1, state.EventWorkerUpdated, slug, withStatus("running"))}
+	}
+	join := func(parts ...[]state.Event) []state.Event {
+		var out []state.Event
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	added := func(slug string) []state.Event {
+		return []state.Event{ev(0, state.EventWorkerAdded, slug, withStatus("running"))}
+	}
+	mustFix := func(min int, slug string) []state.Event {
+		return []state.Event{ev(min, state.EventReviewSaved, slug, withDetail("must fix 1 · improve 0"))}
+	}
+	cases := []struct {
+		name            string
+		events          []state.Event
+		after, mustFixN int
+		taskSpec        bool
+	}{
+		{"must fix 뒤 재작업 2건", join(added("job"), mustFix(1, "job"), rework(2, "job"), rework(4, "job")), 2, 1, true},
+		{"재작업 2건 뒤 must fix", join(added("job"), rework(2, "job"), rework(4, "job"), mustFix(10, "job")), 0, 0, false},
+		{"must fix 사이 재작업 1건씩", join(added("job"), rework(2, "job"), mustFix(4, "job"), rework(5, "job")), 1, 1, false},
+		{"다른 slug의 must fix", join(added("a"), added("b"), mustFix(1, "b"), rework(2, "a"), rework(4, "a")), 0, 0, false},
+		{"두 작업에서 한 번씩", join(added("a"), added("b"), mustFix(1, "a"), mustFix(1, "b"), rework(2, "a"), rework(2, "b")), 2, 2, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := Build(c.events, t0, at(60), Options{})
+			if r.Summary.ReworkAfterMustFix != c.after || r.Summary.MustFixBeforeRework != c.mustFixN {
+				t.Fatalf("요약 = %+v", r.Summary)
+			}
+			var spec *Cause
+			for i := range r.Causes {
+				if r.Causes[i].ID == CauseTaskSpec {
+					spec = &r.Causes[i]
+				}
+			}
+			if (spec != nil) != c.taskSpec {
+				t.Fatalf("task-spec 후보 = %v, want %v (%+v)", spec != nil, c.taskSpec, r.Causes)
+			}
+			if spec != nil {
+				want := fmt.Sprintf("must fix) 뒤 검토·완료 상태에서 재작업으로 돌아간 전이 %d건(그 앞의 must fix 리뷰 %d건)", c.after, c.mustFixN)
+				if !strings.Contains(strings.Join(spec.Evidence, "\n"), want) || spec.Signals != c.after+c.mustFixN {
+					t.Fatalf("근거 = %+v", spec)
+				}
+			}
+		})
 	}
 }
