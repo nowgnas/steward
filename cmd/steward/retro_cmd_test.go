@@ -162,6 +162,22 @@ func TestRetroReport(t *testing.T) {
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("권한 = %v", fi.Mode().Perm())
 	}
+	// 이미 있는 0644 파일에 덮어써도 0600이 된다.
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runRetroApp(nil, "--output", path, "--json"); code != exitOK {
+		t.Fatalf("--output 덮어쓰기 = %d %s", code, stderr)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("덮어쓴 파일 권한 = %v", fi.Mode().Perm())
+	}
+	if data, _ := os.ReadFile(path); !strings.HasPrefix(string(data), "{") {
+		t.Fatalf("덮어쓴 내용 = %.40s", data)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Fatalf("임시 파일이 남음: %v", entries)
+	}
 }
 
 func TestRetroUsage(t *testing.T) {
@@ -174,6 +190,8 @@ func TestRetroUsage(t *testing.T) {
 		{"--from", "yesterday"},
 		{"--since", "-3h"},
 		{"--min-count", "-1"},
+		{"--min-count", "0"},
+		{"--min-count=0", "--dry-run"},
 		{"extra"},
 		{"--bogus"},
 	} {
@@ -264,9 +282,26 @@ func TestRetroCreatePR(t *testing.T) {
 	if code != exitOK || !strings.Contains(out, "minCount 4") || s.called("git push") || s.called("git worktree") {
 		t.Fatalf("minCount 미달 = %d %s %s %v", code, out, stderr, s.calls)
 	}
+	// --min-count는 설정의 프라이버시 하한을 낮추지 못한다(높이는 것만 됨). 미리보기도 같다.
+	s = &stubRunner{prList: "[]"}
+	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "1")
+	if code != exitOK || !strings.Contains(out, "minCount 4") || s.called("git push") || s.called("git worktree") {
+		t.Fatalf("--min-count로 하한 낮춤 = %d %s %s %v", code, out, stderr, s.calls)
+	}
+	code, out, _ = runRetroApp(&stubRunner{}, "--dry-run", "--repo", repo, "--min-count", "1", "--json")
+	if code != exitOK || !strings.Contains(out, `"minCount": 4`) && !strings.Contains(out, `"minCount":4`) {
+		t.Fatalf("미리보기 하한 = %d %s", code, out)
+	}
+
+	writeTestConfig(t, `{"retro": {"enabled": true, "allowedRepos": ["github.com/me/proj"], "minCount": 3}}`)
+	s = &stubRunner{prList: "[]"}
+	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "10")
+	if code != exitOK || !strings.Contains(out, "minCount 10") || s.called("git push") {
+		t.Fatalf("--min-count로 하한 높임 = %d %s %s %v", code, out, stderr, s.calls)
+	}
 
 	s = &stubRunner{prList: "[]"}
-	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "3", "--json")
+	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo, "--json")
 	if code != exitOK {
 		t.Fatalf("create-pr: %d %s %s", code, out, stderr)
 	}
@@ -294,14 +329,14 @@ func TestRetroCreatePR(t *testing.T) {
 
 	// push 뒤 PR 생성이 실패해 원격 브랜치만 남은 경우: 다시 실행하면 push 없이 PR만 다시 만든다.
 	s = &stubRunner{prList: "[]", branchOut: "abc\trefs/heads/retro/2026-12-30\n"}
-	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "3")
+	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo)
 	if code != exitOK || !strings.Contains(out, "다시 만들었습니다") || s.called("git push") || s.called("git worktree") ||
 		!s.called("gh pr create --draft --repo me/proj --base main --head retro/2026-12-30") {
 		t.Fatalf("복구 = %d %s %s %v", code, out, stderr, s.calls)
 	}
 
 	s = &stubRunner{prList: `[{"headRefName":"retro/2026-12-23"}]`}
-	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo, "--min-count", "3")
+	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo)
 	if code != exitOK || !strings.Contains(out, "건너뜀") || s.called("git push") || s.called("gh pr create") {
 		t.Fatalf("열린 retro PR = %d %s %s %v", code, out, stderr, s.calls)
 	}

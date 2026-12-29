@@ -18,7 +18,7 @@ steward worker feedback fix-login --kind reject --repo ~/src/app   # worker remo
 | --- | --- |
 | `--kind` | `redo`(재지시), `reject`(불수용), `wrong`(오작업). 필수 |
 | `--category` | `spec`(요구·지시 이해), `verify`(검증), `scope`(범위), `style`(스타일), `other`(기타). 선택 |
-| `--repo` | 워커 기록이 지워진 뒤 대상 저장소 경로. 심볼릭 링크를 푼 git toplevel의 `origin`을 씀 |
+| `--repo` | 워커 기록이 지워진 뒤 대상 저장소 경로. 심볼릭 링크를 푼 git toplevel의 `origin`을 씀. 워커 기록이 남아 있는데 그 저장소와 다른 저장소를 가리키면 종료 코드 2로 거부 |
 | `--json` | 기계용 출력(`version` 포함) |
 
 - 자유 텍스트 플래그는 없습니다. 대화 원문·경로·비밀값이 이벤트에 들어가지 않게 합니다.
@@ -31,14 +31,14 @@ steward worker feedback fix-login --kind reject --repo ~/src/app   # worker remo
 steward retro                                   # 최근 7일, 한국어 리포트
 steward retro --since 14d --json                # version 1, incompletePeriod 포함
 steward retro --from 2026-12-01 --to 2026-12-15 # 날짜는 KST 0시, [from, to)
-steward retro --output ~/retro-2026-12.md       # 로컬 파일로 저장(권한 600)
+steward retro --output ~/retro-2026-12.md       # 로컬 파일로 저장(권한 600, 기존 파일도 600으로 바꿈)
 steward retro --dry-run --repo ~/src/steward    # PR 미리보기(원격에 닿지 않음)
 steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이상이면 Draft PR
 ```
 
 - 기간은 `steward report`와 같은 `[from, to)`입니다. `--since`는 Go 기간이나 `<N>d`, `--from`·`--to`는 `YYYY-MM-DD`(KST) 또는 RFC3339를 받습니다.
 - 기간 시작이 가장 오래된 보존 이벤트보다 앞서면(로그 회전) 리포트에 경고를 내고 `--json`의 `incompletePeriod`가 `true`입니다.
-- `--min-count`는 설정 `retro.minCount`(기본 3)를 이번 실행에서만 덮어씁니다.
+- `--min-count`는 1 이상이어야 하고, 설정 `retro.minCount`(기본 3)보다 **높일 때만** 효과가 있습니다. `--dry-run`·`--create-pr`의 기준은 `max(retro.minCount, --min-count)`라서 설정의 프라이버시 하한을 실행 플래그로 낮출 수 없습니다.
 
 ### 분류
 
@@ -87,10 +87,14 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 ## 안전장치
 
 - **Fail-closed 정책:** `retro.enabled`가 `true`이고 `retro.allowedRepos`가 비어 있지 않아야 합니다. `--repo`는 심볼릭 링크를 푼 실제 git toplevel의 `origin`을 정규화해 `allowedRepos`와 정확히 비교합니다(경로 일치·glob 없음, `notify.allowedRepos`의 규칙과 다름). 하나라도 어긋나면 종료 코드 5입니다.
+- **push 대상 고정:** `remote.origin.url`(여러 개면 전부), `git remote get-url --push --all origin`(`remote.origin.pushurl`·`url.*.pushInsteadOf` 반영), `git ls-remote --get-url origin`(`url.*.insteadOf` 반영)을 모두 정규화해 하나로 같고 `allowedRepos`와 같아야 합니다. 원격 URL은 `https://`·`http://`·`ssh://`나 scp 형식(`git@host:owner/repo`)만 받습니다. 스킴 없는 `github.com/owner/repo`는 git에서 상대 로컬 경로라 원격으로 보지 않습니다. push 직전에 한 번 더 확인합니다.
+- **관리 세션 hook:** 관리 세션에서는 `steward retro --create-pr`(`--create-pr=true` 포함)를 막고, `--output`은 대상이 `notes/`나 `allowedWritePaths` 안일 때만 허용합니다(`allowedBashPrefixes`로도 넓힐 수 없음). 읽기 전용 `steward retro`·`--json`·`--dry-run`은 그대로 됩니다. PR 생성은 사람이 직접 실행하거나 아래 주기 실행으로 합니다.
 - **저장소 귀속:** PR 집계에는 이벤트 `repo`가 대상 저장소와 정확히 같은 신호만 넣습니다. `repo`가 비었거나(이 기능 전 이벤트, 원격 없는 저장소, `hook_denied`처럼 전역 이벤트) 다른 저장소인 신호는 무조건 빼고, PR 본문에는 뺀 건수도 적지 않습니다. 그래서 PR의 운영 지표(hook 거부)는 보통 0입니다.
 - **최소 건수:** 귀속 신호가 `minCount` 미만이면 PR을 만들지 않고 종료 코드 0으로 끝냅니다.
-- **멱등성:** 원격에 `retro/YYYY-MM-DD` 브랜치가 있거나(`git ls-remote`), 열린 PR 중 `retro/`로 시작하는 브랜치가 있거나(`gh pr list`), 기본 브랜치에 같은 날짜 문서가 이미 있으면 아무것도 만들지 않고 0으로 끝냅니다.
-- **격리된 작업:** 대상 저장소의 작업 트리는 건드리지 않습니다. `origin`의 기본 브랜치를 받아 임시 폴더에 detached worktree를 만들고 `docs/retro/YYYY-MM-DD.md` 1개만 씁니다. 쓰기 전·후·스테이지 후·커밋 후마다 `git status --porcelain`이 예상과 정확히 같은지 확인하고, 하나라도 다르면 중단합니다. push 직전에 `origin`을 다시 확인하고, `git push origin HEAD:refs/heads/retro/YYYY-MM-DD`(강제 push 없음) → `gh pr create --draft --repo <owner/repo>` 순서로 올린 뒤 임시 worktree를 지웁니다.
+- **멱등성:** 같은 날짜 브랜치의 열린 PR(`gh pr list --head retro/YYYY-MM-DD`, 목록 상한과 무관)이나 다른 날짜의 열린 retro PR(열린 PR 최대 100건에서 `retro/` 접두어)이 있거나, 기본 브랜치에 같은 날짜 문서가 이미 있으면 아무것도 만들지 않고 0으로 끝냅니다.
+- **PR 생성 실패 복구:** push 뒤 `gh pr create`가 실패하면 종료 코드 1이고 브랜치는 원격에 남습니다. 같은 명령을 다시 실행하면, 원격 `retro/YYYY-MM-DD` 브랜치가 기본 브랜치 바로 위의 커밋 1개이고 바꾼 파일이 `docs/retro/YYYY-MM-DD.md` 하나뿐일 때 **다시 push하지 않고** 그 브랜치로 `gh pr create --draft`만 다시 시도합니다(상태 `recovered`). 브랜치 내용이 그렇지 않으면 손대지 않고 건너뜁니다(`skipped_branch`).
+- **격리된 작업:** 대상 저장소의 작업 트리는 건드리지 않습니다. `origin`의 기본 브랜치를 받아 임시 폴더에 detached worktree를 만들고 `docs/retro/YYYY-MM-DD.md` 1개만 씁니다. `docs`·`docs/retro`·대상 파일을 한 단계씩 `Lstat`으로 보고 심볼릭 링크(또는 폴더가 아닌 것)가 있으면 중단합니다. 쓰기 전·후·스테이지 후·커밋 후마다 `git status --porcelain`이 예상과 정확히 같은지 확인하고, push 직전에 `git diff-tree --no-commit-id --name-only -r HEAD`로 최종 커밋이 바꾼 파일이 그 문서 1건뿐인지(부모가 기본 브랜치인지) 확인합니다. 하나라도 다르면 중단합니다. push 직전에 `origin`을 다시 확인하고, `git push origin HEAD:refs/heads/retro/YYYY-MM-DD`(강제 push 없음) → `gh pr create --draft --repo <owner/repo>` 순서로 올린 뒤 임시 worktree를 지웁니다.
+- **저장소 설정의 프로그램 차단:** 모든 git 호출은 `steward git`과 같은 `safegit` 전역 옵션(`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `diff.external=`, `gpg.program=` 등과 filter·diff 드라이버 비우기)에 `commit.gpgSign=false`·`push.gpgSign=false`를 더해 실행하고, 전송은 `GIT_ALLOW_PROTOCOL=https:http:ssh`로 제한합니다. 워커가 바꿀 수 있는 저장소 설정의 훅·서명·외부 프로그램이 실행되지 않습니다.
 - **머지 없음:** 코드 어디에도 PR 머지 호출이 없습니다(테스트로 확인). GitHub 이슈도 만들지 않습니다.
 - **오류 원문 비노출:** git·gh의 stderr는 버리고 "git push 실패(종료 코드 1)" 같은 요약만 보입니다. 인증은 `gh`·git 자체 설정만 쓰고 토큰을 파일·로그에 남기지 않습니다.
 
@@ -98,7 +102,7 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 
 - 개선안 문서와 PR 본문에는 **집계 수·비율·카테고리·원인 후보·개선 제안·반증 조건**만 넣습니다. slug, 로컬·절대 경로, 이벤트 `detail` 원문, 대화 원문, 저장소 식별자는 넣지 않습니다(테스트에서 정규식으로 확인).
 - hook 거부 사유는 코드 모양(영문 소문자·밑줄)일 때만 그대로 쓰고 나머지는 `other`로 묶습니다.
-- 로컬 리포트(기본 출력·`--output`·`--json`)에는 작업별 신호(slug)와 저장소별 개수가 들어갑니다. 로컬 전용이므로 외부에 붙이지 않습니다. `--output` 파일 권한은 600입니다.
+- 로컬 리포트(기본 출력·`--output`·`--json`)에는 작업별 신호(slug)와 저장소별 개수가 들어갑니다. 로컬 전용이므로 외부에 붙이지 않습니다. `--output` 파일은 같은 폴더의 600 임시 파일에 쓴 뒤 바꿔 넣으므로, 이미 있던 파일이 644였어도 600이 됩니다.
 
 ## 종료 코드
 

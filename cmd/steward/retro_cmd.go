@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -70,7 +72,9 @@ func (a app) runRetro(args []string) int {
 	if *repoPath != "" && !*createPR && !*dryRun {
 		return a.usage("--repo는 --create-pr 또는 --dry-run과 함께 씁니다")
 	}
-	if *minCount < 0 {
+	minCountSet := false
+	fs.Visit(func(f *flag.Flag) { minCountSet = minCountSet || f.Name == "min-count" })
+	if minCountSet && *minCount < 1 {
 		return a.usage("--min-count는 1 이상이어야 합니다: %d", *minCount)
 	}
 	from, to, msg := parsePeriod(a.clock(), *since, *fromArg, *toArg, true)
@@ -81,13 +85,7 @@ func (a app) runRetro(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	need := *minCount
-	if need == 0 {
-		need = cfg.Retro.MinCount
-	}
-	if need == 0 {
-		need = config.DefaultRetroMinCount
-	}
+	need := effectiveMinCount(cfg.Retro.MinCount, *minCount)
 	events, err := state.Open(cfg.StateDir).ListEvents(0)
 	if err != nil {
 		return a.fail(err)
@@ -166,6 +164,15 @@ func (a app) runRetro(args []string) int {
 	return exitOK
 }
 
+// effectiveMinCount는 PR(미리보기 포함)에 쓰는 최소 신호 수다. 설정 retro.minCount(0이면 기본값)가 프라이버시
+// 하한이라 --min-count는 그보다 높일 수만 있고 낮출 수 없다(flagMin이 0이면 지정하지 않은 것).
+func effectiveMinCount(cfgMin, flagMin int) int {
+	if cfgMin < 1 {
+		cfgMin = config.DefaultRetroMinCount
+	}
+	return max(cfgMin, flagMin)
+}
+
 // writeRetroOutput은 로컬 리포트를 파일로 저장한다(작업 이름이 들어가므로 소유자만 읽기).
 func (a app) writeRetroOutput(path string, r retro.Report, asJSON bool) int {
 	var data []byte
@@ -181,11 +188,34 @@ func (a app) writeRetroOutput(path string, r retro.Report, asJSON bool) int {
 	} else {
 		data = []byte(retro.Local(r))
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := writePrivateFile(path, data); err != nil {
 		return a.fail(fmt.Errorf("리포트를 저장하지 못했습니다: %w", err))
 	}
 	fmt.Fprintf(a.stderr, "steward: 저장했습니다: %s\n", path)
 	return exitOK
+}
+
+// writePrivateFile은 data를 path에 소유자만 읽을 수 있게(0600) 쓴다. 같은 폴더의 0600 임시 파일에 쓴 뒤 rename하므로
+// 기존 파일이 0644였어도 결과는 0600이고, 쓰는 도중 다른 사용자가 읽을 수 있는 순간이 없다.
+func writePrivateFile(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // rename에 성공하면 이미 없음
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func (a app) printRetroPreview(p retroPreview) {
