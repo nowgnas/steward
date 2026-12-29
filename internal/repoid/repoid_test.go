@@ -35,6 +35,13 @@ func TestNormalizeRemoteURL(t *testing.T) {
 		"https://github.com/me/../x":                         "",
 		"C:\\repos\\x":                                       "",
 		"git@github.com:nowgnas/steward.git/":                "github.com/nowgnas/steward",
+		"https://github.com:443/nowgnas/steward":             "github.com/nowgnas/steward",
+		"http://github.com:80/nowgnas/steward":               "github.com/nowgnas/steward",
+		"https://github.com:8443/nowgnas/steward":            "",
+		"ssh://git@github.com:2222/nowgnas/steward":          "",
+		"https://github.com:22/nowgnas/steward":              "",
+		"ssh://git@github.com:443/nowgnas/steward":           "",
+		"http://github.com:443/nowgnas/steward":              "",
 	}
 	for in, want := range cases {
 		if got := NormalizeRemoteURL(in); got != want {

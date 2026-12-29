@@ -37,18 +37,24 @@ func ValidID(s string) bool {
 	return true
 }
 
-// remoteSchemes는 원격 URL로 받는 스킴이다(file·git·ext 등은 받지 않음).
-var remoteSchemes = map[string]bool{"https": true, "http": true, "ssh": true}
+// remoteSchemes는 원격 URL로 받는 스킴과 그 기본 포트다(file·git·ext 등은 받지 않음).
+// 포트가 다르면 같은 host라도 다른 서버일 수 있으므로 기본 포트만 받는다.
+var remoteSchemes = map[string]string{"https": "443", "http": "80", "ssh": "22"}
 
 // NormalizeRemoteURL은 git 원격 URL을 `host/owner/repo`로 바꾼다. 받는 모양은 스킴 URL(https·http·ssh)과
 // scp 형식(`[user@]host:owner/repo`)뿐이다. 스킴 없는 `github.com/owner/repo`는 git이 상대 로컬 경로로 읽으므로
-// 원격으로 보지 않는다. 결과가 ValidID가 아니면(로컬 경로·file URL·하위 그룹 등) 빈 문자열이다.
+// 원격으로 보지 않는다. 스킴 URL의 포트는 스킴 기본 포트(https 443, http 80, ssh 22)만 받는다.
+// 결과가 ValidID가 아니면(로컬 경로·file URL·하위 그룹·비기본 포트 등) 빈 문자열이다.
 func NormalizeRemoteURL(rawURL string) string {
 	s := strings.TrimSpace(rawURL)
 	var id string
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
-		if err != nil || !remoteSchemes[strings.ToLower(u.Scheme)] || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+			return ""
+		}
+		defaultPort, ok := remoteSchemes[strings.ToLower(u.Scheme)]
+		if !ok || (u.Port() != "" && u.Port() != defaultPort) {
 			return ""
 		}
 		id = strings.ToLower(u.Hostname()) + "/" + strings.TrimPrefix(u.Path, "/")
