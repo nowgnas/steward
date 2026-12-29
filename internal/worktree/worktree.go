@@ -210,7 +210,8 @@ func (m *Manager) Create(ctx context.Context, slug, branch string) (CreateResult
 	if !ValidSlug(slug) {
 		return CreateResult{}, fmt.Errorf("%w: %q", ErrInvalidSlug, slug)
 	}
-	if branch == "" {
+	explicit := branch != ""
+	if !explicit {
 		branch = DefaultBranch(slug)
 	} else if err := checkBranchName(ctx, m.mainRoot, branch); err != nil {
 		return CreateResult{}, err
@@ -218,9 +219,10 @@ func (m *Manager) Create(ctx context.Context, slug, branch string) (CreateResult
 	if m.refExists(ctx, "refs/heads/"+branch) {
 		return CreateResult{}, fmt.Errorf("브랜치 %s가 이미 있습니다", branch)
 	}
-	// 직접 준 이름이 origin에만 있으면 base 커밋에서 같은 이름의 브랜치를 새로 만들어 원격과 갈라진다.
-	// 이어서 작업하려던 것인지 알 수 없으므로 만들지 않는다. 원격 추적 ref가 낡았을 수 있어 있는 경우만 잡는다.
-	if branch != DefaultBranch(slug) && m.refExists(ctx, "refs/remotes/origin/"+branch) {
+	// 직접 준 이름(기본값과 같은 이름이라도)이 origin에만 있으면 base 커밋에서 같은 이름의 브랜치를 새로 만들어
+	// 원격과 갈라진다. 이어서 작업하려던 것인지 알 수 없으므로 만들지 않는다. 원격 추적 ref가 낡았을 수 있어
+	// 있는 경우만 잡는다. branch를 비워 기본 이름을 쓰는 호출은 기존 동작을 그대로 둔다.
+	if explicit && m.refExists(ctx, "refs/remotes/origin/"+branch) {
 		return CreateResult{}, fmt.Errorf("브랜치 %s가 origin에 이미 있습니다. 새 브랜치로 만들면 원격과 갈라지므로 다른 이름을 주세요", branch)
 	}
 	path := filepath.Join(m.wtDir, slug)

@@ -358,6 +358,10 @@ func TestWtCreateBranch(t *testing.T) {
 	if code != exitOK || branch != "fix/flag" || strings.Contains(stderr, "브랜치 이름") {
 		t.Fatalf("--branch: %d %q %q", code, branch, stderr)
 	}
+	// 잘못된 slug는 브랜치 이름을 묻기 전에 사용법 오류로 끝난다(runWorktree가 wtCreate 전에 검사).
+	if code, _, stderr := create(t, both, false, "feature/x\n", "Bad_Slug"); code != exitUsage || strings.Contains(stderr, "브랜치 이름 [") {
+		t.Fatalf("잘못된 slug: %d %q", code, stderr)
+	}
 	// 잘못된 브랜치 이름은 사용법 오류다.
 	if code, _, stderr := create(t, tty{}, true, "", "bad", "--branch", "a..b"); code != exitUsage {
 		t.Fatalf("잘못된 --branch: %d %q", code, stderr)

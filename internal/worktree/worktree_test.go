@@ -211,6 +211,10 @@ func TestCreateRejectsBranchOnOrigin(t *testing.T) {
 	if got := run(t, repo, "branch", "--list", "feature/login"); got != "" {
 		t.Fatalf("로컬 브랜치가 만들어지면 안 됨: %q", got)
 	}
+	// 기본값과 같은 이름이라도 직접 주면 검사한다.
+	if _, err := m.Create(ctx, "feat-b", "steward/feat-b"); err == nil || !strings.Contains(err.Error(), "origin") {
+		t.Fatalf("직접 준 steward/<slug>도 origin에 있으면 실행 오류여야 함: %v", err)
+	}
 	if _, err := m.Create(ctx, "feat-b", ""); err != nil {
 		t.Fatalf("기본 이름은 기존처럼 만들어야 함: %v", err)
 	}
