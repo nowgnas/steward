@@ -59,33 +59,39 @@ func (a app) workerFeedback(args []string) int {
 		return a.fail(err)
 	}
 	store := state.Open(cfg.StateDir)
+	workers, err := store.ListWorkers()
+	if err != nil {
+		return a.fail(err)
+	}
+	var worker *state.Worker
+	for i := range workers {
+		if workers[i].Slug == slug {
+			worker = &workers[i]
+		}
+	}
 	repo := ""
-	if *repoPath != "" {
+	switch {
+	case *repoPath != "":
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_, id, err := retro.ResolveRepo(ctx, a.runner(), *repoPath)
 		switch {
 		case errors.Is(err, retro.ErrNotRepo):
 			return a.fail(fmt.Errorf("--repo: %w", err))
-		case err != nil:
+		case err != nil && worker == nil:
 			fmt.Fprintf(a.stderr, "steward: 경고: --repo 저장소의 %v. 저장소 없이 기록합니다(retro PR 집계에서 빠짐)\n", err)
 		}
-		repo = id
-	} else {
-		workers, err := store.ListWorkers()
-		if err != nil {
-			return a.fail(err)
-		}
-		found := false
-		for _, w := range workers {
-			if w.Slug == slug {
-				found = true
-				repo = a.repoIDOf(w.RepoRoot)
+		// 워커 기록이 있으면 그 저장소가 기준이다. --repo가 다른 저장소를 가리키면 다른 저장소로 잘못 귀속하지 않게 거부한다.
+		if worker != nil {
+			if own := a.repoIDOf(worker.RepoRoot); own != id {
+				return a.usage("--repo의 저장소가 워커 %s의 저장소와 다릅니다(--repo는 worker remove 뒤에만 필요합니다)", slug)
 			}
 		}
-		if !found {
-			return a.fail(fmt.Errorf("워커 기록이 없습니다: %s (worker remove 뒤라면 --repo <저장소 경로>로 지정하세요)", slug))
-		}
+		repo = id
+	case worker != nil:
+		repo = a.repoIDOf(worker.RepoRoot)
+	default:
+		return a.fail(fmt.Errorf("워커 기록이 없습니다: %s (worker remove 뒤라면 --repo <저장소 경로>로 지정하세요)", slug))
 	}
 	e := state.Event{Type: state.EventUserFeedback, At: a.clock(), Slug: slug, Kind: *kind, Detail: retro.FeedbackDetail(*category), Repo: repo}
 	appendEvent := a.appendEvent

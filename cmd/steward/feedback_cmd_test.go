@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -54,6 +55,32 @@ func TestWorkerFeedback(t *testing.T) {
 	}
 	if strings.Contains(raw, repo) {
 		t.Fatal("이벤트에 로컬 경로가 들어감")
+	}
+
+	// 워커 기록이 있을 때 --repo가 같은 저장소면 받고, 다른 저장소면 거부한다(다른 저장소로 잘못 귀속하지 않음).
+	if code, out, stderr := runApp("", "worker", "feedback", "job", "--kind", "redo", "--repo", repo, "--json"); code != exitOK || !strings.Contains(out, `"repo":"github.com/me/proj"`) {
+		t.Fatalf("같은 저장소 --repo = %d %s %s", code, out, stderr)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	for _, args := range [][]string{{"init", "-q", other}, {"-C", other, "remote", "add", "origin", "https://github.com/me/other"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	before := len(events) + 1
+	code, _, stderr = runApp("", "worker", "feedback", "job", "--kind", "redo", "--repo", other)
+	if code != exitUsage || !strings.Contains(stderr, "다릅니다") {
+		t.Fatalf("다른 저장소 --repo = %d %s", code, stderr)
+	}
+	noOrigin := filepath.Join(t.TempDir(), "plain")
+	if out, err := exec.Command("git", "init", "-q", noOrigin).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if code, _, stderr := runApp("", "worker", "feedback", "job", "--kind", "redo", "--repo", noOrigin); code != exitUsage {
+		t.Fatalf("origin 없는 --repo = %d %s", code, stderr)
+	}
+	if _, after := readEvents(t); len(after) != before {
+		t.Fatalf("거부했는데 기록됨: %d → %d", before, len(after))
 	}
 
 	// worker remove 뒤에는 --repo 없이 기록할 수 없고(1), --repo로 저장소를 지정하면 기록된다.
