@@ -6,6 +6,7 @@
 package retro
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -324,15 +325,17 @@ func mustFixCount(detail string) (int, bool) {
 	return n, true
 }
 
-// reasonCode는 hook 거부 detail을 사유 코드로 줄인다. 코드 모양(영문 소문자·밑줄)이 아니면 other로 묶는다(원문을 옮기지 않음).
+// hookReasonCodes는 hook이 hook_denied detail에 기록하는 사유 코드다(internal/hook의 recordDenial). 외부 산출물에는
+// 이 목록의 코드만 그대로 쓴다.
+var hookReasonCodes = []string{"invalid_input", "unknown_tool", "write_tool", "bash_unknown"}
+
+// HookReasonCodes는 외부 산출물에 그대로 쓰는 hook 거부 사유 코드 목록이다(hook 쪽 테스트가 기록 코드와 맞는지 본다).
+func HookReasonCodes() []string { return slices.Clone(hookReasonCodes) }
+
+// reasonCode는 hook 거부 detail을 사유 코드로 줄인다. 허용목록에 없는 값은 모양과 관계없이 other로 묶는다(원문을 옮기지 않음).
 func reasonCode(detail string) string {
-	if detail == "" || len(detail) > 40 {
-		return "other"
+	if slices.Contains(hookReasonCodes, detail) {
+		return detail
 	}
-	for _, r := range detail {
-		if (r < 'a' || r > 'z') && r != '_' {
-			return "other"
-		}
-	}
-	return detail
+	return "other"
 }

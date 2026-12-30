@@ -8,12 +8,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nowgnas/steward/internal/config"
+	"github.com/nowgnas/steward/internal/retro"
 	"github.com/nowgnas/steward/internal/state"
 )
 
@@ -669,6 +671,20 @@ func TestRecordingPanicAfterOutput(t *testing.T) {
 			}
 		} else if called || out.Len() != 0 {
 			t.Fatal("allow changed")
+		}
+	}
+}
+
+// TestDenialReasonsKnownToRetro는 hook이 기록하는 사유 코드가 모두 retro의 허용목록에 있는지 본다
+// (목록 밖 코드는 retro 외부 산출물에서 other로 묶이므로, 새 코드를 더하면 양쪽을 함께 고쳐야 한다).
+func TestDenialReasonsKnownToRetro(t *testing.T) {
+	known := retro.HookReasonCodes()
+	cfg := config.Config{StateDir: t.TempDir()}
+	for _, raw := range []string{"", "not json", `{"tool_name":"Write"}`, `{"tool_name":"Edit"}`, `{"tool_name":"Bash"}`, `{"tool_name":"Mystery"}`, `{"tool_name":"bad name/x"}`} {
+		var got state.Event
+		recordDenial(cfg, []byte(raw), "invalid_input", func(_ config.Config, e state.Event) { got = e })
+		if !slices.Contains(known, got.Detail) {
+			t.Errorf("%q: 사유 코드 %q가 retro 허용목록 %v에 없음", raw, got.Detail, known)
 		}
 	}
 }

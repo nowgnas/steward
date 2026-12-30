@@ -263,6 +263,11 @@ func TestExternalRenderPrivacy(t *testing.T) {
 		)
 	}
 	events = append(events, state.Event{Version: 1, At: at(50), Type: state.EventHookDenied, Tool: "Bash", Detail: secretDetail, Repo: repoA})
+	// 허용목록 모양(영문 소문자·밑줄)이지만 hook이 기록하지 않는 코드도 other로 묶여 외부 문서에 나오지 않아야 한다.
+	const shapedSecret = "alice_secret_proj"
+	for i := range hookSurge {
+		events = append(events, state.Event{Version: 1, At: at(51 + i), Type: state.EventHookDenied, Tool: "Bash", Detail: shapedSecret, Repo: repoA})
+	}
 	r := Build(events, t0, at(60), Options{External: true, Repo: repoA})
 	if r.Summary.Total < 3 {
 		t.Fatalf("신호 = %+v", r.Summary)
@@ -274,6 +279,7 @@ func TestExternalRenderPrivacy(t *testing.T) {
 		regexp.MustCompile(`(?i)/(home|users|tmp|var|private)/`),
 		regexp.MustCompile(`xoxb-|secret|alice|manual note`),
 		regexp.MustCompile(regexp.QuoteMeta(repoA)),
+		regexp.MustCompile(shapedSecret),
 	}
 	for _, s := range slugs {
 		forbidden = append(forbidden, regexp.MustCompile(`\b`+regexp.QuoteMeta(s)+`\b`))
@@ -284,6 +290,9 @@ func TestExternalRenderPrivacy(t *testing.T) {
 				t.Errorf("%s에 금지 패턴 %s: %q", name, re, out[max(0, loc[0]-20):min(len(out), loc[1]+20)])
 			}
 		}
+	}
+	if !strings.Contains(Document(r, day), "other") || r.Summary.Operational.HookDeniedByReason["other"] != hookSurge+1 {
+		t.Fatalf("hook 사유는 other로 묶여 문서에 나와야 함: %+v", r.Summary.Operational)
 	}
 	if !strings.Contains(Document(r, day), "반증 조건") || !strings.Contains(Document(r, day), "skills/cos/SKILL.md") || !strings.Contains(Document(r, day), "- [ ] ") {
 		t.Fatal("문서에 반증 조건·대상 파일·체크리스트가 있어야 함")
