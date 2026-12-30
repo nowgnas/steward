@@ -231,6 +231,117 @@ func TestScanCodex(t *testing.T) {
 	assertNoLeak(t, s, root, cwd)
 }
 
+// TestScanCodexDedup은 Codex 발화 중복 제거가 발화 단위인지 본다: 형식이 섞인 세션은 response_item만 있는 발화도 세고,
+// user_message가 기간 밖·noise뿐이어도 기간 안 response_item을 세며, 같은 발화의 두 줄은 한 번, 사용자가 같은 말을
+// 두 번 하면 두 번 센다.
+func TestScanCodexDedup(t *testing.T) {
+	cwd := "/work/proj"
+	meta := jsonLine(t, map[string]any{"timestamp": ts(0), "type": "session_meta", "payload": map[string]any{"id": sessionID, "cwd": cwd}})
+	item := func(at, text string) string {
+		return jsonLine(t, map[string]any{"timestamp": at, "type": "response_item", "payload": map[string]any{"type": "message", "role": "user",
+			"content": []any{map[string]any{"type": "input_text", "text": text}}}})
+	}
+	event := func(at, text string) string {
+		return jsonLine(t, map[string]any{"timestamp": at, "type": "event_msg", "payload": map[string]any{"type": "user_message", "message": text}})
+	}
+	ms := time.Millisecond
+	cases := map[string]struct {
+		body     string
+		messages int
+		kinds    retro.KindCounts
+	}{
+		"섞인 형식": {
+			body: item(ts(time.Hour), "그게 아니야") +
+				item(ts(2*time.Hour), "다시 해줘") + event(ts(2*time.Hour+ms), "다시   해줘\n"),
+			messages: 2, kinds: retro.KindCounts{Redo: 1, Reject: 1},
+		},
+		"user_message가 기간 밖·noise뿐": {
+			body: event(from.Add(-time.Hour).Format(time.RFC3339Nano), "옛날 발화") +
+				event(ts(time.Hour), "<environment_context>x</environment_context>") +
+				item(ts(2*time.Hour), "this is wrong"),
+			messages: 1, kinds: retro.KindCounts{Wrong: 1},
+		},
+		"정상 중복(두 줄)": {
+			body: item(ts(time.Hour), "다시 해줘") + event(ts(time.Hour+ms), "다시 해줘") +
+				event(ts(2*time.Hour), "this is wrong") + item(ts(2*time.Hour+ms), "this is wrong"),
+			messages: 2, kinds: retro.KindCounts{Redo: 1, Wrong: 1},
+		},
+		"같은 말 두 번": {
+			body: item(ts(time.Hour), "다시 해줘") + event(ts(time.Hour+ms), "다시 해줘") +
+				item(ts(time.Hour+2*time.Second), "다시 해줘") + event(ts(time.Hour+2*time.Second+ms), "다시 해줘") +
+				item(ts(3*time.Hour), "다시 해줘"),
+			messages: 3, kinds: retro.KindCounts{Redo: 3},
+		},
+		"반복 발화(순서 보존 1:1)": {
+			body: event(ts(time.Hour), "다시 해줘") + item(ts(time.Hour+4*time.Second), "다시 해줘") +
+				event(ts(time.Hour+5*time.Second), "다시 해줘") + item(ts(time.Hour+6*time.Second), "다시 해줘"),
+			messages: 2, kinds: retro.KindCounts{Redo: 2},
+		},
+		"기간 경계에 걸친 한 발화": {
+			body:     event(from.Add(-ms).Format(time.RFC3339Nano), "다시 해줘") + item(ts(ms), "다시 해줘") + item(ts(time.Hour), "this is wrong"),
+			messages: 1, kinds: retro.KindCounts{Wrong: 1},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := realTemp(t)
+			writeFile(t, filepath.Join(root, "2026/12/20", "rollout.jsonl"), meta+c.body)
+			f := &fakeResolver{repos: map[string]string{cwd: allowedRepo}}
+			s := scan(t, "", root, []string{allowedRepo}, f.resolve)
+			if s.SessionsMatched != 1 || s.Messages != c.messages || s.Kinds != c.kinds {
+				t.Fatalf("집계 = %+v", s)
+			}
+			assertNoLeak(t, s, root, cwd)
+		})
+	}
+}
+
+// TestCodexDedupLongSession은 같은 문구가 많은 긴 세션에서 짝을 순서대로 1:1로 맞추고, 창 밖 발화는 두지 않으며,
+// 끝난 ctx면 부분 집계 없이 오류인지 본다.
+func TestCodexDedupLongSession(t *testing.T) {
+	const n = 50000
+	d := newCodexDedup(from, to)
+	at := func(i int, off time.Duration) string { return ts(time.Duration(i)*3*time.Second + off) }
+	for i := 0; i < n; i++ { // 3초 간격으로 같은 말: event 다음 1초 뒤 item(2초 뒤 다음 event가 더 가까워도 앞 event와 짝)
+		d.add(true, "다시 해줘", at(i, 0))
+		d.add(false, "다시 해줘", at(i, time.Second))
+	}
+	for i := 0; i < 10; i++ { // 짝 없는 item만 반복
+		d.add(false, "this is wrong", at(i, 0))
+	}
+	d.add(true, "기간 훨씬 앞", from.Add(-codexPairWindow-time.Millisecond).Format(time.RFC3339Nano))
+	d.add(false, "기간 훨씬 뒤", to.Add(codexPairWindow).Format(time.RFC3339Nano))
+	d.add(true, "창 안 기간 앞", from.Add(-codexPairWindow).Format(time.RFC3339Nano))
+	if len(d.byKey) != 3 {
+		t.Fatalf("창 밖 발화는 두지 않아야 함: 키 %d개", len(d.byKey))
+	}
+	c, err := d.counts(context.Background())
+	if err != nil || c.Messages != n+10 || c.Kinds.Redo != n || c.Kinds.Wrong != 10 {
+		t.Fatalf("긴 세션 = %+v, %v", c, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if c, err := d.counts(ctx); !errors.Is(err, context.Canceled) || c.Messages != 0 || len(c.ByCategory) != 0 {
+		t.Fatalf("끝난 ctx = %+v, %v", c, err)
+	}
+}
+
+// TestScanClaudeCwdOutsidePeriod는 Claude 세션의 cwd가 기간 밖 발화·메타 레코드에서만 달라도 세션을 빼는지(fail-closed) 본다.
+func TestScanClaudeCwdOutsidePeriod(t *testing.T) {
+	root := realTemp(t)
+	in := claudeUser(t, "/w/allowed", ts(time.Hour), "wrong")
+	writeFile(t, filepath.Join(root, "outside", "s.jsonl"), in+claudeUser(t, "/w/company", ts(-time.Hour), "다시 해"))
+	writeFile(t, filepath.Join(root, "meta", "s.jsonl"), in+jsonLine(t, map[string]any{"type": "user", "isMeta": true, "cwd": "/w/company",
+		"timestamp": ts(2 * time.Hour), "message": map[string]any{"role": "user", "content": "x"}}))
+	writeFile(t, filepath.Join(root, "assistant", "s.jsonl"), in+claudeAssistant(t, "/w/none", ts(2*time.Hour), "ok"))
+	f := &fakeResolver{repos: map[string]string{"/w/allowed": allowedRepo, "/w/company": "github.com/acme-corp/internal"}}
+	s := scan(t, root, "", []string{allowedRepo}, f.resolve)
+	if s.SessionsScanned != 3 || s.SessionsMatched != 0 || s.SessionsExcluded != 3 || s.Messages != 0 || len(s.ByRepo) != 0 {
+		t.Fatalf("기간 밖·메타 cwd가 다르면 제외 = %+v", s)
+	}
+}
+
 // TestScanFailClosed는 allowedRepos가 비었거나, cwd가 없거나, 확인하지 못하거나, 허용 목록 밖·github.com 밖이거나,
 // 한 세션의 cwd가 서로 다른 저장소면 빼는지 본다.
 func TestScanFailClosed(t *testing.T) {

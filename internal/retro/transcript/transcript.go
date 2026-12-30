@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -209,6 +210,10 @@ func newTally() tally { return tally{counts: retro.TranscriptCounts{ByCategory: 
 
 func (t *tally) add(text string) {
 	kinds, category := classify(text)
+	t.addClassified(kinds, category)
+}
+
+func (t *tally) addClassified(kinds []string, category string) {
 	t.counts.Messages++
 	for _, k := range kinds {
 		switch k {
@@ -280,17 +285,15 @@ func readSession(ctx context.Context, path string, walked fs.FileInfo, cli strin
 		}
 		s.counts = t.counts
 	case config.CLICodex:
-		// 최근 rollout은 같은 발화를 event_msg(user_message)와 response_item(role user) 두 줄로 남긴다. user_message가
-		// 하나라도 있으면 그것만 세고, 없으면(예전 형식) response_item을 센다(같은 발화를 두 번 세지 않음).
-		events, items := newTally(), newTally()
-		sawEvent := false
-		if err := eachLine(ctx, f, MaxLineBytes, func(line []byte) { codexLine(line, &s, &events, &items, &sawEvent, inPeriod) }); err != nil && ctx.Err() != nil {
+		d := newCodexDedup(from, to)
+		if err := eachLine(ctx, f, MaxLineBytes, func(line []byte) { codexLine(line, &s, &d) }); err != nil && ctx.Err() != nil {
 			return session{}, err
 		}
-		s.counts = items.counts
-		if sawEvent {
-			s.counts = events.counts
+		counts, err := d.counts(ctx)
+		if err != nil {
+			return session{}, err
 		}
+		s.counts = counts
 	}
 	return s, nil
 }
@@ -354,8 +357,8 @@ type codexRecord struct {
 }
 
 // codexLine은 Codex 한 줄을 처리한다. cwd는 session_meta·turn_context에서, 발화는 event_msg user_message와
-// response_item message(role user)에서 읽는다. assistant·developer·system·도구 출력은 무시한다.
-func codexLine(line []byte, s *session, events, items *tally, sawEvent *bool, inPeriod func(string) bool) {
+// response_item message(role user)에서 읽어 d에 모은다. assistant·developer·system·도구 출력은 무시한다.
+func codexLine(line []byte, s *session, d *codexDedup) {
 	var r codexRecord
 	if json.Unmarshal(line, &r) != nil || r.Payload == nil {
 		return
@@ -370,22 +373,119 @@ func codexLine(line []byte, s *session, events, items *tally, sawEvent *bool, in
 	case r.Type == "turn_context":
 		s.addCwd(p.Cwd)
 	case r.Type == "event_msg" && p.Type == "user_message":
-		*sawEvent = true
 		var text string
-		if json.Unmarshal(p.Message, &text) != nil || !inPeriod(r.Timestamp) {
-			return
-		}
-		if text = strings.TrimSpace(text); text != "" && !isNoise(text) {
-			events.add(text)
+		if json.Unmarshal(p.Message, &text) == nil {
+			d.add(true, strings.TrimSpace(text), r.Timestamp)
 		}
 	case r.Type == "response_item" && p.Type == "message" && p.Role == "user":
-		if !inPeriod(r.Timestamp) {
-			return
+		d.add(false, contentText(p.Content, "input_text", "text"), r.Timestamp)
+	}
+}
+
+// codexPairWindow는 같은 발화의 event_msg와 response_item 타임스탬프가 벌어질 수 있는 최대 간격이다.
+const codexPairWindow = 5 * time.Second
+
+// codexCancelEvery는 짝 맞추기 중 ctx를 확인하는 간격(발화 수)이다.
+const codexCancelEvery = 1024
+
+// codexDedup은 Codex 세션 하나의 사용자 발화를 모아 중복을 뺀다. 최근 rollout은 같은 발화를 event_msg(user_message)와
+// response_item(role user) 두 줄로 남기고, 예전 rollout은 response_item만 남긴다(한 세션 안에 섞일 수 있음).
+// 원문은 남기지 않고 공백을 정리한 내용의 해시별로 타임스탬프·분류 결과만 둔다. 기간 경계의 짝 맞추기에 필요한
+// [from-codexPairWindow, to+codexPairWindow) 밖의 발화는 두지 않는다.
+type codexDedup struct {
+	from, to time.Time
+	byKey    map[[sha256.Size]byte]*codexPair
+}
+
+func newCodexDedup(from, to time.Time) codexDedup {
+	return codexDedup{from: from, to: to, byKey: map[[sha256.Size]byte]*codexPair{}}
+}
+
+// codexPair는 같은 내용의 event_msg·response_item 발화다.
+type codexPair struct {
+	events, items []codexUtterance
+}
+
+type codexUtterance struct {
+	at       time.Time
+	inPeriod bool
+	kinds    []string
+	category string
+}
+
+// add는 타임스탬프를 읽을 수 있는 non-noise 발화를 event(isEvent) 또는 item으로 둔다. 기간 밖(창 안) 발화는 짝을
+// 맞추는 데만 쓰고 분류·집계하지 않는다.
+func (d *codexDedup) add(isEvent bool, text, ts string) {
+	if text == "" || isNoise(text) {
+		return
+	}
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil || at.Before(d.from.Add(-codexPairWindow)) || !at.Before(d.to.Add(codexPairWindow)) {
+		return
+	}
+	text = strings.Join(strings.Fields(text), " ") // 두 줄의 공백 차이로 짝·분류가 갈리지 않게 한다.
+	u := codexUtterance{at: at, inPeriod: !at.Before(d.from) && at.Before(d.to)}
+	if u.inPeriod {
+		u.kinds, u.category = classify(text)
+	}
+	key := sha256.Sum256([]byte(text))
+	p := d.byKey[key]
+	if p == nil {
+		p = &codexPair{}
+		d.byKey[key] = p
+	}
+	if isEvent {
+		p.events = append(p.events, u)
+	} else {
+		p.items = append(p.items, u)
+	}
+}
+
+// counts는 기간 안 event_msg 발화를 모두 세고, 기간 안 response_item 발화는 짝이 없을 때만 센다. 짝은 같은 내용끼리
+// 시간 순으로 1:1로 맞춘다: item마다 아직 쓰지 않은 event 중 시간 차가 codexPairWindow 이하인 가장 이른 것과
+// 짝짓는다(순서를 보존하므로 같은 말을 여러 번 해도 발화 수대로 셈). ctx가 끝나면 부분 집계 없이 오류다.
+func (d *codexDedup) counts(ctx context.Context) (retro.TranscriptCounts, error) {
+	t := newTally()
+	steps := 0
+	tick := func() error {
+		if steps++; steps%codexCancelEvery == 0 {
+			return ctx.Err()
 		}
-		if text := contentText(p.Content, "input_text", "text"); text != "" && !isNoise(text) {
-			items.add(text)
+		return nil
+	}
+	byAt := func(a, b codexUtterance) int { return a.at.Compare(b.at) }
+	for _, p := range d.byKey {
+		slices.SortStableFunc(p.events, byAt)
+		slices.SortStableFunc(p.items, byAt)
+		for _, e := range p.events {
+			if err := tick(); err != nil {
+				return retro.TranscriptCounts{}, err
+			}
+			if e.inPeriod {
+				t.addClassified(e.kinds, e.category)
+			}
+		}
+		next := 0 // 아직 쓰지 않은 가장 이른 event
+		for _, it := range p.items {
+			if err := tick(); err != nil {
+				return retro.TranscriptCounts{}, err
+			}
+			for next < len(p.events) && p.events[next].at.Before(it.at.Add(-codexPairWindow)) {
+				next++ // 이후 item과도 창 밖이다(item이 시간 순).
+			}
+			if next < len(p.events) && !p.events[next].at.After(it.at.Add(codexPairWindow)) {
+				next++
+				continue
+			}
+			if it.inPeriod {
+				t.addClassified(it.kinds, it.category)
+			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return retro.TranscriptCounts{}, err
+	}
+	return t.counts, nil
 }
 
 // contentText는 content가 문자열이면 그 값, 블록 배열이면 types에 든 블록의 text를 이은 값이다(tool_result 등 제외).
