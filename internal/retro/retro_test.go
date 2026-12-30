@@ -456,6 +456,7 @@ func TestMustFixExpiry(t *testing.T) {
 			saved(3, "must fix 1 · improve 0"), upd(4, "review"), upd(5, "running")}, 2, 1, 1},
 		{"읽지 못하는 detail은 만료하지 않음", []state.Event{added, saved(1, "must fix 1 · improve 0"), saved(2, "garbled"), upd(3, "review"), upd(4, "running")}, 1, 1, 1},
 		{"같은 결과 연속 저장은 한 번", []state.Event{added, saved(1, "must fix 2 · improve 1"), saved(2, "must fix 2 · improve 1"), saved(3, "must fix 2 · improve 1")}, 1, 0, 0},
+		{"running 중 같은 상태 업데이트는 재시작이 아님", []state.Event{added, saved(1, "must fix 2 · improve 1"), upd(2, "running"), saved(3, "must fix 2 · improve 1")}, 1, 0, 0},
 		{"결과가 다르면 따로 셈", []state.Event{added, saved(1, "must fix 2 · improve 1"), saved(2, "must fix 1 · improve 1")}, 2, 0, 0},
 		{"재작업 뒤 같은 결과는 새 리뷰", []state.Event{added, saved(1, "must fix 1 · improve 0"), upd(2, "review"), upd(3, "running"), saved(4, "must fix 1 · improve 0")}, 2, 1, 1},
 		{"기간 앞 저장의 중복은 기간 안에서도 세지 않음", []state.Event{ev(-10, state.EventWorkerAdded, "job", withStatus("running")), ev(-5, state.EventReviewSaved, "job", withDetail("must fix 1 · improve 0")), saved(1, "must fix 1 · improve 0")}, 0, 0, 0},

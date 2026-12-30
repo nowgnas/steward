@@ -214,7 +214,11 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 			prev := status[key]
 			switch e.Status {
 			case "running":
-				delete(lastMustFix, key)
+				// 작업이 실제로 다시 시작될 때만 같은 결과 중복 제거를 푼다. 이미 running인 상태의 같은 상태 업데이트는
+				// 재시작이 아니므로 그 뒤 같은 리뷰 재저장을 다시 세지 않는다.
+				if prev != "running" {
+					delete(lastMustFix, key)
+				}
 				if prev == "review" || prev == "reviewing" || prev == "done" {
 					lastRework[key] = -1
 					if counted {
