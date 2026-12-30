@@ -38,6 +38,8 @@ flowchart TD
 | `steward-open` | (zsh) 관리 세션·대시보드·워커를 새 터미널 탭으로 여는 도우미. 터미널은 설정 `terminal`(기본 macOS Terminal.app)을 따름. 설정 `projects`가 있으면 등록된 프로젝트 루트와 메모 폴더를 관리 세션 `claude --add-dir`로 더함. `install.sh`가 함께 설치 |
 | `steward review record\|check\|format` | 구현 모델 기록, 리뷰 모델이 다른 계열·동급 이상인지 확인(등급표), 리뷰 결과를 두 묶음으로 정리 |
 | `steward review risk` | 워커 worktree 변경의 위험도(낮음·보통·높음)와 근거를 규모·테스트 변경·민감 경로 규칙으로 표시(표시만, 자동 머지 없음) |
+| `steward worker feedback` | 사용자가 재지시·불수용·오작업을 지적한 것을 `user_feedback` 이벤트로 기록(자유 텍스트 없음, 기록 실패 시 1). [`docs/retro.md`](docs/retro.md) |
+| `steward retro` | 재지시·불수용·오작업 신호를 explicit·inferred·운영 지표로 분류하고 원인 후보(관측 근거·반증 조건·개선 제안)를 표시. 기본 읽기 전용, `--dry-run` 미리보기, `--create-pr --repo`는 설정 `retro`를 통과한 저장소에만 개선안 Draft PR(머지 없음). [`docs/retro.md`](docs/retro.md) |
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·에이전트 리뷰·사람 리뷰·막힘·완료) 기록·조회, 동시 워커 상한 적용, 오래된 워커 목록 |
 | `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
 | `steward repos` | 최근 작업한 저장소 목록. 관리 세션이 새 작업의 저장소를 고르게 할 때 후보로 씀 |
@@ -332,9 +334,11 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 | `worker_run_started`, `worker_run_completed`, `worker_run_failed` | `worker run` 시작·종료(프로세스 종료 코드 0이면 completed, 그 밖은 failed. `detail`에 종료 코드와 헤드리스 실행의 작업 결과: `exit code 0 · result missing`). completed는 작업 완료가 아닙니다 |
 | `cli_limited`, `cli_recovered` | `route report`, `worker run`의 한도 감지·쿨다운 해제 |
 | `review_recorded`, `review_passed`, `review_failed`, `review_unknown` | `review record`·`check` |
+| `user_feedback` | `worker feedback`(`kind`: redo·reject·wrong, `detail`: `category <값>`) |
 | `notify_sent`, `notify_failed` | Slack 알림 결과 |
 
 - 메타데이터(slug·CLI·상태·짧은 요약)만 씁니다. 소스 코드, 워커 출력(한도 감지 줄 포함), 토큰, 로컬 경로는 넣지 않습니다.
+- 워커 관련 이벤트에는 워커 저장소 `origin`을 정규화한 `repo`(`host/owner/repo`, 예: `github.com/owner/repo`)를 붙입니다(github.com이면 owner·repo를 소문자로). 원격이 없으면 비우고, 로컬 경로로 대신하지 않습니다. 선택 필드라 이전 로그와 호환됩니다. `steward retro`가 저장소별 집계에 씁니다.
 - 이벤트 기록에 실패해도 경고만 내고 명령 결과는 바꾸지 않습니다.
 - 읽을 때 해석할 수 없는 줄은 건너뜁니다. 1MB를 넘으면 `events.jsonl.1`로 돌리고(한 세대만 남김) 새로 씁니다.
 
@@ -843,6 +847,19 @@ steward harness check --json   # version, files[](path, kind, checked, skipped?)
 - 날짜가 붙은 옛 이력이나 규칙끼리의 뜻 충돌처럼 판단이 필요한 것은 보지 않습니다.
 - 명령 표는 `cmd/steward/harness_cmd.go`에 있고, 실제 명령의 플래그 정의와 다르면 테스트가 실패합니다. 저장소의 `skills/cos`·`routing.md`·`README.md`가 경고 없이 통과하는지도 테스트로 확인합니다.
 
+### retro (재지시·불수용·오작업 회고)
+
+```sh
+steward worker feedback fix-login --kind redo --category spec   # 사용자가 지적하면 관리 세션이 기록
+steward retro --since 14d                                       # 한국어 리포트(읽기 전용)
+steward retro --dry-run --repo ~/src/steward                    # 개선안 PR 미리보기
+steward retro --create-pr --repo ~/src/steward                  # 정책 통과 + minCount 이상이면 Draft PR
+```
+
+- 설정 `retro`(`enabled`·`allowedRepos`·`minCount`)가 기본 꺼짐입니다. `allowedRepos`는 `github.com/owner/repo` 같은 정확한 github.com 식별자만 받습니다(glob·경로·다른 host 불가, owner·repo는 소문자로 비교).
+- PR에는 집계·원인 후보·개선 제안·반증 조건만 넣고 slug·경로·원문은 넣지 않습니다. 정책 차단은 종료 코드 5, `minCount` 미달·중복 PR은 건너뛰고 0입니다.
+- 분류 규칙, 안전장치, 주기 실행(crontab·systemd timer) 예시는 [`docs/retro.md`](docs/retro.md)에 있습니다.
+
 ## 개발
 
 ```sh
@@ -906,6 +923,8 @@ internal/notify/    선택적 Slack 알림(허용 저장소·중복 방지)
 internal/worktree/  worktree 생성·목록·정리
 internal/harness/   하네스 지시 점검(harness check: 없는 명령·플래그·설정 키)
 internal/project/   등록된 프로젝트의 관리 세션 작업 폴더(launch-args)와 접근 계층 진단(project doctor)
+internal/retro/     재지시·불수용·오작업 신호 분류·원인 매핑·정책 검사·개선안 PR(steward retro)
+internal/repoid/    원격 URL을 정규화 식별자(host/owner/repo)로 바꾸기
 e2e/                장애 주입(make e2e)·정책 우회(make e2e-live) 시나리오
 cmd/steward-bench/  평가 벤치마크 러너(steward 본체와 따로 빌드)
 internal/bench/     벤치마크 과제·작업 폴더·채점·요약

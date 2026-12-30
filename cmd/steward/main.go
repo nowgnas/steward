@@ -19,6 +19,7 @@ import (
 	"github.com/nowgnas/steward/internal/hook"
 	"github.com/nowgnas/steward/internal/notify"
 	"github.com/nowgnas/steward/internal/project"
+	"github.com/nowgnas/steward/internal/retro"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/status"
@@ -35,6 +36,7 @@ const (
 	exitNoCLI        = 3 // route --live: 후보 CLI가 모두 쿨다운
 	exitUnknownModel = 4 // review check: 등급표에 없는 모델이 있어 판단 불가
 	exitCheckFail    = 5 // review check: 등급 미달·같은 계열
+	exitPolicy       = 5 // retro --create-pr: 정책 차단(retro.enabled·allowedRepos)
 )
 
 const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
@@ -69,6 +71,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             에이전트 리뷰는 알리지 않음)
   steward worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]
                                             --note에 경로·비밀을 넣지 마세요
+  steward worker feedback <slug> --kind <redo|reject|wrong> [--category <spec|verify|scope|style|other>] [--repo <경로>] [--json]
+                                            사용자가 재지시·불수용·오작업을 지적한 것을 기록(자유 텍스트 없음, 기록 실패 시 1).
+                                            저장소는 워커 기록에서, worker remove 뒤에는 --repo로 지정
   steward worker list [--json]              워커 기록 목록
   steward worker stale [--idle <기간>] [--json]
                                             완료됐거나 오래 갱신되지 않은 워커 목록(종료는 하지 않음)
@@ -99,6 +104,12 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward wt list [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
+  steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--dry-run] [--create-pr --repo <경로>]
+                                            재지시·불수용·오작업 신호(explicit·inferred·운영 지표)와 원인 후보를 분석(기본 읽기 전용,
+                                            날짜는 YYYY-MM-DD(KST) 또는 RFC3339). --output: 로컬 파일 저장, --dry-run: PR 미리보기.
+                                            --create-pr: 설정 retro(enabled·allowedRepos 정확 일치)를 통과하고 minCount 이상일 때만
+                                            개선안 Draft PR 생성(정책 차단 5, 미달·중복은 건너뛰고 0, 머지 없음).
+                                            --min-count: 1 이상, 설정 retro.minCount보다 높일 때만 효과(낮출 수 없음)
   steward status [--watch|-w [--interval <기간>] [--all]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
   steward repos [--limit <N>] [--json]
                                             확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
@@ -125,7 +136,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward help
 
 종료 코드: 0 성공, 1 실행 오류, 2 사용법 오류, 3 사용 가능한 CLI 없음(route --live),
-          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check, handoff check 충돌, worker doctor·project doctor 막는 항목)
+          4 판단 불가(review check: 등급표에 없는 모델), 5 검사 불통과(review check, handoff check 충돌, worker doctor·project doctor 막는 항목, retro --create-pr 정책 차단)
 `
 
 type app struct {
@@ -164,6 +175,8 @@ type app struct {
 	openIDE func(ide status.IDE, path string) error
 	// appendEvent는 실패하면 명령도 실패해야 하는 이벤트(review dismiss)를 기록한다(nil이면 상태 폴더에 기록).
 	appendEvent func(state.Event) error
+	// retroRunner는 retro·worker feedback의 git·gh 실행기다(nil이면 PATH의 git·gh).
+	retroRunner retro.Runner
 }
 
 func (a app) clock() time.Time {
@@ -202,6 +215,8 @@ func (a app) run(args []string) int {
 		return a.runHarness(args[1:])
 	case "report":
 		return a.runReport(args[1:])
+	case "retro":
+		return a.runRetro(args[1:])
 	case "status":
 		return a.runStatus(args[1:])
 	case "repos":
@@ -690,11 +705,12 @@ func (a app) wtClean(ctx context.Context, m *worktree.Manager, opts worktree.Cle
 	}
 	if apply {
 		if cfg, err := config.Load(); err == nil {
+			repo := a.repoIDOf(m.MainRoot())
 			for _, it := range rep.Items {
 				if !it.EventDone || it.Action == worktree.ActionSkip || !strings.HasPrefix(it.Branch, worktree.BranchPrefix) {
 					continue
 				}
-				a.recordEvent(cfg, state.Event{Type: state.EventWorktreeCleaned, Slug: strings.TrimPrefix(it.Branch, worktree.BranchPrefix), Detail: it.ReasonCode})
+				a.recordEvent(cfg, state.Event{Type: state.EventWorktreeCleaned, Slug: strings.TrimPrefix(it.Branch, worktree.BranchPrefix), Detail: it.ReasonCode, Repo: repo})
 			}
 		}
 	}

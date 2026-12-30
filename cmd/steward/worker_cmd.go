@@ -17,7 +17,7 @@ import (
 	"github.com/nowgnas/steward/internal/worktree"
 )
 
-const workerUsage = "사용법: steward worker <run|start|add|update|list|stale|remove|doctor> (steward help 참고)"
+const workerUsage = "사용법: steward worker <run|start|add|update|intervene|feedback|list|stale|remove|doctor> (steward help 참고)"
 
 func (a app) runWorker(args []string) int {
 	if len(args) == 0 {
@@ -26,6 +26,8 @@ func (a app) runWorker(args []string) int {
 	switch args[0] {
 	case "intervene":
 		return a.workerIntervene(args[1:])
+	case "feedback":
+		return a.workerFeedback(args[1:])
 	case "run":
 		return a.runWorkerRun(args[1:])
 	case "start":
@@ -412,13 +414,20 @@ func (a app) workerRemove(args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	repoRoot := ""
 	err = state.Open(cfg.StateDir).UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
+		for _, w := range cur {
+			if w.Slug == rest[0] {
+				repoRoot = w.RepoRoot
+			}
+		}
 		return worker.Remove(cur, rest[0], *force)
 	})
 	if err != nil {
 		return a.workerFail(err)
 	}
-	a.recordEvent(cfg, state.Event{Type: state.EventWorkerRemoved, Slug: rest[0]})
+	// 지운 뒤에는 워커 기록으로 저장소를 찾을 수 없으므로 지우기 전 기록의 저장소로 귀속한다.
+	a.recordEvent(cfg, state.Event{Type: state.EventWorkerRemoved, Slug: rest[0], Repo: a.repoIDOf(repoRoot)})
 	fmt.Fprintf(a.stdout, "워커 기록 %s를 지웠습니다(worktree·세션은 그대로입니다)\n", rest[0])
 	return exitOK
 }

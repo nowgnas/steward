@@ -324,6 +324,27 @@ func Env(base []string) []string {
 	return append(env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 }
 
+// remoteKeptEnv는 RemoteEnv가 남기는 부모 환경 변수다. 원격 전송의 인증(ssh·askpass)은 사용자 자신의
+// 환경이라 워커가 바꿀 수 없으므로 그대로 둔다.
+var remoteKeptEnv = map[string]bool{
+	"GIT_SSH": true, "GIT_SSH_COMMAND": true, "GIT_ASKPASS": true, "SSH_ASKPASS": true, "GIT_PROXY_COMMAND": true,
+}
+
+// RemoteEnv는 원격 전송이 필요한 git(fetch·push·ls-remote)을 위한 환경이다. Env처럼 저장소를 바꾸거나 프로그램을
+// 실행하는 변수를 빼되, 전송은 https·http·ssh만 허용한다(GIT_ALLOW_PROTOCOL은 저장소 설정의 protocol.*.allow보다
+// 우선하므로 insteadOf로 ext::·file:// 같은 전송으로 바꾸는 우회를 막는다).
+func RemoteEnv(base []string) []string {
+	var env []string
+	for _, kv := range base {
+		key, _, _ := strings.Cut(kv, "=")
+		if removedEnv[key] && !remoteKeptEnv[key] {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "GIT_ALLOW_PROTOCOL=https:http:ssh", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+}
+
 // Argv는 실행할 전체 인자(gitExe 제외)다: -C… 전역 옵션 하위 명령 고정 옵션 사용자 인자.
 func Argv(ctx context.Context, gitExe string, r Request, env []string) ([]string, error) {
 	global, err := GlobalArgs(ctx, gitExe, r.Dirs, env)

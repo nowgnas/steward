@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -980,6 +981,49 @@ func TestValidateWtCleanDisposable(t *testing.T) {
 	for _, bad := range [][]string{{""}, {" build"}, {"a/b"}, {"a\\b"}, {"*"}, {"**"}, {"[x"}} {
 		if err := ValidateWtCleanDisposable(bad); err == nil {
 			t.Errorf("%q는 거부해야 함", bad)
+		}
+	}
+}
+
+// TestLoadRetroSettings는 retro 설정의 기본값(꺼짐·minCount 3)과, allowedRepos가 정확한 host/owner/repo만 받는지 본다.
+func TestLoadRetroSettings(t *testing.T) {
+	home := t.TempDir()
+	setEnv(t, home)
+	writeConfig(t, `{}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Retro.Enabled || len(cfg.Retro.AllowedRepos) != 0 || cfg.Retro.MinCount != DefaultRetroMinCount {
+		t.Fatalf("기본값 = %+v", cfg.Retro)
+	}
+	writeConfig(t, `{"retro": {"enabled": true, "allowedRepos": ["github.com/nowgnas/steward", "github.com/Me/My_Repo"], "minCount": 5}}`)
+	if cfg, err = Load(); err != nil || !cfg.Retro.Enabled || cfg.Retro.MinCount != 5 || !slices.Equal(cfg.Retro.AllowedRepos, []string{"github.com/nowgnas/steward", "github.com/me/my_repo"}) {
+		t.Fatalf("설정(github.com owner/repo는 소문자로 저장) = %+v %v", cfg.Retro, err)
+	}
+	bad := []string{
+		`{"retro": {"allowedRepos": ["github.com/nowgnas/*"]}}`,
+		`{"retro": {"allowedRepos": ["github.com/nowgnas/ste?ard"]}}`,
+		`{"retro": {"allowedRepos": ["github.com/[ab]/x"]}}`,
+		`{"retro": {"allowedRepos": ["/home/me/steward"]}}`,
+		`{"retro": {"allowedRepos": ["~/src/steward"]}}`,
+		`{"retro": {"allowedRepos": ["./steward"]}}`,
+		`{"retro": {"allowedRepos": ["https://github.com/nowgnas/steward"]}}`,
+		`{"retro": {"allowedRepos": ["git@github.com:nowgnas/steward.git"]}}`,
+		`{"retro": {"allowedRepos": ["github.com/nowgnas"]}}`,
+		`{"retro": {"allowedRepos": ["GitHub.com/nowgnas/steward"]}}`,
+		`{"retro": {"allowedRepos": [" "]}}`,
+		`{"retro": {"allowedRepos": ["github.com/a/b", "github.com/a/b"]}}`,
+		`{"retro": {"allowedRepos": ["github.com/a/b", "github.com/A/B"]}}`,
+		`{"retro": {"allowedRepos": ["git.example.com/me/x"]}}`,
+		`{"retro": {"allowedRepos": ["gitlab.com/me/proj"]}}`,
+		`{"retro": {"minCount": -1}}`,
+		`{"retro": {"bogus": true}}`,
+	}
+	for _, body := range bad {
+		writeConfig(t, body)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s는 설정 오류여야 함", body)
 		}
 	}
 }

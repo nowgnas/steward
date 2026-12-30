@@ -347,3 +347,31 @@ func TestDurationPresence(t *testing.T) {
 		t.Fatal(events)
 	}
 }
+
+// TestEventRepoBackwardCompatible는 repo 필드가 선택 필드라 이전 이벤트 줄을 그대로 읽고, 빈 값은 줄에 쓰지 않는지 본다.
+func TestEventRepoBackwardCompatible(t *testing.T) {
+	s := Open(t.TempDir())
+	legacy := `{"version":1,"at":"2026-12-21T05:00:00Z","type":"worker_added","slug":"old","status":"running"}` + "\n"
+	if err := os.WriteFile(filepath.Join(s.Dir(), eventsFile), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
+	if err := s.AppendEvent(Event{At: at, Type: EventUserFeedback, Slug: "new", Kind: "redo", Detail: "category spec", Repo: "github.com/me/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendEvent(Event{At: at, Type: EventWorkerUpdated, Slug: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListEvents(0)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("이벤트 = %+v %v", got, err)
+	}
+	if got[0].Repo != "" || got[1].Repo != "github.com/me/x" || got[1].Type != "user_feedback" {
+		t.Fatalf("repo = %+v", got)
+	}
+	data, _ := os.ReadFile(filepath.Join(s.Dir(), eventsFile))
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if !strings.Contains(lines[1], `"repo":"github.com/me/x"`) || strings.Contains(lines[2], `"repo"`) {
+		t.Fatalf("줄 = %q", lines)
+	}
+}
