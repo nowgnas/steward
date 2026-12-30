@@ -68,7 +68,7 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 
 ## 자동 패치: `steward retro --patch`
 
-개선안 문서 대신, 원인 후보의 **변경 대상 파일**을 로컬 CLI(`claude`)로 직접 고친 **Draft PR**을 만듭니다. 기본은 미리보기이고, 명시 플래그(`--patch --create-pr --repo`)를 줄 때만 실행합니다. **자동 머지는 하지 않습니다**(`gh pr merge`를 부르는 코드가 없고 테스트로 확인).
+개선안 문서 대신, 원인 후보의 **변경 대상 파일**을 로컬 CLI(`claude`)로 직접 고친 **Draft PR**을 만듭니다. `--patch --dry-run`은 미리보기이고, 명시 플래그(`--patch --create-pr --repo`)를 줄 때만 CLI를 실행합니다(`--patch` 단독은 사용법 오류). **자동 머지는 하지 않습니다**(`gh pr merge`를 부르는 코드가 없고 테스트로 확인).
 
 ```sh
 steward retro --patch --dry-run --repo ~/src/steward    # 계획만 보임(로컬 CLI·원격 접근 없음)
@@ -76,12 +76,12 @@ steward retro --patch --create-pr --repo ~/src/steward  # 정책·minCount·대�
 steward retro --patch                                   # 사용법 오류(종료 코드 2): --dry-run 또는 --create-pr 필요
 ```
 
-- **`--patch --dry-run`:** 정책 검사(로컬 git만 사용) 뒤 패치 대상 원인 후보, 허용 파일 범위, 브랜치(`retro/patch-YYYY-MM-DD`), CLI에 줄 프롬프트를 보이고 끝냅니다. 정책이 막혀도 0입니다. `--json`은 `plan`(`causes`·`targets`·`allowed`)·`prompt`·`maxFiles`를 담습니다.
-- **`--patch --create-pr --repo`:** 정책이 막히면 5, 귀속 신호가 `minCount` 미만이면 건너뜀(0), 대상 파일이 있는 원인 후보가 없으면(`unattributed`뿐) **CLI를 실행하지 않고** 건너뜀(`skipped_no_targets`, `skipped: true`, 0). 그 밖에는 아래 순서로 진행합니다.
+- **`--patch --dry-run`:** 정책 검사(로컬 git만 사용) 뒤 패치 대상 원인 후보, 허용 파일 범위, 브랜치(`retro/patch-YYYY-MM-DD`), CLI에 줄 프롬프트를 보이고 끝냅니다. 원격에 닿지 않으므로 대상 파일 존재 확인은 로컬 `origin/HEAD`(없으면 `HEAD`) 트리로 하고, 일반 파일로 없는 대상은 계획에서 빼고 따로 보입니다. 정책이 막혀도 0입니다. `--json`은 `plan`(`causes`·`targets`·`allowed`, 원인 후보의 `targets`도 금지 경로·없는 대상을 뺀 목록)·`missingTargets`·`targetsRef`·`prompt`·`maxFiles`를 담습니다.
+- **`--patch --create-pr --repo`:** 정책이 막히면 5, 귀속 신호가 `minCount` 미만이면 건너뜀(0), 대상 파일이 있는 원인 후보가 없으면(`unattributed`뿐) **CLI를 실행하지 않고** 건너뜀(`skipped_no_targets`, `skipped: true`, 0). 그 밖에는 아래 순서로 진행합니다. 받아 온 기본 브랜치 트리(`git ls-tree`)에 일반 파일(100644)로 없는 대상(없음·심볼릭 링크·실행 파일·폴더)은 허용 범위에서 빼고(`missingTargets`), 남는 대상이 없으면 CLI를 실행하지 않고 건너뜁니다(`skipped_missing_targets`, 0). 이 확인은 1번 중복 검사 뒤, 2번 복구 판단 전에 해서 복구도 같은 계획(커밋 메시지의 `Plan-Hash`)으로 봅니다.
   1. 열린 자동 패치 PR(`retro/patch-` 브랜치, fork PR 제외)이 있으면 건너뜀(`skipped_open_pr`). 개선안 문서 PR(`retro/YYYY-MM-DD`)과 자동 패치 PR은 서로의 중복 판정에 세지 않습니다.
-  2. 원격에 같은 날짜 패치 브랜치가 있으면: 먼저 `gh pr list --head retro/patch-YYYY-MM-DD --state all`(fork PR 제외)로 그 브랜치로 연 PR이 있는지 보고, 있으면(사람이 닫거나 머지한 PR 포함) **다시 열지 않고** 건너뜁니다(`skipped_closed_pr`). 없으면 브랜치가 기본 브랜치 계보 위의 커밋 1개이고, 커밋 메시지가 자동 패치 커밋 메시지와 정확히 같고, 바꾼 파일이 아래 범위 검사(삭제 금지 포함)와 비밀값 검사를 모두 통과하는 일반 파일(100644)일 때만 **다시 push하지 않고** Draft PR만 다시 만듭니다(`recovered`). 아니면 손대지 않고 건너뜁니다(`skipped_branch`).
+  2. 원격에 같은 날짜 패치 브랜치가 있으면: 먼저 `gh pr list --head retro/patch-YYYY-MM-DD --state all`(fork PR 제외)로 그 브랜치로 연 PR이 있는지 보고, 있으면(사람이 닫거나 머지한 PR 포함) **다시 열지 않고** 건너뜁니다(`skipped_closed_pr`). 없으면 브랜치가 기본 브랜치 계보 위의 커밋 1개이고, 커밋 메시지가 자동 패치 커밋 메시지와 정확히 같고, 바꾼 파일이 아래 범위 검사(삭제 금지 포함)와 비밀값 검사를 모두 통과하는 일반 파일(100644)이고, Go 파일을 바꾼 커밋이면 그 커밋을 임시 detached worktree로 받아 `go vet ./...`을 다시 통과하고 검사 전후로 그 worktree의 HEAD·변경 목록·커밋이 바꾼 파일의 내용 해시가 같을 때만 **다시 push하지 않고** Draft PR만 다시 만듭니다(`recovered`). `go vet`이 실패하면 PR을 만들지 않고 종료 코드 1입니다. 아니면 손대지 않고 건너뜁니다(`skipped_branch`).
   3. `origin`의 기본 브랜치를 받아 임시 폴더에 detached worktree를 만들고, 그 안에서(`cmd.Dir`) 로컬 `claude`를 실행합니다(출력 원문은 버림). 실행 방식은 아래 "CLI 실행 제한"을 봅니다.
-  4. 변경 범위·안전 검사(아래)를 통과하고, Go 파일이 바뀌었으면 `go vet ./...`(`GOTOOLCHAIN=local`·`GOFLAGS=-mod=readonly`·`GOPROXY=off`·`CGO_ENABLED=0`)이 통과해야 스테이지하고, 스테이지한 diff의 추가된 줄이 비밀값 검사를 통과해야 커밋합니다.
+  4. 변경 범위·안전 검사(아래)를 통과하고, Go 파일이 바뀌었으면 `go vet ./...`(`GOTOOLCHAIN=local`·`GOFLAGS=-mod=readonly`·`GOPROXY=off`·`CGO_ENABLED=0`)이 통과하고 그 뒤 바뀐 파일의 경로 목록·내용 해시가 검사 전과 같아야 스테이지하고, 스테이지한 diff의 추가된 줄이 비밀값 검사를 통과해야 커밋합니다. 커밋 뒤에도 worktree에 남은 변경이 없고 바뀐 파일 내용 해시가 검사한 내용과 같은지(= 커밋한 내용이 검사한 내용) 확인합니다. `go vet` 실패 오류에는 stderr 원문을 싣지 않고 종료 코드와, 허용 형식(저장소 상대 경로 Go 파일 위치 `path/file.go:줄[:칸]:`로 시작하고 절대 경로·`..`가 아닌 줄)만 골라 다시 쓴 위치·메시지를 최대 10줄 담습니다. 메시지 안의 따옴표 문자열·`/`로 시작하는 토큰·`~`가 든 토큰·16자 이상 영숫자 토큰·비밀값 형식은 `[가림]`으로 바꾸고, 허용 형식이 아닌 줄은 버린 줄 수만 적습니다. 추출한 줄이 없으면 종료 코드만 알립니다.
   5. 커밋 뒤 최종 커밋을 다시 검사(범위·삭제·일반 파일·커밋 메시지·비밀값)하고, push 직전에 `origin`을 다시 확인한 다음 `git push origin HEAD:refs/heads/retro/patch-YYYY-MM-DD`(강제 push 없음) → `gh pr create --draft` 순서로 올립니다.
   6. 성공·실패·취소·시간 초과와 상관없이 끝날 때 임시 worktree를 지웁니다(`git worktree remove --force`, 실패하면 `git worktree prune`). 취소된 실행 문맥과 분리한 15초 상한으로 실행하므로 시간 초과 뒤에도 정리합니다.
 - 시간 상한은 30분입니다(문서 PR은 5분).
@@ -113,13 +113,14 @@ CLI 실행 뒤 worktree의 `git status --porcelain -z --untracked-files=all --ig
 | 허용 범위 밖 파일 | 거부 |
 | 파일 삭제(`D`, 이름 바꾸기의 원래 경로 포함) — 허용 대상도 | 거부 |
 | 바뀐 파일이나 그 상위 폴더(worktree 안)가 심볼릭 링크(`Lstat`), 일반 파일·폴더가 아님 | 거부 |
-| worktree의 `.git` 파일이 바뀜, 원래 저장소 작업 트리의 `git status`가 CLI 실행 전후로 다름 | 거부 |
-| 원래 저장소의 공유 git 설정(`git rev-parse --git-common-dir`의 `config`) SHA-256이 CLI 실행 전후(Go 파일이면 `go vet` 뒤에도)로 다름 | 거부 |
+| worktree의 `.git` 파일이 바뀜 | 거부 |
+| 원래 저장소 스냅샷이 CLI 실행 전후(Go 파일이면 `go vet` 뒤에도)로 다름: HEAD(`git rev-parse HEAD`와 현재 브랜치 참조), 인덱스(`git ls-files -s -z`와 플래그를 보여 주는 `-v -z` 출력의 SHA-256), 추적 파일 전체의 내용 SHA-256(assume-unchanged·skip-worktree로 status에서 숨은 변경 포함), 작업 트리 `git status` 경로 목록(무시 파일 제외), 그중 변경·미추적 항목의 내용 SHA-256(크기 상한 없이 스트리밍으로 해시, 미추적 폴더는 안의 항목을 재귀적으로 해시, 심볼릭 링크는 따라가지 않고 링크 대상 문자열. 폴더 깊이 64·항목 20만 개를 넘으면 확인할 수 없는 것으로 보고 거부), 공유 git 설정(`git rev-parse --git-common-dir`의 `config`) SHA-256, 공유 훅 폴더(`hooks`) 항목·내용 해시 | 거부 |
+| `go vet` 중이나 커밋 뒤에 바뀐 파일의 내용 해시가 검사한 내용과 다름 | 거부 |
 | Go 파일이 바뀌었는데 `go vet ./...` 실패 | 거부 |
 | 추가된 줄(스테이지한 diff와 최종 커밋 diff, `--text`)에 `gh[pousr]_`·`github_pat_`·`sk-`·`xox[abposr]-`·`AIza`·`AKIA` 형식 토큰, `-----BEGIN … PRIVATE KEY-----`, URL 자격 증명(`scheme://사용자:비밀@`) | 거부(오류에는 종류만 적고 값은 담지 않음) |
 | 커밋한 파일이 검사한 목록과 다르거나, 커밋 트리에 일반 파일(100644)로 없음, 커밋 메시지가 자동 패치 메시지와 다름 | 거부 |
 
-worktree 밖 쓰기 탐지는 원래 저장소의 작업 트리 상태(무시 파일 제외)와 `.git/config` 해시만 봅니다. 훅 폴더·다른 git 내부 파일·저장소 밖 파일의 변경은 검사하지 않습니다(위 CLI 실행 제한으로 줄일 뿐입니다). 비밀값 검사는 위 형식에 맞는 문자열만 찾는 패턴 검사라 모든 비밀값을 잡지는 못합니다. PR 체크리스트에서 사람이 다시 확인합니다.
+worktree 밖 쓰기 탐지는 위 스냅샷(원래 저장소의 변경·미추적 파일 경로와 내용, 공유 `.git/config`, 공유 `.git/hooks`)만 봅니다. 깨끗하던 추적 파일이 바뀌면 `git status` 경로 목록에 드러나 잡히지만, 무시 파일, 그 밖의 git 내부 파일(`info/`·`refs/` 등)과 `core.hooksPath`가 가리키는 다른 폴더, 저장소 밖 파일의 변경은 검사하지 않습니다(위 CLI 실행 제한으로 줄일 뿐입니다). 16MiB가 넘는 dirty 파일은 크기·수정 시각만 비교합니다. 비밀값 검사는 위 형식에 맞는 문자열만 찾는 패턴 검사라 모든 비밀값을 잡지는 못합니다. PR 체크리스트에서 사람이 다시 확인합니다.
 
 ### 프롬프트·PR 본문
 
@@ -170,7 +171,7 @@ worktree 밖 쓰기 탐지는 원래 저장소의 작업 트리 상태(무시 �
 
 | 코드 | 경우 |
 | --- | --- |
-| 0 | 리포트·`--output`·`--dry-run`(정책이 막혀도), PR 생성, `minCount` 미달·중복·대상 후보 없음·변경 0건으로 건너뜀 |
+| 0 | 리포트·`--output`·`--dry-run`(정책이 막혀도), PR 생성, `minCount` 미달·중복·대상 후보 없음·대상 파일 없음·변경 0건으로 건너뜀 |
 | 1 | 실행 오류(상태 파일·git·gh·파일 쓰기, `--repo`가 git 저장소가 아님), `--patch` 변경 검사·`go vet` 실패, 로컬 CLI 실패 |
 | 2 | 사용법 오류(모르는 플래그, 잘못된 기간, `--create-pr`에 `--repo` 없음, `--patch`에 `--dry-run`·`--create-pr` 없음 등) |
 | 5 | 정책 차단(`retro.enabled` 꺼짐, `allowedRepos` 비었거나 불일치, `origin` 없음·github.com 아님) |

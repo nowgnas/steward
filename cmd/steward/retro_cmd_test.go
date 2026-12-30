@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -375,6 +376,25 @@ func writeSkill(dir string) error {
 
 func noVet(context.Context, string) error { return nil }
 
+// commitPatchTargets는 task-spec 후보의 대상 파일을 기본 브랜치(origin/main)에 커밋한다.
+func commitPatchTargets(t *testing.T, repo string) {
+	t.Helper()
+	for f, body := range map[string]string{"skills/cos/SKILL.md": "# cos\n", "internal/worker/task_check.go": "package worker\n"} {
+		p := filepath.Join(repo, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "-m", "targets"}, {"update-ref", "refs/remotes/origin/main", "HEAD"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+}
+
 func TestRetroPatchUsage(t *testing.T) {
 	retroEnv(t, 0)
 	for _, args := range [][]string{{"--patch"}, {"--patch", "--repo", "."}, {"--patch", "--json"}} {
@@ -390,7 +410,20 @@ func TestRetroPatchDryRun(t *testing.T) {
 	writeRetroConfig(t, true, "github.com/me/proj")
 	s := &stubRunner{}
 	p := &recordPatcher{}
+	// 대상 파일이 없는 저장소: 미리보기에서 빠진 대상을 보이고 후보가 없다고 알린다.
 	code, out, stderr := runRetroPatchApp(s, p.patch, noVet, "--patch", "--dry-run", "--repo", repo, "--json")
+	var missing retroPatchPreview
+	if code != exitOK || json.Unmarshal([]byte(out), &missing) != nil || len(missing.Plan.Causes) != 0 || missing.TargetsRef != "HEAD" ||
+		!slices.Contains(missing.MissingTargets, "skills/cos/SKILL.md") || strings.Contains(missing.Prompt, "- skills/cos/SKILL.md") {
+		t.Fatalf("대상 없음 미리보기 = %d %s %s", code, out, stderr)
+	}
+	code, out, _ = runRetroPatchApp(s, p.patch, noVet, "--patch", "--dry-run", "--repo", repo)
+	if code != exitOK || !strings.Contains(out, "일반 파일로 없어 뺀 대상") || !strings.Contains(out, "패치 대상 원인 후보: 없음") {
+		t.Fatalf("대상 없음 미리보기 = %d %s", code, out)
+	}
+
+	commitPatchTargets(t, repo)
+	code, out, stderr = runRetroPatchApp(s, p.patch, noVet, "--patch", "--dry-run", "--repo", repo, "--json")
 	if code != exitOK {
 		t.Fatalf("dry-run: %d %s", code, stderr)
 	}
@@ -436,6 +469,7 @@ func TestRetroPatchPolicy(t *testing.T) {
 // go vet이 실패하면 PR을 만들지 않는지 본다.
 func TestRetroPatchCreatePR(t *testing.T) {
 	repo := retroEnv(t, 3) // 대상 저장소 신호: spec 피드백 3 + 개입 1 = 4
+	commitPatchTargets(t, repo)
 	writeTestConfig(t, `{"retro": {"enabled": true, "allowedRepos": ["github.com/me/proj"], "minCount": 5}}`)
 	s := &stubRunner{prList: "[]"}
 	p := &recordPatcher{edit: writeSkill}
@@ -455,7 +489,7 @@ func TestRetroPatchCreatePR(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &res); err != nil || res.Status != retro.PRCreated || res.Skipped || res.URL == "" || res.Branch != "retro/patch-2026-12-30" {
 		t.Fatalf("결과 = %s %v", out, err)
 	}
-	if !p.called || strings.Join(s.pushedFile, " ") != "A skills/cos/SKILL.md" {
+	if !p.called || strings.Join(s.pushedFile, " ") != "M skills/cos/SKILL.md" {
 		t.Fatalf("올린 커밋의 변경 = %v", s.pushedFile)
 	}
 	if !s.called("gh pr create --draft --repo me/proj --base main --head retro/patch-2026-12-30") || !s.called("git push origin HEAD:refs/heads/retro/patch-2026-12-30") {
@@ -510,5 +544,26 @@ func TestRetroPatchUnattributedOnly(t *testing.T) {
 	}
 	if p.called || s.called("git worktree") || s.called("gh ") || s.called("git push") {
 		t.Fatalf("CLI·원격에 닿음: %v", s.calls)
+	}
+}
+
+// TestRetroPatchMissingTargets는 대상 파일이 기본 브랜치에 하나도 없으면 CLI를 실행하지 않고 건너뛰는지(0) 본다.
+func TestRetroPatchMissingTargets(t *testing.T) {
+	repo := retroEnv(t, 3)
+	writeTestConfig(t, `{"retro": {"enabled": true, "allowedRepos": ["github.com/me/proj"], "minCount": 3}}`)
+	s := &stubRunner{prList: "[]"}
+	p := &recordPatcher{edit: writeSkill}
+	code, out, stderr := runRetroPatchApp(s, p.patch, noVet, "--patch", "--create-pr", "--repo", repo, "--json")
+	var res retroPatchOutput
+	if code != exitOK || json.Unmarshal([]byte(out), &res) != nil || res.Status != retro.PatchSkippedMissingTargets || !res.Skipped ||
+		!slices.Contains(res.MissingTargets, "skills/cos/SKILL.md") {
+		t.Fatalf("대상 없음 = %d %s %s", code, out, stderr)
+	}
+	if p.called || s.called("git worktree") || s.called("git push") || s.called("gh pr create") {
+		t.Fatalf("CLI·worktree·push에 닿음: %v", s.calls)
+	}
+	code, out, _ = runRetroPatchApp(s, p.patch, noVet, "--patch", "--create-pr", "--repo", repo)
+	if code != exitOK || !strings.Contains(out, "일반 파일로 없습니다") || p.called {
+		t.Fatalf("대상 없음 = %d %s", code, out)
 	}
 }

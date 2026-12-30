@@ -62,8 +62,11 @@ type retroPatchPreview struct {
 	MeetsMinCount    bool            `json:"meetsMinCount"`
 	IncompletePeriod bool            `json:"incompletePeriod"`
 	Plan             retro.PatchPlan `json:"plan"`
-	MaxFiles         int             `json:"maxFiles"`
-	Prompt           string          `json:"prompt"`
+	// MissingTargets는 로컬 TargetsRef 트리에 일반 파일로 없어 계획에서 뺀 대상이다(TargetsRef가 비면 확인하지 않음).
+	MissingTargets []string `json:"missingTargets"`
+	TargetsRef     string   `json:"targetsRef,omitempty"`
+	MaxFiles       int      `json:"maxFiles"`
+	Prompt         string   `json:"prompt"`
 }
 
 // retroPatchOutput은 --patch --create-pr --json 출력이다.
@@ -212,9 +215,18 @@ func (a app) runRetroPatch(ctx context.Context, run retro.Runner, pol retro.Poli
 	enough := ext.Summary.Total >= need
 	branch := retro.PatchBranch(day)
 	if dryRun {
+		missing, ref := []string{}, ""
+		if pol.Toplevel != "" && len(plan.Targets) > 0 {
+			var m []string
+			var err error
+			if plan, m, ref, err = retro.LocalPatchTargets(ctx, run, pol.Toplevel, plan); err != nil {
+				return a.fail(fmt.Errorf("자동 패치 미리보기: %w", err))
+			}
+			missing = append(missing, m...)
+		}
 		p := retroPatchPreview{Version: retro.Version, DryRun: true, Patch: true, Policy: pol, Branch: branch, Title: retro.PatchTitle(day),
 			Signals: ext.Summary.Total, MinCount: need, MeetsMinCount: enough, IncompletePeriod: ext.IncompletePeriod, Plan: plan,
-			MaxFiles: retro.MaxPatchFiles, Prompt: retro.PatchPrompt(plan)}
+			MissingTargets: missing, TargetsRef: ref, MaxFiles: retro.MaxPatchFiles, Prompt: retro.PatchPrompt(plan)}
 		if asJSON {
 			return a.writeJSON(p)
 		}
@@ -253,6 +265,8 @@ func (a app) runRetroPatch(ctx context.Context, run retro.Runner, pol retro.Poli
 		fmt.Fprintf(a.stdout, "건너뜀: %s로 귀속된 신호 %d건이 minCount %d보다 적습니다(패치를 만들지 않음)\n", pol.Repo, ext.Summary.Total, need)
 	case retro.PatchSkippedNoTargets:
 		fmt.Fprintln(a.stdout, "건너뜀: 대상 파일이 있는 원인 후보가 없습니다(귀속 불가뿐이라 CLI를 실행하지 않음)")
+	case retro.PatchSkippedMissingTargets:
+		fmt.Fprintf(a.stdout, "건너뜀: 대상 파일이 기본 브랜치 %s에 일반 파일로 없습니다(CLI를 실행하지 않음): %s\n", out.Base, strings.Join(out.MissingTargets, ", "))
 	case retro.PatchSkippedNoChanges:
 		fmt.Fprintln(a.stdout, "건너뜀: CLI가 바꾼 파일이 없습니다(PR을 만들지 않음)")
 	case retro.PRSkippedBranch:
@@ -298,6 +312,9 @@ func (a app) printRetroPatchPreview(p retroPatchPreview) {
 	}
 	fmt.Fprintf(a.stdout, "신호: %d건 (minCount %d %s)\n", p.Signals, p.MinCount, need)
 	fmt.Fprintf(a.stdout, "브랜치: %s\nPR 제목: %s (Draft, 머지 없음)\n", p.Branch, p.Title)
+	if p.TargetsRef != "" && len(p.MissingTargets) > 0 {
+		fmt.Fprintf(a.stdout, "로컬 %s에 일반 파일로 없어 뺀 대상: %s\n", p.TargetsRef, strings.Join(p.MissingTargets, ", "))
+	}
 	if len(p.Plan.Causes) == 0 {
 		fmt.Fprintln(a.stdout, "패치 대상 원인 후보: 없음 → CLI를 실행하지 않고 건너뜀")
 		return
@@ -310,7 +327,7 @@ func (a app) printRetroPatchPreview(p retroPatchPreview) {
 	for _, f := range p.Plan.Allowed {
 		fmt.Fprintf(a.stdout, "  - %s\n", f)
 	}
-	fmt.Fprintln(a.stdout, "중복 검사(원격 브랜치·열린 자동 패치 PR)와 go vet은 --create-pr 때 합니다.")
+	fmt.Fprintln(a.stdout, "중복 검사(원격 브랜치·열린 자동 패치 PR), 받아 온 기본 브랜치의 대상 파일 확인, go vet은 --create-pr 때 합니다.")
 	fmt.Fprintf(a.stdout, "--- CLI 프롬프트 ---\n%s", p.Prompt)
 }
 
