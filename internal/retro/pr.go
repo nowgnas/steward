@@ -62,7 +62,7 @@ func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err
 	if err := verifyOrigin(ctx, run, req.Toplevel, req.Repo); err != nil {
 		return res, err
 	}
-	if url, open, err := openRetroPR(ctx, run, req.Toplevel, ghRepo, res.Branch); err != nil {
+	if url, open, err := openRetroPR(ctx, run, req.Toplevel, ghRepo, res.Branch, isDocBranch); err != nil {
 		return res, err
 	} else if open {
 		res.Status, res.URL = PRSkippedOpen, url
@@ -190,10 +190,15 @@ func createDraft(ctx context.Context, run Runner, dir, ghRepo, base string, req 
 	return lastLine(out), nil
 }
 
-// openRetroPR는 열린 retro PR이 있는지 본다. 같은 날짜 브랜치는 --head로 찾고, 다른 날짜의 retro/ 브랜치는 열린
-// PR 목록(최대 100건)에서 찾는다. retro PR은 늘 이 저장소의 브랜치로 열므로 fork에서 온 PR(isCrossRepository)은
+// isDocBranch는 개선안 문서 PR 브랜치(retro/YYYY-MM-DD)인지 본다. 자동 패치 브랜치(retro/patch-)는 따로 센다.
+func isDocBranch(name string) bool {
+	return strings.HasPrefix(name, "retro/") && !strings.HasPrefix(name, patchBranchPrefix)
+}
+
+// openRetroPR는 열린 retro PR이 있는지 본다. 같은 날짜 브랜치는 --head로 찾고, 다른 날짜의 같은 종류 브랜치(sameKind)는
+// 열린 PR 목록(최대 100건)에서 찾는다. retro PR은 늘 이 저장소의 브랜치로 열므로 fork에서 온 PR(isCrossRepository)은
 // head 이름이 retro/여도 보지 않는다(남의 PR 때문에 건너뛰지 않음).
-func openRetroPR(ctx context.Context, run Runner, dir, ghRepo, branch string) (string, bool, error) {
+func openRetroPR(ctx context.Context, run Runner, dir, ghRepo, branch string, sameKind func(string) bool) (string, bool, error) {
 	type pr struct {
 		HeadRefName       string `json:"headRefName"`
 		URL               string `json:"url"`
@@ -229,7 +234,7 @@ func openRetroPR(ctx context.Context, run Runner, dir, ghRepo, branch string) (s
 		return "", false, err
 	}
 	for _, p := range all {
-		if strings.HasPrefix(p.HeadRefName, "retro/") {
+		if sameKind(p.HeadRefName) {
 			return p.URL, true, nil
 		}
 	}
@@ -306,6 +311,35 @@ var errNotDocCommit = errors.New("커밋 내용이 개선안 문서 1건이 아�
 // 조건을 벗어나면 errNotDocCommit, git 실행 실패는 다른 오류다.
 func expectSingleDocCommit(git gitFunc, dir, rev, baseRef, file string) error {
 	bad := errNotDocCommit
+	if err := expectOneCommitOnBase(git, dir, rev, baseRef, bad); err != nil {
+		return err
+	}
+	out, err := git(dir, "diff-tree", "--no-commit-id", "--name-only", "-r", rev)
+	if err != nil {
+		return fmt.Errorf("커밋의 변경 파일을 확인하지 못했습니다: %w", err)
+	}
+	var files []string
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimRight(line, "\r"); line != "" {
+			files = append(files, line)
+		}
+	}
+	if len(files) != 1 || files[0] != file {
+		return bad
+	}
+	out, err = git(dir, "ls-tree", rev, "--", file)
+	if err != nil {
+		return fmt.Errorf("커밋의 파일 형식을 확인하지 못했습니다: %w", err)
+	}
+	if meta, path, ok := strings.Cut(strings.TrimRight(out, "\r\n"), "\t"); !ok || path != file || !strings.HasPrefix(meta, "100644 blob ") {
+		return bad
+	}
+	return nil
+}
+
+// expectOneCommitOnBase는 rev가 baseRef 계보 위의 커밋 1개인지 본다: 부모가 정확히 1개이고, baseRef에 없는 커밋이
+// rev 하나뿐이며(`rev-list --count baseRef..rev`가 1), 그 부모가 baseRef의 조상이어야 한다. 어긋나면 bad를 돌려준다.
+func expectOneCommitOnBase(git gitFunc, dir, rev, baseRef string, bad error) error {
 	out, err := git(dir, "rev-list", "--parents", "-n", "1", rev)
 	if err != nil {
 		return fmt.Errorf("커밋을 확인하지 못했습니다: %w", err)
@@ -328,26 +362,6 @@ func expectSingleDocCommit(git gitFunc, dir, rev, baseRef, file string) error {
 		return fmt.Errorf("커밋을 확인하지 못했습니다: %w", err)
 	}
 	if strings.TrimSpace(out) != parent {
-		return bad
-	}
-	out, err = git(dir, "diff-tree", "--no-commit-id", "--name-only", "-r", rev)
-	if err != nil {
-		return fmt.Errorf("커밋의 변경 파일을 확인하지 못했습니다: %w", err)
-	}
-	var files []string
-	for _, line := range strings.Split(out, "\n") {
-		if line = strings.TrimRight(line, "\r"); line != "" {
-			files = append(files, line)
-		}
-	}
-	if len(files) != 1 || files[0] != file {
-		return bad
-	}
-	out, err = git(dir, "ls-tree", rev, "--", file)
-	if err != nil {
-		return fmt.Errorf("커밋의 파일 형식을 확인하지 못했습니다: %w", err)
-	}
-	if meta, path, ok := strings.Cut(strings.TrimRight(out, "\r\n"), "\t"); !ok || path != file || !strings.HasPrefix(meta, "100644 blob ") {
 		return bad
 	}
 	return nil
