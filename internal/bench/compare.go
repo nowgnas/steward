@@ -9,6 +9,7 @@ import (
 	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -29,6 +30,14 @@ type Metrics struct {
 	MeanSec       float64 `json:"meanSec"`
 	MedianSec     float64 `json:"medianSec"`
 	Questions     int     `json:"questions"`
+	// 비용·토큰은 usage.known인 CostRuns개 실행으로만 낸다(summary와 같은 기준, 토큰은 입력+출력). 비정상 값인 실행은 뺀다.
+	// CostRuns가 0이면 평균은 0이고, delta에서는 한쪽이라도 0이면 두 평균의 변화를 0으로 둔다. UsageScope는 집계에 쓴
+	// 실행의 usage.scope를 이름 순으로 쉼표로 이은 것이다(manager는 관리 세션 몫만, session은 세션 전체, none은 범위
+	// 기록 없음). 모든 실행에 범위가 없으면 비운다.
+	CostRuns    int     `json:"costRuns"`
+	MeanCostUSD float64 `json:"meanCostUSD"`
+	MeanTokens  float64 `json:"meanTokens"`
+	UsageScope  string  `json:"usageScope,omitempty"`
 	// 아래는 steward 구성에서만 기록되는 하네스 지표다(Result의 같은 이름 필드).
 	Workers       int `json:"workers"`
 	Interventions int `json:"interventions"`
@@ -85,7 +94,7 @@ type SideCounts struct {
 // ConfigComparison은 구성 하나의 전후 비교다. Before·After·Delta는 각 파일의 그 구성 실행 전체,
 // CommonBefore·CommonAfter·CommonDelta는 양쪽에 다 있는 과제의 실행만 모은 것이다(과제 집합이 같으면 둘이 같다).
 // Duplicates는 같은 파일 안에서 (과제, 회차)가 겹쳐 버린 앞쪽 기록 수, InvalidDurations는 durationSec가 비정상이라
-// 0으로 본 실행 수다.
+// 0으로 본 실행 수, InvalidUsage는 비용·토큰이 비정상이라 비용 집계에서 뺀 실행 수다.
 type ConfigComparison struct {
 	Config           string       `json:"config"`
 	BeforeCommits    string       `json:"beforeCommits"`
@@ -100,6 +109,7 @@ type ConfigComparison struct {
 	Changes          []TaskChange `json:"changes"`
 	Duplicates       SideCounts   `json:"duplicates"`
 	InvalidDurations SideCounts   `json:"invalidDurations"`
+	InvalidUsage     SideCounts   `json:"invalidUsage"`
 	Warnings         []string     `json:"warnings"`
 }
 
@@ -140,6 +150,9 @@ func sanitizeResult(r Result) Result {
 	if r.Commit != "" && !compareCommitPattern.MatchString(r.Commit) {
 		r.Commit = "other"
 	}
+	if s := r.Usage.Scope; s != "" && s != "manager" && s != "session" {
+		r.Usage.Scope = "other"
+	}
 	return r
 }
 
@@ -147,11 +160,26 @@ func sanitizeResult(r Result) Result {
 // 이 상한이 있어야 합계·평균이 Inf가 되어 --json 인코딩이 실패하는 일이 없다.
 const maxDurationSec = 7 * 24 * 3600
 
+// 실행 하나의 비용·토큰 상한이다. 이보다 크면 믿지 않는다(시간 상한과 같은 이유로 합계가 Inf가 되지 않게).
+const (
+	maxCostUSD = 10000
+	maxTokens  = 1e10
+)
+
+func validUsage(u Usage) bool {
+	c := u.CostUSD
+	if math.IsNaN(c) || math.IsInf(c, 0) || c < 0 || c > maxCostUSD {
+		return false
+	}
+	return u.InputTokens >= 0 && u.OutputTokens >= 0 && float64(u.InputTokens)+float64(u.OutputTokens) <= maxTokens
+}
+
 // side는 결과 파일 하나에서 구성 하나의 실행이다.
 type side struct {
 	runs        []Result
 	duplicates  int
 	badDuration int
+	badUsage    int
 }
 
 // groupByConfig는 이름을 정리한 뒤 구성별로 나눈다. run --out은 기존 파일에 이어 쓰므로 같은 (구성, 과제, 회차)가
@@ -186,6 +214,10 @@ func groupByConfig(rs []Result) map[string]*side {
 			if d := s.runs[i].DurationSec; math.IsNaN(d) || math.IsInf(d, 0) || d > maxDurationSec || d < 0 {
 				s.runs[i].DurationSec = -1 // 비정상 시간: 시간 집계에서 뺀다
 				s.badDuration++
+			}
+			if u := s.runs[i].Usage; u.Known && !validUsage(u) {
+				s.runs[i].Usage = Usage{} // 비정상 비용·토큰: 비용 집계에서 뺀다
+				s.badUsage++
 			}
 		}
 	}
@@ -233,6 +265,7 @@ func Compare(before, after []Result, config string) (Comparison, error) {
 		cc := compareConfig(n, b[n].results(), a[n].results())
 		cc.Duplicates = SideCounts{Before: b[n].duplicates, After: a[n].duplicates}
 		cc.InvalidDurations = SideCounts{Before: b[n].badDuration, After: a[n].badDuration}
+		cc.InvalidUsage = SideCounts{Before: b[n].badUsage, After: a[n].badUsage}
 		if d := cc.Duplicates; d.Before+d.After > 0 {
 			cc.Warnings = append(cc.Warnings, fmt.Sprintf("중복 실행 %d건은 마지막 기록만 썼습니다(이전 %d건, 이후 %d건): 같은 run --out 파일에 다시 이어 쓴 결과로 보입니다",
 				d.Before+d.After, d.Before, d.After))
@@ -240,6 +273,10 @@ func Compare(before, after []Result, config string) (Comparison, error) {
 		if d := cc.InvalidDurations; d.Before+d.After > 0 {
 			cc.Warnings = append(cc.Warnings, fmt.Sprintf("durationSec가 비정상(음수·NaN·무한대·%d초 초과)인 실행 %d건은 시간 집계에서 뺐습니다(이전 %d건, 이후 %d건)",
 				maxDurationSec, d.Before+d.After, d.Before, d.After))
+		}
+		if d := cc.InvalidUsage; d.Before+d.After > 0 {
+			cc.Warnings = append(cc.Warnings, fmt.Sprintf("비용·토큰이 비정상(음수·NaN·무한대·실행당 $%d 또는 %.0f토큰 초과)인 실행 %d건은 비용 집계에서 뺐습니다(이전 %d건, 이후 %d건)",
+				maxCostUSD, float64(maxTokens), d.Before+d.After, d.Before, d.After))
 		}
 		c.Configs = append(c.Configs, cc)
 	}
@@ -294,6 +331,14 @@ func compareConfig(name string, before, after []Result) ConfigComparison {
 	if uneven := unevenRuns(common, bt, at); len(uneven) > 0 {
 		cc.Warnings = append(cc.Warnings, "과제별 실행 수 분포가 다릅니다(공통 과제 기준 집계에서 과제마다 비중이 달라집니다): "+shortList(uneven, unevenListLimit))
 	}
+	if bs, as := cc.Before.UsageScope, cc.After.UsageScope; cc.Before.CostRuns > 0 && cc.After.CostRuns > 0 {
+		switch {
+		case bs != "" && as != "" && bs != as:
+			cc.Warnings = append(cc.Warnings, fmt.Sprintf("비용·토큰 범위가 다릅니다(이전 %s, 이후 %s): 같은 범위끼리 비교해야 의미가 있습니다", scopeLabel(bs), scopeLabel(as)))
+		case (bs == "") != (as == ""):
+			cc.Warnings = append(cc.Warnings, "비용·토큰 범위가 한쪽에만 기록돼 있어 같은 범위끼리 비교한 것인지 알 수 없습니다")
+		}
+	}
 	if strings.Contains(cc.BeforeCommits, ",") || strings.Contains(cc.AfterCommits, ",") {
 		cc.Warnings = append(cc.Warnings, "한 파일에 여러 커밋의 결과가 섞여 있습니다")
 	}
@@ -339,7 +384,8 @@ func metricsOf(rs []Result) Metrics {
 	m := Metrics{Runs: len(rs)}
 	tasks := map[string]bool{}
 	var durs []float64
-	var total float64
+	var total, cost, tokens float64
+	scopes := map[string]bool{}
 	for _, r := range rs {
 		tasks[r.Task] = true
 		if r.Pass {
@@ -362,6 +408,16 @@ func metricsOf(rs []Result) Metrics {
 			durs = append(durs, d)
 			total += d
 		}
+		if r.Usage.Known {
+			m.CostRuns++
+			cost += r.Usage.CostUSD
+			tokens += float64(r.Usage.InputTokens) + float64(r.Usage.OutputTokens)
+			scope := r.Usage.Scope
+			if scope == "" {
+				scope = scopeNone
+			}
+			scopes[scope] = true
+		}
 		// 결과 파일을 믿지 않으므로 음수 횟수는 0으로 본다(summary와 같음).
 		m.Workers += max(r.Workers, 0)
 		m.Interventions += max(r.Interventions, 0)
@@ -379,12 +435,24 @@ func metricsOf(rs []Result) Metrics {
 		m.MeanSec = total / float64(m.TimedRuns)
 	}
 	m.MedianSec = median(durs)
+	if m.CostRuns > 0 {
+		m.MeanCostUSD = cost / float64(m.CostRuns)
+		m.MeanTokens = tokens / float64(m.CostRuns)
+	}
+	// 모든 실행에 범위가 없으면 범위를 비워 둔다(기록 없음끼리는 주석·경고를 쓰지 않는다). 일부만 없으면 none을 남겨
+	// 기록된 범위가 전체 평균을 설명하는 것처럼 보이지 않게 한다.
+	if len(scopes) > 1 || !scopes[scopeNone] {
+		m.UsageScope = strings.Join(sortedKeys(scopes), ",")
+	}
 	return m
 }
 
+// scopeNone은 usage.scope가 기록되지 않은 실행이 비용 집계에 섞였음을 UsageScope에 나타내는 값이다.
+const scopeNone = "none"
+
 // minus는 m - o다. 비율·시간은 소수 셋째 자리에서 반올림해 부동소수 찌꺼기를 없앤다.
 func (m Metrics) minus(o Metrics) Metrics {
-	return Metrics{
+	d := Metrics{
 		Runs: m.Runs - o.Runs, Tasks: m.Tasks - o.Tasks, Passed: m.Passed - o.Passed,
 		PassRate:      round3(m.PassRate - o.PassRate),
 		HiddenDefects: m.HiddenDefects - o.HiddenDefects, TimedOut: m.TimedOut - o.TimedOut, Errors: m.Errors - o.Errors,
@@ -392,7 +460,24 @@ func (m Metrics) minus(o Metrics) Metrics {
 		MeanSec:   round3(m.MeanSec - o.MeanSec), MedianSec: round3(m.MedianSec - o.MedianSec),
 		Questions: m.Questions - o.Questions, Workers: m.Workers - o.Workers, Interventions: m.Interventions - o.Interventions,
 		Blocked: m.Blocked - o.Blocked, HookDenied: m.HookDenied - o.HookDenied, MustFix: m.MustFix - o.MustFix, Rework: m.Rework - o.Rework,
+		CostRuns: m.CostRuns - o.CostRuns,
 	}
+	if m.CostRuns > 0 && o.CostRuns > 0 {
+		d.MeanCostUSD = usageDelta(o.MeanCostUSD, m.MeanCostUSD)
+		d.MeanTokens = usageDelta(o.MeanTokens, m.MeanTokens)
+	}
+	return d
+}
+
+// usageDelta는 비용·토큰 평균의 변화 av - bv다. Markdown(writeUsageRow)도 이 값으로 쓰고 판정하므로 JSON과 같은
+// 차이·판정이 된다: judgeLower가 0으로 보는 차이는 0으로, 나머지는 Markdown이 늘릴 수 있는 최대 자릿수(maxPrecision)에서
+// 반올림해 부동소수 찌꺼기만 없앤다.
+func usageDelta(bv, av float64) float64 {
+	d := av - bv
+	if math.Abs(d) < judgeEpsilon {
+		return 0
+	}
+	return math.Round(d*1e12) / 1e12
 }
 
 func round3(v float64) float64 { return math.Round(v*1000) / 1000 }
@@ -409,7 +494,7 @@ func taskChange(task string, before, after []Result) (TaskChange, bool) {
 	b, a := taskMetricsOf(before), taskMetricsOf(after)
 	ch := TaskChange{Task: task, Kind: lastKind(after, before), Before: b, After: a}
 	judge := func(key string, bv, av float64, higherBetter bool) {
-		if math.Abs(av-bv) < 1e-9 {
+		if math.Abs(av-bv) < judgeEpsilon {
 			return
 		}
 		if (av > bv) == higherBetter {
@@ -533,6 +618,7 @@ func (c Comparison) WriteMarkdown(w io.Writer) {
 	}
 	fmt.Fprintln(w, "통과율은 높을수록, 나머지는 낮을수록 개선으로 표시합니다(질문·워커 수는 판정하지 않음). 이전·이후 실행 수가 다르면 횟수 지표는 실행당 값으로 판정합니다.")
 	fmt.Fprintln(w, "시간은 오류로 끝나 기록된 시간이 0인 실행을 빼고 집계합니다.")
+	fmt.Fprintln(w, "비용·토큰은 명령이 출력한 값이 있는 실행만 평균합니다(토큰은 입력+출력). 한쪽에 비용 정보가 없으면 판정하지 않습니다.")
 	fmt.Fprintln(w, "하네스 지표(재작업·사람 개입·꼭 고칠 것·막힘·hook 차단·워커)는 steward 구성에서만 기록됩니다.")
 }
 
@@ -611,6 +697,8 @@ func writeMetricsTable(w io.Writer, b, a Metrics) {
 	}
 	fmt.Fprintf(w, "| 시간(평균) | %s | %s | %s |\n", timeCell(b, b.MeanSec), timeCell(a, a.MeanSec), timeDelta(b, a, b.MeanSec, a.MeanSec))
 	fmt.Fprintf(w, "| 시간(중앙값) | %s | %s | %s |\n", timeCell(b, b.MedianSec), timeCell(a, a.MedianSec), timeDelta(b, a, b.MedianSec, a.MedianSec))
+	writeUsageRow(w, "평균 비용(USD)", b, a, b.MeanCostUSD, a.MeanCostUSD, 3, "$")
+	writeUsageRow(w, "평균 토큰", b, a, b.MeanTokens, a.MeanTokens, 0, "")
 	harness := []struct {
 		label  string
 		bv, av int
@@ -628,7 +716,94 @@ func writeMetricsTable(w io.Writer, b, a Metrics) {
 		writeCountRow(w, r.label, r.bv, r.av, b.Runs, a.Runs, sameRuns, r.judged)
 	}
 	fmt.Fprintln(w)
+	if note := scopeNote(b.UsageScope, a.UsageScope); note != "" {
+		fmt.Fprintln(w, note)
+		fmt.Fprintln(w)
+	}
 }
+
+// writeUsageRow는 비용·토큰 한 줄을 쓴다(낮을수록 개선). 한쪽이라도 비용 정보가 없으면 그쪽 칸과 변화는 "-"다.
+func writeUsageRow(w io.Writer, label string, b, a Metrics, bv, av float64, base int, unit string) {
+	p := precisionFor(bv, av, base)
+	cell := func(m Metrics, v float64) string {
+		if m.CostRuns == 0 {
+			return "-"
+		}
+		s := unit + strconv.FormatFloat(v, 'f', p, 64)
+		if m.CostRuns != m.Runs {
+			s += fmt.Sprintf(" (비용 집계 %d/%d회)", m.CostRuns, m.Runs)
+		}
+		return s
+	}
+	delta := "-"
+	if b.CostRuns > 0 && a.CostRuns > 0 {
+		d := usageDelta(bv, av)
+		sign := "+"
+		if d < 0 {
+			sign = "-"
+		}
+		delta = judgeLower(sign+unit+strconv.FormatFloat(math.Abs(d), 'f', p, 64), 0, d, true)
+	}
+	fmt.Fprintf(w, "| %s | %s | %s | %s |\n", label, cell(b, bv), cell(a, av), delta)
+}
+
+// scopeLabel은 usage.scope 목록(쉼표로 이은 것)을 사람이 읽는 말로 바꾼다.
+func scopeLabel(scopes string) string {
+	var out []string
+	for _, s := range strings.Split(scopes, ",") {
+		switch s {
+		case "manager":
+			out = append(out, "관리 세션 몫만(워커 몫 제외)")
+		case "session":
+			out = append(out, "세션 전체")
+		case scopeNone:
+			out = append(out, "기록 없음")
+		default:
+			out = append(out, "알 수 없음")
+		}
+	}
+	return strings.Join(out, "·")
+}
+
+// scopeNote는 표 아래에 붙일 비용·토큰 범위 주석이다. 범위가 기록되지 않았으면 쓰지 않는다.
+func scopeNote(b, a string) string {
+	switch {
+	case b == "" && a == "":
+		return ""
+	case b == a:
+		return "비용·토큰 범위: " + scopeLabel(b)
+	}
+	label := func(s string) string {
+		if s == "" {
+			return "기록 없음"
+		}
+		return scopeLabel(s)
+	}
+	return fmt.Sprintf("비용·토큰 범위: 이전 %s, 이후 %s", label(b), label(a))
+}
+
+// judgeEpsilon보다 작은 차이는 변화 없음(0)으로 본다.
+const judgeEpsilon = 1e-9
+
+// maxPrecision은 precisionFor가 늘리는 소수 자릿수 상한이다. judgeLower가 1e-9 미만 차이는 0으로 보므로 충분하다.
+const maxPrecision = 12
+
+// precisionFor는 두 값을 쓸 소수 자릿수다. base자리부터 시작해, 두 값이 다른데 같은 숫자로 보이거나 차이가 0으로
+// 보이면 보일 때까지 늘린다. 차이가 judgeLower의 0 기준(1e-9) 미만이면 base 그대로다.
+func precisionFor(bv, av float64, base int) int {
+	if math.Abs(av-bv) < judgeEpsilon {
+		return base
+	}
+	p := base
+	for p < maxPrecision && (fixed(bv, p) == fixed(av, p) || isZeroText(fixed(av-bv, p))) {
+		p++
+	}
+	return p
+}
+
+func fixed(v float64, p int) string { return strconv.FormatFloat(v, 'f', p, 64) }
+
+func isZeroText(s string) bool { return strings.Trim(s, "+-0.") == "" }
 
 // writeCountRow는 횟수 지표 한 줄을 쓴다. 실행 수가 같으면 합계를, 다르면 합계와 실행당 값을 쓰고 실행당 값으로
 // 변화를 판정한다(낮을수록 개선).
@@ -638,13 +813,14 @@ func writeCountRow(w io.Writer, label string, bv, av, bRuns, aRuns int, sameRuns
 		return
 	}
 	bp, ap := perRun(bv, bRuns), perRun(av, aRuns)
-	fmt.Fprintf(w, "| %s | %d (실행당 %.2f) | %d (실행당 %.2f) | %s |\n", label, bv, bp, av, ap,
-		judgeLower(fmt.Sprintf("%+.2f/실행", ap-bp), bp, ap, judged))
+	p := precisionFor(bp, ap, 2)
+	fmt.Fprintf(w, "| %s | %d (실행당 %.*f) | %d (실행당 %.*f) | %s |\n", label, bv, p, bp, av, p, ap,
+		judgeLower(fmt.Sprintf("%+.*f/실행", p, ap-bp), bp, ap, judged))
 }
 
 // judgeLower는 낮을수록 좋은 지표의 변화 문구다. 같으면 "0"이다.
 func judgeLower(text string, bv, av float64, judged bool) string {
-	if math.Abs(av-bv) < 1e-9 {
+	if math.Abs(av-bv) < judgeEpsilon {
 		return "0"
 	}
 	if !judged {
@@ -679,7 +855,9 @@ func taskCountCell(bv, av, bRuns, aRuns int) string {
 	if bRuns == aRuns || (bv == 0 && av == 0) {
 		return arrow(bv, av)
 	}
-	return fmt.Sprintf("%d → %d (실행당 %.2f → %.2f)", bv, av, perRun(bv, bRuns), perRun(av, aRuns))
+	bp, ap := perRun(bv, bRuns), perRun(av, aRuns)
+	p := precisionFor(bp, ap, 2)
+	return fmt.Sprintf("%d → %d (실행당 %.*f → %.*f)", bv, av, p, bp, p, ap)
 }
 
 func passCell(m Metrics) string {

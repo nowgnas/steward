@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -497,4 +498,285 @@ func TestCompareNegativeCounts(t *testing.T) {
 	if len(cc.Changes) != 1 || cc.Changes[0].Before.Rework != 0 || cc.Changes[0].Verdict != VerdictRegressed {
 		t.Fatalf("과제별 변화: %+v", cc.Changes)
 	}
+}
+
+func usageRes(task string, rep int, cost float64, in, out int64, scope string) Result {
+	r := repRes(task, rep, true, 10)
+	r.Usage = Usage{Known: true, Scope: scope, CostUSD: cost, InputTokens: in, OutputTokens: out}
+	return r
+}
+
+// TestCompareUsage는 비용·토큰을 usage.known인 실행으로만 평균내고, 낮을수록 개선으로 판정하며, 집계 실행 수와 범위를
+// 표에 드러내는지 본다.
+func TestCompareUsage(t *testing.T) {
+	b := []Result{usageRes("bug-a", 1, 0.2, 1000, 200, "manager"), usageRes("bug-a", 2, 0.4, 3000, 400, "manager"), repRes("bug-a", 3, true, 10)}
+	a := []Result{usageRes("bug-a", 1, 0.1, 500, 100, "manager"), usageRes("bug-a", 2, 0.2, 1500, 300, "manager"), usageRes("bug-a", 3, 0.3, 2500, 100, "manager")}
+	c, err := Compare(b, a, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc := c.Configs[0]
+	if g := cc.Before; g.CostRuns != 2 || math.Abs(g.MeanCostUSD-0.3) > 1e-12 || g.MeanTokens != 2300 || g.UsageScope != "manager" {
+		t.Fatalf("이전 비용: %+v", g)
+	}
+	if g := cc.After; g.CostRuns != 3 || math.Abs(g.MeanCostUSD-0.2) > 1e-12 || g.MeanTokens != 1666.0+2.0/3 {
+		t.Fatalf("이후 비용: %+v", g)
+	}
+	if d := cc.Delta; d.CostRuns != 1 || d.MeanCostUSD != -0.1 || d.MeanTokens != -633.333333333333 {
+		t.Fatalf("변화: %+v", d)
+	}
+	if cc.CommonBefore != cc.Before {
+		t.Fatal("공통 과제 기준 집계에도 비용이 같아야 함")
+	}
+	var buf bytes.Buffer
+	c.WriteMarkdown(&buf)
+	md := buf.String()
+	for _, want := range []string{
+		"| 평균 비용(USD) | $0.300 (비용 집계 2/3회) | $0.200 | -$0.100 (개선) |",
+		"| 평균 토큰 | 2300 (비용 집계 2/3회) | 1667 | -633 (개선) |",
+		"비용·토큰 범위: 관리 세션 몫만(워커 몫 제외)",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown에 %q 없음:\n%s", want, md)
+		}
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"costRuns":2`, `"meanCostUSD":0.3`, `"meanTokens":2300`, `"usageScope":"manager"`, `"invalidUsage":{"before":0,"after":0}`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("JSON에 %s 없음: %s", want, data)
+		}
+	}
+
+	// 비용이 오르면 악화다. 범위가 다르면 경고하고 주석에 양쪽을 적는다.
+	c, _ = Compare([]Result{usageRes("bug-a", 1, 0.1, 10, 0, "session")}, []Result{usageRes("bug-a", 1, 0.5, 30, 0, "manager")}, "B")
+	buf.Reset()
+	c.WriteMarkdown(&buf)
+	md = buf.String()
+	for _, want := range []string{
+		"| 평균 비용(USD) | $0.100 | $0.500 | +$0.400 (악화) |",
+		"| 평균 토큰 | 10 | 30 | +20 (악화) |",
+		"비용·토큰 범위: 이전 세션 전체, 이후 관리 세션 몫만(워커 몫 제외)",
+		"비용·토큰 범위가 다릅니다",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown에 %q 없음:\n%s", want, md)
+		}
+	}
+}
+
+// TestCompareUsageMissing은 한쪽에 비용 정보가 없으면 "-"로 두고 판정하지 않으며 범위 주석도 기록 없음으로 쓰는지 본다.
+func TestCompareUsageMissing(t *testing.T) {
+	c, err := Compare([]Result{repRes("bug-a", 1, true, 10)}, []Result{usageRes("bug-a", 1, 0.5, 30, 0, "manager")}, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := c.Configs[0].Delta; d.MeanCostUSD != 0 || d.MeanTokens != 0 || d.CostRuns != 1 {
+		t.Fatalf("한쪽이 없으면 평균 변화는 0: %+v", d)
+	}
+	var buf bytes.Buffer
+	c.WriteMarkdown(&buf)
+	md := buf.String()
+	for _, want := range []string{
+		"| 평균 비용(USD) | - | $0.500 | - |",
+		"| 평균 토큰 | - | 30 | - |",
+		"비용·토큰 범위: 이전 기록 없음, 이후 관리 세션 몫만(워커 몫 제외)",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown에 %q 없음:\n%s", want, md)
+		}
+	}
+	// 양쪽 다 없으면 범위 주석을 쓰지 않는다.
+	c, _ = Compare([]Result{repRes("bug-a", 1, true, 10)}, []Result{repRes("bug-a", 1, true, 10)}, "B")
+	buf.Reset()
+	c.WriteMarkdown(&buf)
+	if md := buf.String(); !strings.Contains(md, "| 평균 비용(USD) | - | - | - |") || strings.Contains(md, "비용·토큰 범위") {
+		t.Fatalf("비용 정보 없음:\n%s", md)
+	}
+}
+
+// TestCompareInvalidUsage는 음수·NaN·무한대·상한 초과 비용/토큰인 실행을 비용 집계에서 빼고 경고·JSON에 남기는지 본다.
+func TestCompareInvalidUsage(t *testing.T) {
+	b := []Result{usageRes("bug-a", 1, 0.2, 100, 0, ""), usageRes("bug-a", 2, math.NaN(), 100, 0, ""), usageRes("bug-a", 3, -1, 100, 0, "")}
+	a := []Result{usageRes("bug-a", 1, math.Inf(1), 100, 0, ""), usageRes("bug-a", 2, 0.1, -5, 0, ""),
+		usageRes("bug-a", 3, 0.1, math.MaxInt64, math.MaxInt64, ""), usageRes("bug-a", 4, 0.3, 50, 0, "/home/me/scope")}
+	c, err := Compare(b, a, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc := c.Configs[0]
+	if cc.InvalidUsage != (SideCounts{Before: 2, After: 3}) || cc.Before.CostRuns != 1 || cc.After.CostRuns != 1 || cc.After.MeanCostUSD != 0.3 {
+		t.Fatalf("비정상 비용: %+v %+v %+v", cc.InvalidUsage, cc.Before, cc.After)
+	}
+	if cc.After.UsageScope != "other" {
+		t.Fatalf("정해지지 않은 범위는 other: %q", cc.After.UsageScope)
+	}
+	var found bool
+	for _, w := range cc.Warnings {
+		if strings.Contains(w, "비용·토큰이 비정상") && strings.Contains(w, "실행 5건은 비용 집계에서 뺐습니다(이전 2건, 이후 3건)") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("경고: %v", cc.Warnings)
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatalf("JSON 인코딩: %v", err)
+	}
+	if !strings.Contains(string(data), `"invalidUsage":{"before":2,"after":3}`) || strings.Contains(string(data), "/home/me") {
+		t.Fatalf("JSON: %s", data)
+	}
+	var buf bytes.Buffer
+	c.WriteMarkdown(&buf)
+	if md := buf.String(); strings.Contains(md, "/home/me") || !strings.Contains(md, "(비용 집계 1/3회)") || !strings.Contains(md, "이후 알 수 없음") {
+		t.Fatalf("Markdown:\n%s", md)
+	}
+}
+
+// TestComparePerRunPrecision은 실행당 값의 차이가 0.005보다 작아도 0.00으로 뭉개지지 않게 자릿수를 늘리는지 본다.
+func TestComparePerRunPrecision(t *testing.T) {
+	// 이전 1/100 = 0.01, 이후 1/101 ≈ 0.0099: %.2f로는 둘 다 0.01이고 차이가 -0.00이 된다.
+	var b, a []Result
+	for i := 1; i <= 100; i++ {
+		b = append(b, repRes("bug-a", i, true, 1))
+	}
+	for i := 1; i <= 101; i++ {
+		a = append(a, repRes("bug-a", i, true, 1))
+	}
+	b[0].Rework, a[0].Rework = 1, 1
+	c, err := Compare(b, a, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	c.WriteMarkdown(&buf)
+	md := buf.String()
+	for _, want := range []string{
+		"| 재작업 | 1 (실행당 0.0100) | 1 (실행당 0.0099) | -0.0001/실행 (개선) |",
+		"| bug-a | bug | 개선 | 100/100 → 101/101 | 0 | 1 → 1 (실행당 0.0100 → 0.0099) | 0 | 0 |",
+		"| 사람 개입 | 0 (실행당 0.00) | 0 (실행당 0.00) | 0 |",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown에 %q 없음:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "+0.00/실행") || strings.Contains(md, "-0.00/실행") {
+		t.Errorf("0이 아닌 차이가 0.00으로 보이면 안 됨:\n%s", md)
+	}
+	if got := precisionFor(0.001, 0.0010004, 3); got != 7 {
+		t.Errorf("precisionFor = %d", got)
+	}
+}
+
+// TestCompareUsageDeltaMatchesMarkdown은 JSON delta의 비용·토큰 변화가 Markdown이 보여 주는 변화·판정과 같은지 본다.
+func TestCompareUsageDeltaMatchesMarkdown(t *testing.T) {
+	cases := []struct {
+		name              string
+		bCost, aCost      float64
+		bIn, aIn          int64
+		wantCost, wantTok float64
+		costText, tokText string
+	}{
+		{"작은 차이도 같은 값", 0.001, 0.0010004, 1000, 1000, 0.0000004, 0, "+$0.0000004 (악화)", "| 0 |"},
+		{"0 기준 미만은 양쪽 다 0", 0.001, 0.001 + 5e-10, 1000, 1000, 0, 0, "| 0 |", "| 0 |"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Compare([]Result{usageRes("bug-a", 1, tc.bCost, tc.bIn, 0, "manager")},
+				[]Result{usageRes("bug-a", 1, tc.aCost, tc.aIn, 0, "manager")}, "B")
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := c.Configs[0].Delta
+			if d.MeanCostUSD != tc.wantCost || d.MeanTokens != tc.wantTok {
+				t.Fatalf("delta: cost %v tokens %v", d.MeanCostUSD, d.MeanTokens)
+			}
+			var buf bytes.Buffer
+			c.WriteMarkdown(&buf)
+			md := buf.String()
+			if !strings.Contains(md, "| 평균 비용(USD) |") || !strings.Contains(lineWith(md, "| 평균 비용(USD) |"), tc.costText) {
+				t.Errorf("비용 줄: %q", lineWith(md, "| 평균 비용(USD) |"))
+			}
+			if !strings.HasSuffix(lineWith(md, "| 평균 토큰 |"), tc.tokText) {
+				t.Errorf("토큰 줄: %q", lineWith(md, "| 평균 토큰 |"))
+			}
+		})
+	}
+
+	// 평균 토큰의 소수 차이(0.0005)도 JSON에서 0으로 뭉개지지 않고 Markdown과 같다.
+	b := []Result{usageRes("bug-a", 1, 0.1, 1000, 0, "manager"), usageRes("bug-a", 2, 0.1, 1000, 0, "manager")}
+	a := []Result{usageRes("bug-a", 1, 0.1, 1000, 0, "manager"), usageRes("bug-a", 2, 0.1, 1000, 0, "manager")}
+	for i := 3; i <= 2000; i++ {
+		b = append(b, usageRes("bug-a", i, 0.1, 1000, 0, "manager"))
+		a = append(a, usageRes("bug-a", i, 0.1, 1000, 0, "manager"))
+	}
+	a[0].Usage.InputTokens = 1001
+	c, err := Compare(b, a, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := c.Configs[0].Delta.MeanTokens; d != 0.0005 {
+		t.Fatalf("토큰 delta: %v", d)
+	}
+	var buf bytes.Buffer
+	c.WriteMarkdown(&buf)
+	if l := lineWith(buf.String(), "| 평균 토큰 |"); !strings.HasSuffix(l, "| +0.0005 (악화) |") {
+		t.Fatalf("토큰 줄: %q", l)
+	}
+}
+
+// TestCompareUsageScopeUnrecorded는 비용 집계에 범위 없는 실행이 섞이면 범위에 "기록 없음"을 함께 적고, 전후 범위
+// 비교 경고에도 반영하는지 본다.
+func TestCompareUsageScopeUnrecorded(t *testing.T) {
+	b := []Result{usageRes("bug-a", 1, 0.1, 10, 0, "manager"), usageRes("bug-a", 2, 0.1, 10, 0, "manager")}
+	a := []Result{usageRes("bug-a", 1, 0.1, 10, 0, ""), usageRes("bug-a", 2, 0.1, 10, 0, "manager")}
+	c, err := Compare(b, a, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc := c.Configs[0]
+	if cc.Before.UsageScope != "manager" || cc.After.UsageScope != "manager,none" {
+		t.Fatalf("범위: 이전 %q 이후 %q", cc.Before.UsageScope, cc.After.UsageScope)
+	}
+	var warned bool
+	for _, w := range cc.Warnings {
+		if strings.Contains(w, "비용·토큰 범위가 다릅니다(이전 관리 세션 몫만(워커 몫 제외), 이후 관리 세션 몫만(워커 몫 제외)·기록 없음)") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("경고: %v", cc.Warnings)
+	}
+	var buf bytes.Buffer
+	c.WriteMarkdown(&buf)
+	if md := buf.String(); !strings.Contains(md, "비용·토큰 범위: 이전 관리 세션 몫만(워커 몫 제외), 이후 관리 세션 몫만(워커 몫 제외)·기록 없음") {
+		t.Fatalf("Markdown:\n%s", md)
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"usageScope":"manager,none"`) {
+		t.Fatalf("JSON: %s", data)
+	}
+
+	// 양쪽의 범위 종류 집합이 같으면(비율은 보지 않음) 경고 없이 한 줄로 기록 없음을 함께 적는다.
+	c, _ = Compare(a, a, "B")
+	buf.Reset()
+	c.WriteMarkdown(&buf)
+	if md := buf.String(); !strings.Contains(md, "비용·토큰 범위: 관리 세션 몫만(워커 몫 제외)·기록 없음\n") || strings.Contains(md, "범위가 다릅니다") {
+		t.Fatalf("Markdown:\n%s", md)
+	}
+}
+
+func lineWith(s, prefix string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			return l
+		}
+	}
+	return ""
 }
