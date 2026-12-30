@@ -2,7 +2,7 @@
 
 `steward retro`는 상태 폴더의 이벤트 로그(`events.jsonl`, 회전된 `events.jsonl.1` 포함)에서 **재지시(redo)·불수용(reject)·오작업(wrong)** 신호를 모아 분류하고, 반복 패턴을 스킬·하네스 코드·설정의 원인 후보에 매핑합니다. 기본은 읽기 전용 리포트이고, 명시 플래그(`--create-pr --repo`)를 줄 때만 허용된 개인 저장소에 개선안 **Draft PR**을 만듭니다. 머지는 사람이 합니다.
 
-이슈 #96의 1차 MVP 범위입니다. 대화 로그 분석, 자동 코드 패치, 벤치마크 전후 비교는 포함하지 않습니다.
+이슈 #96의 1차 MVP 범위입니다. 자동 코드 패치, 벤치마크 전후 비교는 포함하지 않습니다. 대화 로그는 `--include-transcripts`를 줄 때만 보조 신호(`transcript` 등급)로 개수만 셉니다([대화 로그 보조 분류](#대화-로그-보조-분류---include-transcripts)).
 
 ## 신호 기록: `steward worker feedback`
 
@@ -33,6 +33,7 @@ steward retro --since 14d --json                # version 1, incompletePeriod �
 steward retro --from 2026-12-01 --to 2026-12-15 # 날짜는 KST 0시, [from, to)
 steward retro --output ~/retro-2026-12.md       # 로컬 파일로 저장(권한 600, 기존 파일도 600으로 바꿈)
 steward retro --dry-run --repo ~/src/steward    # PR 미리보기(원격에 닿지 않음)
+steward retro --include-transcripts             # 대화 로그 보조 분류 절을 덧붙임(로컬 세션 기록을 읽음)
 steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이상이면 Draft PR
 ```
 
@@ -66,6 +67,22 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 | `hook-boundary` 쓰기 경계 마찰 | hook 거부 5건 이상 | `skills/cos/SKILL.md`, `internal/hook/hook.go` |
 | `unattributed` 귀속 불가 | 위에 묶이지 않은 신호 | 없음 |
 
+### 대화 로그 보조 분류 (`--include-transcripts`)
+
+`--include-transcripts`를 주면 로컬 세션 기록(Claude Code transcript·Codex rollout)의 **사용자 발화**를 결정론적 키워드 패턴으로 재지시(redo)·불수용(reject)·오작업(wrong)과 카테고리(`spec`·`verify`·`scope`·`style`·`other`)로 분류해 `transcript` 등급 보조 신호로 덧붙입니다. 리포트·`--json`·`--output`·`--dry-run`·`--create-pr` 모두에 쓸 수 있고, 주지 않으면 세션 기록을 열지 않습니다.
+
+```sh
+steward retro --include-transcripts --json
+steward retro --dry-run --repo ~/src/steward --include-transcripts
+```
+
+- **등급 분리:** `transcript`는 `explicit`·`inferred`와 따로 셉니다. 신호 합계(`summary.total`), `minCount` 비교, 원인 후보 매핑에 넣지 않습니다. 대화 로그만으로 PR 생성 기준을 넘기지 않습니다. 결과는 `--json`의 `summary.transcript`(`confidence: "transcript"`)와 리포트의 "대화 로그 보조 분류 (transcript)" 절에 나옵니다.
+- **읽는 위치:** 설정 `sessionLogRoots`(키 `claude`·`codex`), 없으면 `~/.claude/projects`·`~/.codex/sessions` 아래 `*.jsonl` 일반 파일만 읽습니다. 심볼릭 링크(파일·폴더)는 따라가지 않고 실제 경로가 루트 밖이면 건너뜁니다. 파일은 `O_NOFOLLOW`·`O_NONBLOCK`으로 열고 열린 파일이 탐색 때 본 일반 파일과 같을 때만 읽으므로, 그 사이 링크·FIFO·다른 파일로 바뀌어도 열지 않습니다. 수정 시각이 기간 시작보다 앞선 파일은 열지 않고, 발화 타임스탬프가 `[from, to)` 안인 것만 셉니다. 4 MiB를 넘는 줄은 모으지 않고 버립니다.
+- **세는 발화:** 사람이 입력한 user 발화만 셉니다. assistant 응답, 도구 결과(`tool_result`), 메타·사이드체인(서브에이전트 지시)·압축 요약, CLI가 넣은 메시지(`<command-name>`·`<system-reminder>`·환경 컨텍스트 등)는 무시합니다. Codex는 같은 발화가 `event_msg`와 `response_item` 두 줄로 남으므로 한 번만 셉니다. 한 발화에서 같은 종류는 키워드가 여럿 걸려도 1건입니다. 비대화형 워커 세션(Codex `session_meta`의 `source`가 `exec`이거나 `originator`가 `codex_exec`, Claude Code `entrypoint`가 `sdk-cli`)은 사람이 쓴 대화가 아니므로 스캔·귀속·제외 어디에도 세지 않습니다.
+- **Fail-closed 저장소 필터링:** 세션의 작업 폴더(`cwd`)를 심볼릭 링크를 푼 git toplevel의 `origin`으로 정규화해(설정 URL·fetch URL·push URL이 모두 같아야 함) `retro.allowedRepos`와 정확히 같을 때만 셉니다. `cwd`가 없거나 상대 경로·없는 폴더·git 저장소가 아님·`origin` 없음·github.com이 아님·허용 목록 밖·한 세션의 `cwd`가 서로 다른 저장소이거나 16개를 넘음 중 하나라도 해당하면 그 세션은 통째로 빼고 제외 수로만 셉니다. `allowedRepos`가 비면 세션 파일을 열지 않고 빈 집계입니다. `retro.enabled`와 관계없이 이 필터는 항상 적용됩니다. 저장소 확인용 git은 `safegit` 전역 옵션으로 실행해 저장소 설정의 훅·외부 프로그램을 실행하지 않고 원격에 닿지 않습니다.
+- **외부 산출물:** `--dry-run`·`--create-pr`의 문서·PR 본문·미리보기(JSON 포함)에는 `--repo` 대상 저장소로 귀속된 종류별·카테고리별 개수만 넣습니다. 활동량을 드러내는 세션 수·발화 수, 다른 저장소의 개수, 스캔·제외 세션 수, 저장소별 표(`byRepo`), 저장소 식별자는 넣지 않습니다. 대상 저장소의 transcript 합계가 유효 `minCount` 미만이면 개수도 싣지 않고 "minCount 미만으로 생략"만 표시합니다(JSON은 `"omitted": true`). 로컬 리포트에는 스캔·귀속·제외 세션 수와 허용 저장소별 표가 나옵니다(로컬 전용).
+- **시간 제한:** 스캔(저장소 확인 포함)은 5분 안에 끝나야 합니다. 넘으면 부분 집계를 쓰지 않고 종료 코드 1로 실패합니다.
+
 ## 설정
 
 ```json
@@ -82,7 +99,7 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 | --- | --- |
 | `enabled` | `true`일 때만 PR을 만듭니다(기본 `false`) |
 | `allowedRepos` | PR을 만들어도 되는 저장소의 정규화 식별자 `github.com/owner/repo`. 정확히 일치해야 합니다(owner·repo는 대소문자를 가리지 않고 소문자로 저장·비교). github.com이 아닌 host, glob(`*`·`?`·`[`), 로컬 경로(`/`·`~`·`.`로 시작), 스킴이 있는 URL·`git@…` 형식은 설정 오류입니다 |
-| `minCount` | PR을 만드는 최소 신호(explicit+inferred) 수(기본 3). 소량 집계로 개별 작업을 유추하지 않게 합니다 |
+| `minCount` | PR을 만드는 최소 신호(explicit+inferred) 수(기본 3). 소량 집계로 개별 작업을 유추하지 않게 합니다. `transcript` 보조 신호는 넣지 않습니다 |
 
 ## 안전장치
 
@@ -102,6 +119,7 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 ## 프라이버시 원칙
 
 - 개선안 문서와 PR 본문에는 **집계 수·비율·카테고리·원인 후보·개선 제안·반증 조건**만 넣습니다. slug, 로컬·절대 경로, 이벤트 `detail` 원문, 대화 원문, 저장소 식별자는 넣지 않습니다(테스트에서 정규식으로 확인).
+- **대화 로그(`--include-transcripts`):** 결과에는 카테고리와 개수만 남깁니다. 발화 원문, 세션 기록 파일 경로, 세션의 작업 폴더(`cwd`) 경로, 세션 ID, 브랜치·작업 slug는 어떤 출력(로컬 리포트 포함)에도 넣지 않습니다. 발화는 한 줄씩 읽어 비밀값(PEM 블록, URL 자격 증명, `Bearer` 토큰, GitHub·OpenAI·Slack·Google·AWS 키 형식, `password=`·`token:` 같은 키=값)을 `[REDACTED]`로 지운 뒤 분류하고 바로 버립니다. 마스킹한 결과도 저장·출력하지 않습니다.
 - hook 거부 사유는 hook이 기록하는 코드(`invalid_input`·`unknown_tool`·`write_tool`·`bash_unknown`)만 그대로 쓰고, 목록에 없는 값은 모양과 관계없이 `other`로 묶습니다.
 - 로컬 리포트(기본 출력·`--output`·`--json`)에는 작업별 신호(slug)와 저장소별 개수가 들어갑니다. 로컬 전용이므로 외부에 붙이지 않습니다. `--output` 파일은 같은 폴더의 600 임시 파일에 쓴 뒤 바꿔 넣으므로, 이미 있던 파일이 644였어도 600이 됩니다.
 

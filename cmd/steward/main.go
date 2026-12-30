@@ -20,6 +20,7 @@ import (
 	"github.com/nowgnas/steward/internal/notify"
 	"github.com/nowgnas/steward/internal/project"
 	"github.com/nowgnas/steward/internal/retro"
+	"github.com/nowgnas/steward/internal/retro/transcript"
 	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/status"
@@ -104,12 +105,14 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward wt list [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
-  steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--dry-run] [--create-pr --repo <경로>]
+  steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--include-transcripts] [--dry-run] [--create-pr --repo <경로>]
                                             재지시·불수용·오작업 신호(explicit·inferred·운영 지표)와 원인 후보를 분석(기본 읽기 전용,
                                             날짜는 YYYY-MM-DD(KST) 또는 RFC3339). --output: 로컬 파일 저장, --dry-run: PR 미리보기.
                                             --create-pr: 설정 retro(enabled·allowedRepos 정확 일치)를 통과하고 minCount 이상일 때만
                                             개선안 Draft PR 생성(정책 차단 5, 미달·중복은 건너뛰고 0, 머지 없음).
                                             --min-count: 1 이상, 설정 retro.minCount보다 높일 때만 효과(낮출 수 없음)
+                                            --include-transcripts: 허용 저장소로 귀속된 로컬 세션 기록의 사용자 발화를 보조 분류(transcript,
+                                            개수만, 합계·minCount에 넣지 않음)
   steward status [--watch|-w [--interval <기간>] [--all]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
   steward repos [--limit <N>] [--json]
                                             확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
@@ -177,6 +180,8 @@ type app struct {
 	appendEvent func(state.Event) error
 	// retroRunner는 retro·worker feedback의 git·gh 실행기다(nil이면 PATH의 git·gh).
 	retroRunner retro.Runner
+	// transcriptResolver는 retro --include-transcripts의 cwd → 저장소 확인기다(nil이면 safegit으로 git 실행).
+	transcriptResolver transcript.Resolver
 }
 
 func (a app) clock() time.Time {
