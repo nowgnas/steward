@@ -26,7 +26,9 @@ type fakeRunner struct {
 	prList    string // gh pr list 출력
 	prHead    string // gh pr list --head 출력(빈 값이면 [])
 	merged    bool   // 기본 브랜치에 문서가 있음(cat-file -e 성공)
-	parent    string // rev-parse <rev>^1 결과(빈 값이면 기본 브랜치와 같음)
+	parent    string // rev-list --parents의 부모(빈 값이면 base1, "none"이면 부모 없음, 공백으로 여러 개)
+	mergeBase string // merge-base 출력(빈 값이면 부모와 같음 = 부모가 기본 브랜치의 조상)
+	lsTree    string // ls-tree 출력(빈 값이면 일반 파일 100644)
 	revCount  string // rev-list --count 결과(빈 값이면 1)
 	diffTree  string // diff-tree 출력(빈 값이면 개선안 문서 1건)
 	remoteDoc string // cat-file blob 출력(빈 값이면 prRequest의 문서와 같음)
@@ -68,12 +70,19 @@ func (f *fakeRunner) Run(_ context.Context, dir, name string, args ...string) (s
 	case "remote":
 		return or(f.pushURL, f.origin) + "\n", nil
 	case "rev-parse":
-		if strings.HasSuffix(args[1], "^{commit}") {
-			return "base1\n" + or(f.parent, "base1") + "\n", nil
-		}
 		return dir + "\n", nil
 	case "rev-list":
+		if args[1] == "--parents" {
+			if f.parent == "none" {
+				return "head1\n", nil
+			}
+			return "head1 " + or(f.parent, "base1") + "\n", nil
+		}
 		return or(f.revCount, "1") + "\n", nil
+	case "merge-base":
+		return or(f.mergeBase, args[1]) + "\n", nil
+	case "ls-tree":
+		return or(f.lsTree, "100644 blob abc123\tdocs/retro/2026-12-30.md\n"), nil
 	case "diff-tree":
 		return or(f.diffTree, "docs/retro/2026-12-30.md\n"), nil
 	case "cat-file":
@@ -195,7 +204,11 @@ func TestCreatePRIdempotent(t *testing.T) {
 	}{
 		{"원격 브랜치 있는데 내용이 문서 1건 아님", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", diffTree: "docs/retro/2026-12-30.md\nMakefile\n"}, PRSkippedBranch},
 		{"원격 브랜치 있는데 커밋 여러 개", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", revCount: "2"}, PRSkippedBranch},
-		{"원격 브랜치 있는데 기본 브랜치 위가 아님", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", parent: "other"}, PRSkippedBranch},
+		{"원격 브랜치 있는데 부모가 기본 브랜치 계보가 아님", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", parent: "other", mergeBase: "base0"}, PRSkippedBranch},
+		{"원격 브랜치가 부모 없는 orphan", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", parent: "none"}, PRSkippedBranch},
+		{"원격 브랜치가 머지 커밋", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", parent: "base1 other"}, PRSkippedBranch},
+		{"원격 문서가 심볼릭 링크", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", lsTree: "120000 blob abc123\tdocs/retro/2026-12-30.md\n"}, PRSkippedBranch},
+		{"원격 문서가 실행 파일", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", lsTree: "100755 blob abc123\tdocs/retro/2026-12-30.md\n"}, PRSkippedBranch},
 		{"원격 브랜치 있는데 문서 내용이 다름", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", remoteDoc: "# other\n"}, PRSkippedBranch},
 		{"원격 브랜치 있는데 문서 끝 줄바꿈만 다름", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", remoteDoc: "# doc"}, PRSkippedBranch},
 		{"원격 브랜치 있고 이미 머지됨", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", merged: true}, PRSkippedExists},
@@ -254,10 +267,11 @@ func TestCreatePRPushTargetPinned(t *testing.T) {
 // TestCreatePRFinalCommitFiles는 최종 커밋의 변경 파일이 개선안 문서 1건이 아니면 push하지 않는지 본다.
 func TestCreatePRFinalCommitFiles(t *testing.T) {
 	for name, f := range map[string]*fakeRunner{
-		"다른 파일 함께":  {origin: "https://github.com/me/proj", prList: "[]", diffTree: "docs/retro/2026-12-30.md\n.github/workflows/x.yml\n"},
-		"다른 파일만":    {origin: "https://github.com/me/proj", prList: "[]", diffTree: "docs/retro/2026-12-29.md\n"},
-		"변경 없음":     {origin: "https://github.com/me/proj", prList: "[]", diffTree: "\n"},
-		"부모가 기본 아님": {origin: "https://github.com/me/proj", prList: "[]", parent: "x"},
+		"다른 파일 함께":     {origin: "https://github.com/me/proj", prList: "[]", diffTree: "docs/retro/2026-12-30.md\n.github/workflows/x.yml\n"},
+		"다른 파일만":       {origin: "https://github.com/me/proj", prList: "[]", diffTree: "docs/retro/2026-12-29.md\n"},
+		"변경 없음":        {origin: "https://github.com/me/proj", prList: "[]", diffTree: "\n"},
+		"부모가 기본 계보 아님": {origin: "https://github.com/me/proj", prList: "[]", parent: "x", mergeBase: "y"},
+		"실행 파일로 커밋됨":   {origin: "https://github.com/me/proj", prList: "[]", lsTree: "100755 blob abc\tdocs/retro/2026-12-30.md\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := CreatePR(context.Background(), f, prRequest(t))
@@ -321,6 +335,12 @@ func TestCreatePRRecoversMissingPR(t *testing.T) {
 	}
 	if f.has("git push") || f.has("git worktree") || f.has("git commit") {
 		t.Fatalf("복구는 push·커밋하지 않아야 함: %v", f.calls)
+	}
+
+	// 앞선 실행 뒤 기본 브랜치가 전진해 부모가 현재 기본 브랜치가 아니어도, 부모가 그 조상이면 복구한다.
+	f = &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", parent: "oldbase"}
+	if res, err := CreatePR(context.Background(), f, prRequest(t)); err != nil || res.Status != PRRecovered || f.has("git push") {
+		t.Fatalf("기본 브랜치 전진 뒤 복구 = %+v %v\n%v", res, err, f.calls)
 	}
 
 	// PR 생성이 또 실패하면 오류(종료 코드 1)로 알린다.
@@ -530,5 +550,75 @@ func TestExecRunnerSafeGit(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("저장소 설정의 프로그램이 실행됨")
+	}
+}
+
+// TestExpectSingleDocCommitRealGit은 실제 git으로 복구 검증 경계를 본다: 기본 브랜치가 전진해도 부모가 그 조상이면 통과,
+// 다른 계보·orphan·심볼릭 링크·실행 파일·커밋 2개는 errNotDocCommit(건너뜀)이다.
+func TestExpectSingleDocCommitRealGit(t *testing.T) {
+	repo := gitRepo(t, "https://github.com/me/proj.git")
+	gitIn(t, repo, "config", "user.name", "t")
+	gitIn(t, repo, "config", "user.email", "t@example.com")
+	const file = "docs/retro/2026-12-30.md"
+	write := func(name, body string, mode os.FileMode) {
+		t.Helper()
+		p := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, repo, "add", "--", name)
+	}
+	commit := func(msg string) { t.Helper(); gitIn(t, repo, "commit", "-q", "-m", msg) }
+	ctx := context.Background()
+	git := func(dir string, args ...string) (string, error) { return ExecRunner{}.Run(ctx, dir, "git", args...) }
+
+	write("README", "r\n", 0o644)
+	commit("base")
+	gitIn(t, repo, "branch", "-M", "main")
+	gitIn(t, repo, "checkout", "-q", "-b", "doc")
+	write(file, "# doc\n", 0o644)
+	commit("doc")
+	gitIn(t, repo, "checkout", "-q", "-b", "exec", "main")
+	write(file, "# doc\n", 0o755)
+	commit("exec")
+	gitIn(t, repo, "checkout", "-q", "-b", "link", "main")
+	if err := os.MkdirAll(filepath.Join(repo, "docs", "retro"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../README", filepath.Join(repo, filepath.FromSlash(file))); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", "--", file)
+	commit("link")
+	gitIn(t, repo, "checkout", "-q", "-b", "two", "main")
+	write("x.txt", "x\n", 0o644)
+	commit("x")
+	write(file, "# doc\n", 0o644)
+	commit("doc2")
+	gitIn(t, repo, "checkout", "-q", "--orphan", "orphan")
+	gitIn(t, repo, "rm", "-rq", "--cached", ".")
+	write(file, "# doc\n", 0o644)
+	commit("orphan")
+	gitIn(t, repo, "checkout", "-q", "--orphan", "other")
+	gitIn(t, repo, "rm", "-rq", "--cached", ".")
+	write("y.txt", "y\n", 0o644)
+	commit("other root")
+	write(file, "# doc\n", 0o644)
+	commit("doc on other")
+	// 앞선 실행 뒤 기본 브랜치가 전진했다.
+	gitIn(t, repo, "checkout", "-q", "-f", "main")
+	write("later.txt", "l\n", 0o644)
+	commit("later")
+
+	if err := expectSingleDocCommit(git, repo, "doc", "main", file); err != nil {
+		t.Fatalf("기본 브랜치 전진 뒤에도 통과해야 함: %v", err)
+	}
+	for _, rev := range []string{"exec", "link", "two", "orphan", "other"} {
+		if err := expectSingleDocCommit(git, repo, rev, "main", file); !errors.Is(err, errNotDocCommit) {
+			t.Errorf("%s: errNotDocCommit이어야 함: %v", rev, err)
+		}
 	}
 }

@@ -49,7 +49,7 @@ type gitFunc func(dir string, args ...string) (string, error)
 
 // CreatePR는 격리된 임시 worktree에서 개선안 문서 1개만 커밋해 검증된 origin에 올리고 Draft PR을 연다.
 // 열린 retro PR이나 기본 브랜치의 같은 날짜 문서가 있으면 아무것도 만들지 않는다(멱등). 원격 브랜치가 이미 있고
-// 그 내용이 기본 브랜치 위의 같은 개선안 문서 커밋 1개뿐이면(앞선 실행이 push 뒤 PR 생성에 실패한 경우) 다시 push하지
+// 그 내용이 기본 브랜치 계보 위의 같은 개선안 문서 커밋 1개뿐이면(그 뒤 기본 브랜치가 전진해도 됨)(앞선 실행이 push 뒤 PR 생성에 실패한 경우) 다시 push하지
 // 않고 그 브랜치로 Draft PR만 다시 만든다. 머지는 하지 않는다.
 func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err error) {
 	res = PRResult{Branch: Branch(req.Day), File: DocPath(req.Day)}
@@ -126,7 +126,7 @@ func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err
 	if err := expectStatus(git, wt, nil); err != nil {
 		return res, err
 	}
-	// 최종 커밋이 기본 브랜치 위의 커밋 1개이고 바꾼 파일이 개선안 문서 1건뿐인지 확인한다.
+	// 최종 커밋이 기본 브랜치 위의 커밋 1개이고 바꾼 파일이 개선안 문서(일반 파일) 1건뿐인지 확인한다.
 	if err := expectSingleDocCommit(git, wt, "HEAD", baseRef, res.File); err != nil {
 		return res, err
 	}
@@ -146,7 +146,7 @@ func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err
 }
 
 // recoverPR는 원격에 이미 있는 retro 브랜치로 Draft PR만 다시 만든다. 기본 브랜치에 문서가 이미 있으면(머지됨)
-// 건너뛰고, 브랜치 내용이 기본 브랜치 위의 개선안 문서 커밋 1개가 아니거나 그 문서 내용이 req.Document와 다르면
+// 건너뛰고, 브랜치 내용이 기본 브랜치 계보 위의 개선안 문서 커밋 1개가 아니거나(orphan·머지·다른 계보·일반 파일 아님 포함) 그 문서 내용이 req.Document와 다르면
 // 손대지 않고 건너뛴다. push는 하지 않는다.
 func recoverPR(ctx context.Context, run Runner, req PRRequest, res PRResult, baseRef, ghRepo string) (PRResult, error) {
 	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
@@ -288,25 +288,38 @@ func writeDocument(wt, file, doc string, clean func() error) (exists bool, err e
 	return false, nil
 }
 
-// errNotDocCommit은 커밋이 기본 브랜치 위의 개선안 문서 커밋 1개가 아니라는 뜻이다.
+// errNotDocCommit은 커밋이 기본 브랜치 계보 위의 개선안 문서 커밋 1개가 아니라는 뜻이다.
 var errNotDocCommit = errors.New("커밋 내용이 개선안 문서 1건이 아니라 중단합니다")
 
-// expectSingleDocCommit은 rev가 baseRef 바로 위의 커밋 1개이고(`rev-list --count baseRef..rev`가 1, 부모가 baseRef),
-// 그 커밋이 바꾼 파일이 file 하나뿐인지(`git diff-tree --no-commit-id --name-only -r`) 본다.
+// expectSingleDocCommit은 rev가 기본 브랜치 계보 위의 개선안 문서 커밋 1개인지 본다:
+// 부모가 정확히 1개이고(부모 없는 orphan·머지 커밋 제외), 그 부모가 baseRef의 조상이며(merge-base가 부모와 같음,
+// 앞선 실행 뒤 기본 브랜치가 전진해도 됨), baseRef에 없는 커밋이 rev 하나뿐이고(`rev-list --count baseRef..rev`가 1),
+// 바꾼 파일이 file 하나이며(`diff-tree --name-only`), 그 파일이 일반 파일(`ls-tree` 모드 100644 blob)이어야 한다.
+// 조건을 벗어나면 errNotDocCommit, git 실행 실패는 다른 오류다.
 func expectSingleDocCommit(git gitFunc, dir, rev, baseRef, file string) error {
 	bad := errNotDocCommit
-	out, err := git(dir, "rev-parse", baseRef+"^{commit}", rev+"^1^{commit}")
+	out, err := git(dir, "rev-list", "--parents", "-n", "1", rev)
 	if err != nil {
 		return fmt.Errorf("커밋을 확인하지 못했습니다: %w", err)
 	}
-	if ids := strings.Fields(out); len(ids) != 2 || ids[0] != ids[1] {
+	ids := strings.Fields(out)
+	if len(ids) != 2 {
 		return bad
 	}
+	parent := ids[1]
 	out, err = git(dir, "rev-list", "--count", baseRef+".."+rev)
 	if err != nil {
 		return fmt.Errorf("커밋을 확인하지 못했습니다: %w", err)
 	}
 	if strings.TrimSpace(out) != "1" {
+		return bad
+	}
+	// 위 개수가 1이면 부모는 baseRef에서 닿는 커밋이라 merge-base는 실패하지 않는다. 그래도 조상 관계를 직접 확인한다.
+	out, err = git(dir, "merge-base", parent, baseRef)
+	if err != nil {
+		return fmt.Errorf("커밋을 확인하지 못했습니다: %w", err)
+	}
+	if strings.TrimSpace(out) != parent {
 		return bad
 	}
 	out, err = git(dir, "diff-tree", "--no-commit-id", "--name-only", "-r", rev)
@@ -320,6 +333,13 @@ func expectSingleDocCommit(git gitFunc, dir, rev, baseRef, file string) error {
 		}
 	}
 	if len(files) != 1 || files[0] != file {
+		return bad
+	}
+	out, err = git(dir, "ls-tree", rev, "--", file)
+	if err != nil {
+		return fmt.Errorf("커밋의 파일 형식을 확인하지 못했습니다: %w", err)
+	}
+	if meta, path, ok := strings.Cut(strings.TrimRight(out, "\r\n"), "\t"); !ok || path != file || !strings.HasPrefix(meta, "100644 blob ") {
 		return bad
 	}
 	return nil
