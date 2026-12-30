@@ -190,16 +190,18 @@ func createDraft(ctx context.Context, run Runner, dir, ghRepo, base string, req 
 	return lastLine(out), nil
 }
 
-// openRetroPR는 열린 retro PR이 있는지 본다. 같은 날짜 브랜치는 --head로 정확히 찾고(목록 상한과 무관),
-// 다른 날짜의 retro/ 브랜치는 열린 PR 목록(최대 100건)에서 찾는다.
+// openRetroPR는 열린 retro PR이 있는지 본다. 같은 날짜 브랜치는 --head로 찾고, 다른 날짜의 retro/ 브랜치는 열린
+// PR 목록(최대 100건)에서 찾는다. retro PR은 늘 이 저장소의 브랜치로 열므로 fork에서 온 PR(isCrossRepository)은
+// head 이름이 retro/여도 보지 않는다(남의 PR 때문에 건너뛰지 않음).
 func openRetroPR(ctx context.Context, run Runner, dir, ghRepo, branch string) (string, bool, error) {
 	type pr struct {
-		HeadRefName string `json:"headRefName"`
-		URL         string `json:"url"`
+		HeadRefName       string `json:"headRefName"`
+		URL               string `json:"url"`
+		IsCrossRepository bool   `json:"isCrossRepository"`
 	}
 	list := func(extra ...string) ([]pr, error) {
 		args := append([]string{"pr", "list", "--repo", ghRepo, "--state", "open"}, extra...)
-		out, err := run.Run(ctx, dir, "gh", append(args, "--json", "headRefName,url")...)
+		out, err := run.Run(ctx, dir, "gh", append(args, "--json", "headRefName,url,isCrossRepository")...)
 		if err != nil {
 			return nil, fmt.Errorf("열린 PR을 확인하지 못했습니다: %w", err)
 		}
@@ -207,9 +209,15 @@ func openRetroPR(ctx context.Context, run Runner, dir, ghRepo, branch string) (s
 		if err := json.Unmarshal([]byte(out), &prs); err != nil {
 			return nil, errors.New("열린 PR 목록을 해석하지 못했습니다")
 		}
-		return prs, nil
+		own := prs[:0]
+		for _, p := range prs {
+			if !p.IsCrossRepository {
+				own = append(own, p)
+			}
+		}
+		return own, nil
 	}
-	same, err := list("--head", branch, "--limit", "1")
+	same, err := list("--head", branch, "--limit", "100")
 	if err != nil {
 		return "", false, err
 	}

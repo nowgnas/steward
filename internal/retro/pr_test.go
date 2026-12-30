@@ -213,6 +213,8 @@ func TestCreatePRIdempotent(t *testing.T) {
 		{"원격 브랜치 있는데 문서 끝 줄바꿈만 다름", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", remoteDoc: "# doc"}, PRSkippedBranch},
 		{"원격 브랜치 있고 이미 머지됨", &fakeRunner{origin: "https://github.com/me/proj", branchOut: "abc\trefs/heads/retro/2026-12-30\n", prList: "[]", merged: true}, PRSkippedExists},
 		{"열린 retro PR 있음", &fakeRunner{origin: "https://github.com/me/proj", prList: `[{"headRefName":"feat/x"},{"headRefName":"retro/2026-12-29"}]`}, PRSkippedOpen},
+		{"fork PR만 retro/ 이름이면 무시하고 만듦", &fakeRunner{origin: "https://github.com/me/proj", prList: `[{"headRefName":"retro/2026-12-29","isCrossRepository":true}]`,
+			prHead: `[{"headRefName":"retro/2026-12-30","url":"https://github.com/me/proj/pull/9","isCrossRepository":true}]`}, PRCreated},
 		{"같은 날짜 열린 PR(--head)", &fakeRunner{origin: "https://github.com/me/proj", prList: "[]", prHead: `[{"headRefName":"retro/2026-12-30","url":"https://github.com/me/proj/pull/3"}]`}, PRSkippedOpen},
 	}
 	for _, c := range cases {
@@ -221,7 +223,7 @@ func TestCreatePRIdempotent(t *testing.T) {
 			if err != nil || res.Status != c.status {
 				t.Fatalf("결과 = %+v %v", res, err)
 			}
-			if c.f.has("git worktree") || c.f.has("git push") || c.f.has("gh pr create") {
+			if c.status != PRCreated && (c.f.has("git worktree") || c.f.has("git push") || c.f.has("gh pr create")) {
 				t.Fatalf("건너뛸 때 만들면 안 됨: %v", c.f.calls)
 			}
 		})
