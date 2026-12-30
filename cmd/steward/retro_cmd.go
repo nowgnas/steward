@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -196,9 +197,21 @@ func (a app) scanTranscripts(cfg config.Config, from, to time.Time) (retro.Trans
 		Resolve:      a.transcriptResolver,
 	})
 	if err != nil {
-		return sum, fmt.Errorf("대화 로그 보조 분류를 끝내지 못했습니다(시간 초과): %w", err)
+		return sum, transcriptScanError(err)
 	}
 	return sum, nil
+}
+
+// transcriptScanError는 스캔 실패를 원인별 문구로 바꾼다. 원래 오류 문자열(로컬 경로가 들어갈 수 있음)은 싣지 않는다.
+func transcriptScanError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("대화 로그 보조 분류를 끝내지 못했습니다(시간 제한 %v 초과)", transcriptTimeout)
+	case errors.Is(err, context.Canceled):
+		return errors.New("대화 로그 보조 분류를 끝내지 못했습니다(취소됨)")
+	default:
+		return errors.New("대화 로그 보조 분류를 끝내지 못했습니다")
+	}
 }
 
 // effectiveMinCount는 PR(미리보기 포함)에 쓰는 최소 신호 수다. 설정 retro.minCount(0이면 기본값)가 프라이버시

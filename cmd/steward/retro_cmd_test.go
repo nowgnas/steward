@@ -499,3 +499,21 @@ func TestRetroIncludeTranscripts(t *testing.T) {
 		t.Fatalf("허용 목록 없음 = %d %s", code, out)
 	}
 }
+
+// TestTranscriptScanError는 스캔 실패 문구가 원인(시간 제한·취소·그 밖)에 맞고 원래 오류 문자열(경로)을 싣지 않는지 본다.
+func TestTranscriptScanError(t *testing.T) {
+	cases := map[string]struct {
+		err        error
+		want, deny string
+	}{
+		"시간 제한": {fmt.Errorf("walk /home/u/.codex: %w", context.DeadlineExceeded), "시간 제한", "취소"},
+		"취소":    {fmt.Errorf("walk /home/u/.codex: %w", context.Canceled), "취소됨", "시간"},
+		"그 밖":   {fmt.Errorf("open /home/u/.codex/x.jsonl: denied"), "끝내지 못했습니다", "시간"},
+	}
+	for name, c := range cases {
+		msg := transcriptScanError(c.err).Error()
+		if !strings.Contains(msg, c.want) || strings.Contains(msg, c.deny) || strings.Contains(msg, "/home/u") {
+			t.Errorf("%s: %q", name, msg)
+		}
+	}
+}
