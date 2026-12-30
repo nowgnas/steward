@@ -47,10 +47,10 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 | `user_feedback` | `redo`·`reject`·`wrong` | `explicit` | `steward worker feedback`으로 남긴 기록(카테고리 보존) |
 | `worker_updated` | `redo` | `inferred` | 사람 리뷰·에이전트 리뷰·완료 → 진행으로 돌아간 전이(`steward report`의 재작업과 같음) |
 | `worker_intervened` | `wrong` | `inferred` | `--kind fix` 또는 `--kind rerun` 개입 |
-| `review_saved` | `wrong` | `inferred` | 리뷰 결과에 must fix가 1건 이상 |
+| `review_saved` | `wrong` | `inferred` | 리뷰 결과에 must fix가 1건 이상. 작업이 다시 시작(→ `running`)되기 전에 같은 결과를 다시 저장한 것은 한 번만 셉니다 |
 | `hook_denied` | 운영 지표 | `operational` | slug 없는 전역 이벤트라 작업별 분류와 따로 셈 |
 
-신호로 세지 않는 것: `cli_limited`, 시작 실패, `review_failed`(모델 등급·계열 검사), `review_dismissed`, `review record --new`로 slug를 다시 쓴 직전의 재작업 전이, 워커 기록의 `LastRun.EvidenceCheck`(현재 상태를 덮어쓰는 필드). 결과 줄이 없거나 깨진 실행(`result missing`·`invalid`)은 신호가 아니라 원인 매핑의 근거로만 씁니다.
+신호로 세지 않는 것: `cli_limited`, 시작 실패, `review_failed`(모델 등급·계열 검사), `review_dismissed`, `review record --new`로 slug를 다시 쓴 직전의 재작업 전이(그 사이 다른 상태 변경이 끼어도, 기간 뒤에 기록돼도 다음 검토·완료 상태 전이면 뺌), 워커 기록의 `LastRun.EvidenceCheck`(현재 상태를 덮어쓰는 필드). 결과 줄이 없거나 깨진 실행(`result missing`·`invalid`)은 신호가 아니라 원인 매핑의 근거로만 씁니다. "must fix 뒤 재작업" 짝짓기는 같은 `(repo, slug)`에서 must fix 리뷰 뒤의 재작업만 보고, must fix 0건 리뷰가 저장되면 앞선 must fix는 만료돼 그 뒤 재작업과 짝짓지 않습니다.
 
 자동 이벤트에서 읽은 `inferred`는 관측 후보일 뿐 원인이 확정된 것이 아닙니다.
 

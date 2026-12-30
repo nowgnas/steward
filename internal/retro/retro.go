@@ -173,19 +173,24 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 	// 작업 상태는 (repo, slug)로 따로 둔다. 다른 저장소의 같은 slug가 전이 판단을 흐리지 않게 한다.
 	type workKey struct{ repo, slug string }
 	status := map[workKey]string{}
-	lastRework := map[workKey]int{}    // 마지막 worker_updated가 만든 재작업 신호의 위치(없으면 -1)
-	mustFixSeen := map[workKey][]int{} // 이 작업에서 지금까지 나온 must fix 리뷰 신호의 위치
+	// lastRework는 이 작업의 마지막 재작업 신호 위치다(없으면 -1). 다음 검토·완료 상태가 되기 전까지 유지해
+	// 사이에 막힘 등 다른 상태 변경이 끼어도 review record --new가 그 전이를 재지시에서 뺄 수 있게 한다.
+	lastRework := map[workKey]int{}
+	// mustFixSeen은 이 작업에서 아직 유효한 must fix 리뷰 신호의 위치다. must fix 0건 리뷰가 나오면 비운다(만료).
+	mustFixSeen := map[workKey][]int{}
+	// lastMustFix는 마지막으로 센 must fix 리뷰의 detail이다. 그 뒤 작업이 다시 시작되기 전에 같은 결과를 다시 저장한
+	// review_saved는 같은 리뷰로 보고 한 번만 센다.
+	lastMustFix := map[workKey]string{}
 	reset := func(k workKey) {
 		delete(status, k)
 		delete(lastRework, k)
 		delete(mustFixSeen, k)
+		delete(lastMustFix, k)
 	}
 	var signals []Signal
 	for _, e := range events {
-		if !e.At.Before(to) {
-			continue
-		}
-		inside := !e.At.Before(from)
+		// 기간 뒤 이벤트는 신호로 세지 않고 작업 상태만 이어 간다(기간 뒤에 기록된 review record --new도 반영).
+		inside := !e.At.Before(from) && e.At.Before(to)
 		counted := inside && (!opts.External || (opts.Repo != "" && e.Repo == opts.Repo))
 		add := func(confidence, kind, source, category string) int {
 			signals = append(signals, Signal{At: e.At, Slug: e.Slug, Repo: e.Repo, Confidence: confidence, Kind: kind, Source: source, Category: category})
@@ -203,18 +208,27 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 				continue
 			}
 			prev := status[key]
-			lastRework[key] = -1
-			if counted && e.Status == "running" && (prev == "review" || prev == "reviewing" || prev == "done") {
-				i := add(Inferred, KindRedo, SourceRework, "")
-				lastRework[key] = i
-				signals[i].afterMustFix = mustFixSeen[key]
+			switch e.Status {
+			case "running":
+				delete(lastMustFix, key)
+				if prev == "review" || prev == "reviewing" || prev == "done" {
+					lastRework[key] = -1
+					if counted {
+						i := add(Inferred, KindRedo, SourceRework, "")
+						lastRework[key] = i
+						signals[i].afterMustFix = mustFixSeen[key]
+					}
+				}
+			case "review", "reviewing", "done":
+				lastRework[key] = -1
 			}
 			status[key] = e.Status
 		case state.EventWorkerRemoved:
 			reset(key)
 		case state.EventReviewRecorded:
 			// review record --new는 slug를 다른 작업에 다시 쓴 것이다. 앞 작업의 상태를 지워 이후의 시작(→ running)을
-			// 재작업으로 보지 않고, 이미 running으로 바뀐 뒤에 기록됐으면 바로 앞의 재작업 전이를 재지시로 보지 않는다.
+			// 재작업으로 보지 않고, 이미 running으로 바뀐 뒤에 기록됐으면(그 뒤 검토·완료 상태가 되기 전) 그 재작업 전이를
+			// 재지시로 보지 않는다.
 			if e.Kind == "new" && e.Slug != "" {
 				if i, ok := lastRework[key]; ok && i >= 0 {
 					signals[i].dropped = true
@@ -236,8 +250,22 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 				add(Inferred, KindWrong, SourceInterveneRun, "")
 			}
 		case state.EventReviewSaved:
-			if counted && e.Slug != "" && mustFixCount(e.Detail) >= 1 {
-				mustFixSeen[key] = append(mustFixSeen[key], add(Inferred, KindWrong, SourceReviewMustFix, ""))
+			if e.Slug == "" {
+				continue
+			}
+			n, ok := mustFixCount(e.Detail)
+			switch {
+			case ok && n == 0:
+				// must fix 0건 리뷰는 앞선 must fix를 대체한다. 이후 재작업을 그 must fix와 짝짓지 않는다.
+				delete(mustFixSeen, key)
+				delete(lastMustFix, key)
+			case n >= 1 && lastMustFix[key] == e.Detail:
+				// 작업이 다시 시작되기 전에 같은 결과를 다시 저장한 것은 같은 리뷰다.
+			case n >= 1:
+				lastMustFix[key] = e.Detail
+				if counted {
+					mustFixSeen[key] = append(mustFixSeen[key], add(Inferred, KindWrong, SourceReviewMustFix, ""))
+				}
 			}
 		case state.EventHookDenied:
 			if counted {
@@ -282,18 +310,18 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 	return r
 }
 
-// mustFixCount는 review_saved detail("must fix N · improve M")의 N이다. 읽지 못하면 0이다.
-func mustFixCount(detail string) int {
+// mustFixCount는 review_saved detail("must fix N · improve M")의 N이다. 읽지 못하면 ok가 false다.
+func mustFixCount(detail string) (int, bool) {
 	rest, ok := strings.CutPrefix(detail, "must fix ")
 	if !ok {
-		return 0
+		return 0, false
 	}
 	num, _, _ := strings.Cut(rest, " ")
 	n, err := strconv.Atoi(num)
 	if err != nil || n < 0 {
-		return 0
+		return 0, false
 	}
-	return n
+	return n, true
 }
 
 // reasonCode는 hook 거부 detail을 사유 코드로 줄인다. 코드 모양(영문 소문자·밑줄)이 아니면 other로 묶는다(원문을 옮기지 않음).

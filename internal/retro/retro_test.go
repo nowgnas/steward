@@ -429,3 +429,68 @@ func TestReworkAfterMustFixOrder(t *testing.T) {
 		})
 	}
 }
+
+// TestMustFixExpiry는 must fix 0건 리뷰가 앞선 must fix를 만료시키고, 작업이 다시 시작되기 전 같은 must fix 결과를
+// 다시 저장한 review_saved는 한 번만 세는지 본다.
+func TestMustFixExpiry(t *testing.T) {
+	added := ev(0, state.EventWorkerAdded, "job", withStatus("running"))
+	saved := func(min int, d string) state.Event { return ev(min, state.EventReviewSaved, "job", withDetail(d)) }
+	upd := func(min int, s string) state.Event { return ev(min, state.EventWorkerUpdated, "job", withStatus(s)) }
+	cases := []struct {
+		name               string
+		events             []state.Event
+		mustFix, after, mf int
+	}{
+		{"must fix 0건 리뷰 뒤 재작업은 짝짓지 않음", []state.Event{added, saved(1, "must fix 2 · improve 0"), upd(2, "review"), upd(3, "running"),
+			saved(4, "must fix 0 · improve 1"), upd(5, "done"), upd(6, "running")}, 1, 1, 1},
+		{"0건 뒤 다시 must fix면 새로 짝지음", []state.Event{added, saved(1, "must fix 1 · improve 0"), saved(2, "must fix 0 · improve 0"),
+			saved(3, "must fix 1 · improve 0"), upd(4, "review"), upd(5, "running")}, 2, 1, 1},
+		{"읽지 못하는 detail은 만료하지 않음", []state.Event{added, saved(1, "must fix 1 · improve 0"), saved(2, "garbled"), upd(3, "review"), upd(4, "running")}, 1, 1, 1},
+		{"같은 결과 연속 저장은 한 번", []state.Event{added, saved(1, "must fix 2 · improve 1"), saved(2, "must fix 2 · improve 1"), saved(3, "must fix 2 · improve 1")}, 1, 0, 0},
+		{"결과가 다르면 따로 셈", []state.Event{added, saved(1, "must fix 2 · improve 1"), saved(2, "must fix 1 · improve 1")}, 2, 0, 0},
+		{"재작업 뒤 같은 결과는 새 리뷰", []state.Event{added, saved(1, "must fix 1 · improve 0"), upd(2, "review"), upd(3, "running"), saved(4, "must fix 1 · improve 0")}, 2, 1, 1},
+		{"기간 앞 저장의 중복은 기간 안에서도 세지 않음", []state.Event{ev(-10, state.EventWorkerAdded, "job", withStatus("running")), ev(-5, state.EventReviewSaved, "job", withDetail("must fix 1 · improve 0")), saved(1, "must fix 1 · improve 0")}, 0, 0, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := Build(c.events, t0, at(60), Options{})
+			s := r.Summary
+			if s.InferredBySource[SourceReviewMustFix] != c.mustFix || s.ReworkAfterMustFix != c.after || s.MustFixBeforeRework != c.mf {
+				t.Fatalf("요약 = %+v", s)
+			}
+		})
+	}
+}
+
+// TestReviewRecordNewLater는 review record --new가 재작업 전이 바로 뒤가 아니어도(사이에 다른 상태 변경), 기간 뒤에
+// 기록돼도 그 전이를 재지시에서 빼고, 그 사이 검토·완료 상태를 거쳤으면 빼지 않는지 본다.
+func TestReviewRecordNewLater(t *testing.T) {
+	base := []state.Event{
+		ev(0, state.EventWorkerAdded, "job", withStatus("running")),
+		ev(5, state.EventWorkerUpdated, "job", withStatus("done")),
+		ev(10, state.EventWorkerUpdated, "job", withStatus("running")),
+	}
+	cases := []struct {
+		name string
+		tail []state.Event
+		want int
+	}{
+		{"사이에 blocked", []state.Event{ev(11, state.EventWorkerUpdated, "job", withStatus("blocked")), ev(12, state.EventReviewRecorded, "job", withKind("new"))}, 0},
+		{"기간 뒤에 기록", []state.Event{ev(90, state.EventReviewRecorded, "job", withKind("new"))}, 0},
+		{"검토를 거친 뒤 기록", []state.Event{ev(11, state.EventWorkerUpdated, "job", withStatus("review")), ev(12, state.EventReviewRecorded, "job", withKind("new"))}, 1},
+		{"--new 없음", nil, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := Build(append(append([]state.Event(nil), base...), c.tail...), t0, at(60), Options{})
+			if r.Summary.InferredBySource[SourceRework] != c.want {
+				t.Fatalf("재작업 = %d, want %d (%+v)", r.Summary.InferredBySource[SourceRework], c.want, r.Signals)
+			}
+		})
+	}
+	// 기간 뒤 이벤트는 신호로 세지 않는다.
+	late := append(append([]state.Event(nil), base...), ev(70, state.EventWorkerUpdated, "job", withStatus("done")), ev(80, state.EventWorkerUpdated, "job", withStatus("running")))
+	if r := Build(late, t0, at(60), Options{}); r.Summary.Total != 1 {
+		t.Fatalf("기간 뒤 전이를 셈: %+v", r.Signals)
+	}
+}
