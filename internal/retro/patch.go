@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -28,8 +29,10 @@ const MaxPatchFiles = 10
 // 자동 패치 결과 상태(PR 상태와 같은 이름은 같은 뜻).
 const (
 	PatchSkippedNoTargets = "skipped_no_targets" // 대상 파일이 있는 원인 후보가 없음(CLI를 실행하지 않음)
-	PatchSkippedNoChanges = "skipped_no_changes" // CLI가 아무 파일도 바꾸지 않음(PR을 만들지 않음)
-	PatchSkippedClosedPR  = "skipped_closed_pr"  // 원격 패치 브랜치에 사람이 닫거나 머지한 PR이 있음(다시 열지 않음)
+	// PatchSkippedMissingTargets는 대상 파일이 기본 브랜치에 일반 파일로 하나도 없음(CLI를 실행하지 않음)이다.
+	PatchSkippedMissingTargets = "skipped_missing_targets"
+	PatchSkippedNoChanges      = "skipped_no_changes" // CLI가 아무 파일도 바꾸지 않음(PR을 만들지 않음)
+	PatchSkippedClosedPR       = "skipped_closed_pr"  // 원격 패치 브랜치에 사람이 닫거나 머지한 PR이 있음(다시 열지 않음)
 )
 
 // cleanupTimeout은 취소·시간 초과 뒤에도 임시 worktree를 지우는 데 쓰는 시간 상한이다.
@@ -78,7 +81,12 @@ func PlanPatch(causes []Cause) PatchPlan {
 		if len(targets) == 0 {
 			continue
 		}
-		p.Causes = append(p.Causes, c)
+		// 프롬프트·계획 JSON에 바꿀 수 없는 경로가 실리지 않게 필터링한 대상으로 바꾼 복사본을 넣는다(원본 슬라이스 공유 없음).
+		cc := c
+		cc.Targets = targets
+		cc.Evidence = slices.Clone(c.Evidence)
+		cc.Suggestions = slices.Clone(c.Suggestions)
+		p.Causes = append(p.Causes, cc)
 		p.Targets = append(p.Targets, targets...)
 	}
 	slices.Sort(p.Targets)
@@ -245,29 +253,137 @@ func ClaudePatcher(ctx context.Context, dir string, plan PatchPlan) error {
 }
 
 // GoVet은 dir에서 `go vet ./...`을 실행한다. 툴체인 내려받기·모듈 내려받기·go.mod 수정·cgo(C 컴파일러 실행)를 막는다.
+// 실패하면 종료 사유와 stderr에서 허용목록으로 추출한 진단(vetDiag)만 담은 *VetError를 돌려준다(원문 줄은 담지 않음).
 func GoVet(ctx context.Context, dir string) error {
 	env := append(os.Environ(), "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly", "GOPROXY=off", "GOWORK=off", "CGO_ENABLED=0")
-	return runQuiet(ctx, dir, env, "go", "vet", "./...")
+	stderr := &headBuffer{max: 64 << 10}
+	if err := runCmd(ctx, dir, env, stderr, "go", "vet", "./..."); err != nil {
+		return &VetError{msg: joinDiag(err.Error(), vetDiag(stderr.String()))}
+	}
+	return nil
+}
+
+// VetError는 GoVet 실패다. 메시지에는 직접 만든 종료 사유와 vetDiag로 추출한 진단만 있다.
+type VetError struct{ msg string }
+
+func (e *VetError) Error() string { return e.msg }
+
+func joinDiag(reason, diag string) string {
+	if diag == "" {
+		return reason
+	}
+	return reason + ": " + diag
 }
 
 func runQuiet(ctx context.Context, dir string, env []string, name string, args ...string) error {
+	return runCmd(ctx, dir, env, nil, name, args...)
+}
+
+func runCmd(ctx context.Context, dir string, env []string, stderr io.Writer, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin = nil
-	cmd.Stdout, cmd.Stderr = nil, nil
+	cmd.Stdout, cmd.Stderr = nil, stderr
 	err := cmd.Run()
 	if err == nil {
 		return nil
 	}
 	var exit *exec.ExitError
 	switch {
-	case errors.As(err, &exit):
-		return fmt.Errorf("%s 실패(종료 코드 %d)", name, exit.ExitCode())
 	case ctx.Err() != nil:
 		return fmt.Errorf("%s 시간 초과", name)
+	case errors.As(err, &exit):
+		return fmt.Errorf("%s 실패(종료 코드 %d)", name, exit.ExitCode())
 	}
 	return fmt.Errorf("%s 실행 실패(실행 파일을 찾을 수 없음 등)", name)
+}
+
+// headBuffer는 앞의 max바이트만 남기고 나머지는 버리는 Writer다(실패 진단용).
+type headBuffer struct {
+	bytes.Buffer
+	max int
+}
+
+func (h *headBuffer) Write(p []byte) (int, error) {
+	if room := h.max - h.Len(); room > 0 {
+		h.Buffer.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+// 진단 추출 상한: 담는 위치 줄 수, 줄마다 메시지 글자 수, 전체 글자 수.
+const (
+	maxDiagLines  = 10
+	maxDiagMsgLen = 160
+	maxDiagLen    = 1000
+	diagMask      = "[가림]"
+)
+
+var (
+	// vetLocRe는 허용하는 진단 줄 형식이다: 상대 경로 Go 파일 위치(path/file.go:줄[:칸]:)로 시작.
+	vetLocRe = regexp.MustCompile(`^(?:\./)?([A-Za-z0-9_./-]+\.go):(\d+(?::\d+)?):(.*)$`)
+	// diagQuotedRe는 따옴표(" ' `) 안 문자열이다.
+	diagQuotedRe = regexp.MustCompile("\"[^\"]*\"?|'[^']*'?|`[^`]*`?")
+	// diagPathRe는 `/`로 시작하는 토큰(절대 경로)과 `~`가 든 토큰이다.
+	diagPathRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])(/\S+|\S*~\S*)`)
+	// diagLongRe는 16자 이상 이어진 영숫자 토큰(비밀값일 수 있음)이다.
+	diagLongRe = regexp.MustCompile(`[A-Za-z0-9_+=-]{16,}`)
+)
+
+// vetDiag는 go vet stderr에서 허용 형식(저장소 상대 경로 Go 파일 위치로 시작하는 줄)만 골라 "위치: 메시지"로 다시 쓴다.
+// 경로가 절대 경로이거나 ".."를 포함하면 버린다. 메시지의 따옴표 문자열·절대 경로·`~`·긴 영숫자 토큰·비밀값 형식은
+// [가림]으로 바꾼다. 버린 줄은 개수만 적고, 허용 형식 줄이 없으면 빈 문자열이다.
+func vetDiag(out string) string {
+	var kept []string
+	dropped, extra := 0, 0
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		m := vetLocRe.FindStringSubmatch(line)
+		if m == nil || strings.HasPrefix(m[1], "/") || strings.Contains(m[1], "..") {
+			dropped++
+			continue
+		}
+		if len(kept) == maxDiagLines {
+			extra++
+			continue
+		}
+		kept = append(kept, fmt.Sprintf("%s:%s: %s", m[1], m[2], maskDiagMsg(m[3])))
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	s := strings.Join(kept, " | ")
+	if r := []rune(s); len(r) > maxDiagLen {
+		s = string(r[:maxDiagLen]) + "…"
+	}
+	if extra > 0 {
+		s += fmt.Sprintf(" (위치 줄 %d개 더 생략)", extra)
+	}
+	if dropped > 0 {
+		s += fmt.Sprintf(" (허용 형식이 아닌 줄 %d개 버림)", dropped)
+	}
+	return s
+}
+
+func maskDiagMsg(msg string) string {
+	msg = diagQuotedRe.ReplaceAllString(msg, diagMask)
+	msg = diagPathRe.ReplaceAllStringFunc(msg, func(m string) string {
+		sub := diagPathRe.FindStringSubmatchIndex(m)
+		return m[:sub[2]] + diagMask
+	})
+	for _, p := range secretPatterns {
+		msg = p.re.ReplaceAllString(msg, diagMask)
+	}
+	msg = diagLongRe.ReplaceAllString(msg, diagMask)
+	msg = strings.Join(strings.Fields(msg), " ")
+	if r := []rune(msg); len(r) > maxDiagMsgLen {
+		msg = string(r[:maxDiagMsgLen]) + "…"
+	}
+	return msg
 }
 
 // PatchRequest는 자동 패치 PR 하나를 만드는 데 필요한 값이다. Toplevel·Repo는 CheckPolicy가 확인한 값이어야 하고,
@@ -291,7 +407,9 @@ type PatchResult struct {
 	Base    string   `json:"base,omitempty"`
 	URL     string   `json:"url,omitempty"`
 	Targets []string `json:"targets"`
-	Files   []string `json:"files"`
+	// MissingTargets는 기본 브랜치에 일반 파일로 없어 허용 범위에서 뺀 대상이다.
+	MissingTargets []string `json:"missingTargets,omitempty"`
+	Files          []string `json:"files"`
 }
 
 // ErrPatchRejected는 CLI가 만든 변경이 허용 범위·안전 규칙을 벗어나 PR을 만들지 않았다는 뜻이다.
@@ -303,8 +421,9 @@ func rejected(format string, args ...any) error {
 
 // CreatePatchPR는 격리된 임시 worktree에서 Patcher(로컬 CLI)로 원인 후보의 대상 파일만 고친 뒤, 변경 범위·안전 규칙을
 // 모두 통과할 때만 커밋해 검증된 origin에 올리고 Draft PR을 연다. 머지는 하지 않는다.
-// 대상 파일이 있는 후보가 없으면 CLI를 실행하지 않고, 열린 자동 패치 PR이 있으면 아무것도 만들지 않는다(멱등).
-// 원격에 같은 브랜치가 이미 있고 그 내용이 허용 범위 안의 커밋 1개면 다시 push하지 않고 Draft PR만 다시 만든다.
+// 대상 파일이 있는 후보가 없거나 대상 파일이 기본 브랜치에 일반 파일로 하나도 없으면 CLI를 실행하지 않고, 열린 자동 패치
+// PR이 있으면 아무것도 만들지 않는다(멱등). 원격에 같은 브랜치가 이미 있고 그 내용이 허용 범위 안의 커밋 1개면 다시
+// push하지 않고 Draft PR만 다시 만든다.
 func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res PatchResult, err error) {
 	plan := PlanPatch(req.Report.Causes)
 	res = PatchResult{Branch: PatchBranch(req.Day), Targets: plan.Targets, Files: []string{}}
@@ -345,52 +464,47 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 	if _, err := git(req.Toplevel, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+base+":"+baseRef); err != nil {
 		return res, fmt.Errorf("기본 브랜치를 받지 못했습니다: %w", err)
 	}
+	// 기본 브랜치에 일반 파일로 없는 대상은 고칠 수 없으므로 허용 범위에서 뺀다. 복구 경로도 같은 계획(커밋 메시지의
+	// Plan-Hash)을 써야 하므로 worktree를 만들기 전에 기본 브랜치 트리로 정한다.
+	plan, res.MissingTargets, err = planExistingTargets(git, req.Toplevel, baseRef, plan)
+	if err != nil {
+		return res, err
+	}
+	res.Targets = plan.Targets
+	if len(plan.Targets) == 0 {
+		res.Status, res.Skipped = PatchSkippedMissingTargets, true
+		return res, nil
+	}
 	if branchExists {
 		return recoverPatchPR(ctx, run, req, res, plan, baseRef, ghRepo)
 	}
 
-	// CLI가 worktree 밖(원래 저장소 작업 트리·공유 git 설정)을 바꾸지 않았는지 보려고 먼저 상태를 적어 둔다.
-	topBefore, err := worktreeChanges(git, req.Toplevel, false)
+	// CLI가 worktree 밖(원래 저장소 작업 트리·공유 git 설정·훅)을 바꾸지 않았는지 보려고 먼저 상태를 적어 둔다.
+	topBefore, err := takeRepoSnapshot(git, req.Toplevel)
 	if err != nil {
 		return res, err
 	}
-	configPath, err := commonGitConfig(git, req.Toplevel)
-	if err != nil {
-		return res, err
-	}
-	configBefore, err := fileHash(configPath)
-	if err != nil {
-		return res, err
-	}
-	configUnchanged := func() error {
-		if after, err := fileHash(configPath); err != nil || after != configBefore {
-			return rejected("원래 저장소의 .git/config가 바뀌었습니다")
+	topUnchanged := func() error {
+		after, err := takeRepoSnapshot(git, req.Toplevel)
+		if err != nil {
+			return err
 		}
-		return nil
+		return topBefore.compare(after)
 	}
-	tmp, err := os.MkdirTemp(req.TempDir, "steward-retro-patch-")
+	wt, cleanup, err := addTempWorktree(ctx, run, req.Toplevel, req.TempDir, baseRef)
 	if err != nil {
-		return res, fmt.Errorf("임시 폴더를 만들지 못했습니다: %w", err)
+		return res, err
 	}
-	wt := filepath.Join(tmp, "wt")
-	if _, err := git(req.Toplevel, "worktree", "add", "--detach", wt, baseRef); err != nil {
-		os.RemoveAll(tmp)
-		return res, fmt.Errorf("임시 worktree를 만들지 못했습니다: %w", err)
-	}
-	defer func() {
-		// 취소·시간 초과로 ctx가 끝났어도 임시 worktree는 지운다(짧은 상한만 둠).
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-		defer cancel()
-		_, rmErr := run.Run(cctx, req.Toplevel, "git", "worktree", "remove", "--force", wt)
-		os.RemoveAll(tmp)
-		if rmErr != nil {
-			_, _ = run.Run(cctx, req.Toplevel, "git", "worktree", "prune")
-		}
-	}()
+	defer cleanup()
 	if got, err := worktreeChanges(git, wt, true); err != nil {
 		return res, err
 	} else if len(got) > 0 {
 		return res, errors.New("새 임시 worktree에 예상 밖 변경이 있어 중단합니다")
+	}
+	for _, t := range plan.Targets {
+		if !regularFileIn(wt, t) {
+			return res, fmt.Errorf("임시 worktree의 대상 파일 %s가 기본 브랜치 트리와 달라 중단합니다", t)
+		}
 	}
 	gitLink, err := readGitLink(wt)
 	if err != nil {
@@ -404,13 +518,8 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 	if after, err := readGitLink(wt); err != nil || after != gitLink {
 		return res, rejected(".git이 바뀌었습니다")
 	}
-	if err := configUnchanged(); err != nil {
+	if err := topUnchanged(); err != nil {
 		return res, err
-	}
-	if topAfter, err := worktreeChanges(git, req.Toplevel, false); err != nil {
-		return res, err
-	} else if !slices.Equal(topBefore, topAfter) {
-		return res, rejected("임시 worktree 밖(원래 저장소)의 파일이 바뀌었습니다")
 	}
 	changes, err := worktreeChanges(git, wt, true)
 	if err != nil {
@@ -428,16 +537,34 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 	if err := checkNoSymlinks(wt, files); err != nil {
 		return res, err
 	}
+	// 검사한 내용이 그대로 커밋되는지 보려고 바뀐 파일의 내용 해시를 적어 둔다(go vet 뒤·커밋 뒤에 다시 비교).
+	checked, err := contentDigests(wt, files)
+	if err != nil {
+		return res, err
+	}
+	sameContent := func(when string) error {
+		now, err := contentDigests(wt, files)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(now, checked) {
+			return rejected("%s 바뀐 파일의 내용이 검사한 내용과 달라졌습니다", when)
+		}
+		return nil
+	}
 	if slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, ".go") }) {
 		if err := req.Verifier(ctx, wt); err != nil {
-			return res, fmt.Errorf("%w: go vet을 통과하지 못했습니다(%v)", ErrPatchRejected, err)
+			return res, vetRejected(err)
 		}
 		if again, err := worktreeChanges(git, wt, true); err != nil {
 			return res, err
 		} else if !slices.Equal(again, changes) {
 			return res, rejected("검사 중에 worktree 변경이 바뀌었습니다")
 		}
-		if err := configUnchanged(); err != nil {
+		if err := sameContent("go vet 뒤에"); err != nil {
+			return res, err
+		}
+		if err := topUnchanged(); err != nil {
 			return res, err
 		}
 	}
@@ -455,10 +582,14 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 	if _, err := git(wt, "commit", "-q", "-m", PatchCommitMessage(req.Day, plan)); err != nil {
 		return res, fmt.Errorf("커밋하지 못했습니다: %w", err)
 	}
+	// 커밋 뒤 worktree가 커밋과 같고(변경 없음) 그 내용이 검사한 내용과 같으면, 커밋한 내용도 검사한 내용이다.
 	if left, err := worktreeChanges(git, wt, true); err != nil {
 		return res, err
 	} else if len(left) > 0 {
 		return res, errors.New("커밋 뒤 임시 worktree에 예상 밖 변경이 남아 중단합니다")
+	}
+	if err := sameContent("커밋 뒤에"); err != nil {
+		return res, err
 	}
 	got, err := expectPatchCommit(git, wt, "HEAD", baseRef, PatchCommitMessage(req.Day, plan), plan.Allowed)
 	if err != nil {
@@ -481,10 +612,35 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 	return res, nil
 }
 
+// addTempWorktree는 req.TempDir 아래 임시 폴더에 ref의 detached worktree를 만든다. cleanup은 취소·시간 초과로 ctx가
+// 끝났어도 짧은 상한 안에서 worktree 등록과 임시 폴더를 지운다.
+func addTempWorktree(ctx context.Context, run Runner, toplevel, tempDir, ref string) (wt string, cleanup func(), err error) {
+	tmp, err := os.MkdirTemp(tempDir, "steward-retro-patch-")
+	if err != nil {
+		return "", nil, fmt.Errorf("임시 폴더를 만들지 못했습니다: %w", err)
+	}
+	wt = filepath.Join(tmp, "wt")
+	if _, err := run.Run(ctx, toplevel, "git", "worktree", "add", "--detach", wt, ref); err != nil {
+		os.RemoveAll(tmp)
+		return "", nil, fmt.Errorf("임시 worktree를 만들지 못했습니다: %w", err)
+	}
+	cleanup = func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		_, rmErr := run.Run(cctx, toplevel, "git", "worktree", "remove", "--force", wt)
+		os.RemoveAll(tmp)
+		if rmErr != nil {
+			_, _ = run.Run(cctx, toplevel, "git", "worktree", "prune")
+		}
+	}
+	return wt, cleanup, nil
+}
+
 // recoverPatchPR는 원격에 이미 있는 자동 패치 브랜치로 Draft PR만 다시 만든다. push는 하지 않는다.
 // 그 브랜치로 연 PR이 이미 있으면(사람이 닫았거나 머지한 PR 포함, fork PR 제외) 다시 열지 않고 건너뛴다.
 // 브랜치가 기본 브랜치 계보 위의 커밋 1개이고, 커밋 메시지가 PatchCommitMessage(day)와 정확히 같고, 바꾼 파일이 모두
 // 허용 범위 안의 일반 파일(삭제 없음)이며 추가된 줄에 비밀값이 없을 때만 PR을 만들고, 아니면 손대지 않고 건너뛴다.
+// Go 파일을 바꾼 커밋이면 그 커밋을 임시 worktree로 받아 go vet을 다시 통과해야 PR을 만든다.
 func recoverPatchPR(ctx context.Context, run Runner, req PatchRequest, res PatchResult, plan PatchPlan, baseRef, ghRepo string) (PatchResult, error) {
 	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
 	if url, found, err := anyPatchPR(ctx, run, req.Toplevel, ghRepo, res.Branch); err != nil {
@@ -505,12 +661,84 @@ func recoverPatchPR(ctx context.Context, run Runner, req PatchRequest, res Patch
 		return res, err
 	}
 	res.Files = files
+	if slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, ".go") }) {
+		if err := vetCommit(ctx, run, req, headRef, files); err != nil {
+			return res, err
+		}
+	}
 	url, err := createPatchDraft(ctx, run, req.Toplevel, ghRepo, strings.TrimPrefix(baseRef, "refs/remotes/origin/"), req, plan, files)
 	if err != nil {
 		return res, fmt.Errorf("Draft PR을 다시 만들지 못했습니다(브랜치 %s는 올라가 있음): %w", res.Branch, err)
 	}
 	res.Status, res.URL = PRRecovered, url
 	return res, nil
+}
+
+// vetCommit은 rev를 임시 worktree로 받아 Verifier(go vet)를 실행한다. 실패하거나, 검사 전후로 worktree의 HEAD·변경
+// 목록·커밋이 바꾼 파일(files)의 내용 해시가 다르면 ErrPatchRejected다.
+func vetCommit(ctx context.Context, run Runner, req PatchRequest, rev string, files []string) error {
+	wt, cleanup, err := addTempWorktree(ctx, run, req.Toplevel, req.TempDir, rev)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
+	before, err := readWtState(git, wt, files)
+	if err != nil {
+		return err
+	}
+	if before.changes != "" {
+		return errors.New("새 검사용 worktree에 예상 밖 변경이 있어 중단합니다")
+	}
+	if err := req.Verifier(ctx, wt); err != nil {
+		return vetRejected(err)
+	}
+	after, err := readWtState(git, wt, files)
+	if err != nil {
+		return err
+	}
+	if after != before {
+		return rejected("검사 중에 검사용 worktree가 바뀌었습니다")
+	}
+	return nil
+}
+
+// wtState는 검사용 worktree의 HEAD, 변경 목록(무시 파일 포함), 커밋이 바꾼 파일들의 내용 해시다.
+type wtState struct{ head, changes, digests string }
+
+func readWtState(git gitFunc, wt string, files []string) (wtState, error) {
+	var st wtState
+	head, err := git(wt, "rev-parse", "HEAD")
+	if err != nil {
+		return st, errors.New("검사용 worktree의 HEAD를 확인하지 못했습니다")
+	}
+	changes, err := worktreeChanges(git, wt, true)
+	if err != nil {
+		return st, err
+	}
+	digests, err := contentDigests(wt, files)
+	if err != nil {
+		return st, err
+	}
+	st.head = head
+	if len(changes) > 0 {
+		st.changes = strings.Join(changePaths(changes), "\x00")
+	}
+	st.digests = strings.Join(digests, "\x00")
+	return st, nil
+}
+
+// vetRejected는 go vet 실패를 ErrPatchRejected로 감싼다. GoVet의 *VetError는 이미 추출한 진단을 쓰고, 다른 Verifier
+// 오류는 원문을 싣지 않고 vetDiag로 허용 형식 위치만 추출해 쓴다.
+func vetRejected(err error) error {
+	var ve *VetError
+	diag := ""
+	if errors.As(err, &ve) {
+		diag = ve.Error()
+	} else {
+		diag = joinDiag("검사 실패", vetDiag(err.Error()))
+	}
+	return fmt.Errorf("%w: go vet을 통과하지 못했습니다(%s)", ErrPatchRejected, diag)
 }
 
 // anyPatchPR는 branch로 연 이 저장소의 PR이 상태와 상관없이(열림·닫힘·머지) 있는지 본다. fork PR은 보지 않는다.
@@ -564,7 +792,7 @@ func PatchPRBody(r Report, plan PatchPlan, files []string) string {
 	b.WriteString("## 만든 방법\n\n")
 	fmt.Fprintf(&b, "- 원인 후보의 대상 파일(과 .go 대상의 `_test.go`)만 바꿀 수 있게 하고, 바뀐 파일이 그 밖이거나 %d개를 넘거나, `.git/`·`.github/`·`go.mod`·`go.sum`이거나, 지워졌거나, 심볼릭 링크면 버렸습니다.\n", MaxPatchFiles)
 	b.WriteString("- 추가된 줄에 토큰·키처럼 보이는 문자열이 있으면 버렸습니다.\n")
-	b.WriteString("- Go 파일이 바뀌면 커밋 전에 `go vet ./...`을 통과해야 올렸습니다.\n")
+	b.WriteString("- Go 파일이 바뀌면 `go vet ./...`을 통과하고 검사 뒤 내용이 바뀌지 않아야 커밋해 올렸습니다. PR만 다시 만드는 경우에도 원격 브랜치의 커밋을 임시 worktree로 받아 `go vet ./...`을 다시 통과해야 만들었습니다.\n")
 	return b.String()
 }
 
@@ -781,20 +1009,6 @@ func commonGitConfig(git gitFunc, dir string) (string, error) {
 	return filepath.Join(common, "config"), nil
 }
 
-// fileHash는 일반 파일 p의 SHA-256이다. 일반 파일이 아니면(심볼릭 링크로 바뀜 등) 오류다.
-func fileHash(p string) (string, error) {
-	fi, err := os.Lstat(p)
-	if err != nil || !fi.Mode().IsRegular() {
-		return "", rejected("%s가 일반 파일이 아닙니다", filepath.Base(p))
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return "", fmt.Errorf("%s를 읽지 못했습니다: %w", filepath.Base(p), err)
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
-}
-
 // forbiddenPath는 어떤 원인 후보로도 바꿀 수 없는 경로면 그 이유를 돌려준다(CI 변조·의존성 추가·git 내부 차단).
 func forbiddenPath(p string) string {
 	parts := strings.Split(p, "/")
@@ -870,4 +1084,222 @@ func readGitLink(wt string) (string, error) {
 		return "", fmt.Errorf("임시 worktree의 .git을 읽지 못했습니다: %w", err)
 	}
 	return string(bytes.TrimSpace(data)), nil
+}
+
+// planExistingTargets는 ref 트리에 일반 파일(100644)로 있는 대상만 남긴 계획과, 빠진 대상(정렬됨)을 돌려준다.
+// 없거나 심볼릭 링크·실행 파일·하위 모듈·폴더인 대상은 고쳐도 커밋 검사에서 거부되므로 미리 뺀다.
+func planExistingTargets(git gitFunc, dir, ref string, plan PatchPlan) (PatchPlan, []string, error) {
+	if len(plan.Targets) == 0 {
+		return plan, nil, nil
+	}
+	out, err := git(dir, append([]string{"ls-tree", "-z", ref, "--"}, plan.Targets...)...)
+	if err != nil {
+		return plan, nil, fmt.Errorf("대상 파일이 기본 브랜치에 있는지 확인하지 못했습니다: %w", err)
+	}
+	present := map[string]bool{}
+	for _, entry := range strings.Split(out, "\x00") {
+		meta, p, ok := strings.Cut(entry, "\t")
+		if ok && strings.HasPrefix(meta, "100644 blob ") && slices.Contains(plan.Targets, p) {
+			present[p] = true
+		}
+	}
+	var missing []string
+	causes := make([]Cause, 0, len(plan.Causes))
+	for _, c := range plan.Causes {
+		cc := c
+		cc.Targets = nil
+		for _, t := range c.Targets {
+			if present[t] {
+				cc.Targets = append(cc.Targets, t)
+			} else {
+				missing = append(missing, t)
+			}
+		}
+		causes = append(causes, cc)
+	}
+	slices.Sort(missing)
+	return PlanPatch(causes), slices.Compact(missing), nil
+}
+
+// LocalPatchTargets는 미리보기용으로, 원격에 닿지 않고 로컬의 origin/HEAD(없으면 HEAD) 트리에 일반 파일로 있는 대상만
+// 남긴 계획과 빠진 대상, 확인한 ref 이름을 돌려준다. --create-pr은 받아 온 기본 브랜치로 다시 확인한다.
+func LocalPatchTargets(ctx context.Context, run Runner, toplevel string, plan PatchPlan) (PatchPlan, []string, string, error) {
+	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
+	ref := "HEAD"
+	if _, err := git(toplevel, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"); err == nil {
+		ref = "origin/HEAD"
+	}
+	p, missing, err := planExistingTargets(git, toplevel, ref, plan)
+	return p, missing, ref, err
+}
+
+// regularFileIn은 dir 안의 rel이 상위 폴더까지 심볼릭 링크 없이 일반 파일로 있는지 본다.
+func regularFileIn(dir, rel string) bool {
+	if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel))); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	return checkNoSymlinks(dir, []string{rel}) == nil
+}
+
+// 스냅샷에서 폴더를 재귀적으로 해시할 때의 상한이다. 넘으면 확인할 수 없는 것으로 보고 거부한다.
+const (
+	maxSnapshotDepth   = 64
+	maxSnapshotEntries = 200_000
+)
+
+// repoSnapshot은 CLI 실행 전후로 비교하는 원래 저장소 상태다: HEAD(커밋과 브랜치 참조), 인덱스(`git ls-files -s`)
+// 해시, 작업 트리의 변경·미추적 경로(무시 파일 제외)와 그 내용 요약, 공유 git 설정(--git-common-dir의 config),
+// 공유 훅 폴더(hooks)의 항목·내용 요약.
+type repoSnapshot struct {
+	head    string
+	index   string
+	tracked []string
+	status  []fileChange
+	files   []string
+	config  string
+	hooks   string
+}
+
+func takeRepoSnapshot(git gitFunc, toplevel string) (repoSnapshot, error) {
+	var s repoSnapshot
+	var err error
+	if s.head, err = git(toplevel, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"); err != nil {
+		return s, errors.New("원래 저장소의 HEAD를 확인하지 못했습니다")
+	}
+	index, err := git(toplevel, "ls-files", "-s", "-z")
+	if err != nil {
+		return s, errors.New("원래 저장소의 인덱스를 확인하지 못했습니다")
+	}
+	// -v는 assume-unchanged·skip-worktree 같은 인덱스 플래그를 태그로 보여 준다(-s에는 없음).
+	flags, err := git(toplevel, "ls-files", "-v", "-z")
+	if err != nil {
+		return s, errors.New("원래 저장소의 인덱스 플래그를 확인하지 못했습니다")
+	}
+	sum := sha256.Sum256([]byte(index + "\x00" + flags))
+	s.index = hex.EncodeToString(sum[:])
+	// assume-unchanged·skip-worktree로 status에서 숨은 추적 파일의 변경도 잡도록 추적 파일 내용을 모두 요약한다.
+	tracked, err := git(toplevel, "ls-files", "-z")
+	if err != nil {
+		return s, errors.New("원래 저장소의 추적 파일 목록을 확인하지 못했습니다")
+	}
+	for _, rel := range strings.Split(tracked, "\x00") {
+		if rel == "" {
+			continue
+		}
+		d, err := entryDigest(filepath.Join(toplevel, filepath.FromSlash(rel)))
+		if err != nil {
+			return s, err
+		}
+		s.tracked = append(s.tracked, rel+"="+d)
+	}
+	if s.status, err = worktreeChanges(git, toplevel, false); err != nil {
+		return s, err
+	}
+	for _, c := range s.status {
+		d, err := entryDigest(filepath.Join(toplevel, filepath.FromSlash(c.Path)))
+		if err != nil {
+			return s, err
+		}
+		s.files = append(s.files, d)
+	}
+	configPath, err := commonGitConfig(git, toplevel)
+	if err != nil {
+		return s, err
+	}
+	if s.config, err = entryDigest(configPath); err != nil {
+		return s, err
+	}
+	if s.hooks, err = entryDigest(filepath.Join(filepath.Dir(configPath), "hooks")); err != nil {
+		return s, err
+	}
+	return s, nil
+}
+
+// compare는 CLI 실행 뒤 스냅샷 after가 s와 다르면 무엇이 바뀌었는지 담아 거부한다.
+func (s repoSnapshot) compare(after repoSnapshot) error {
+	switch {
+	case s.head != after.head:
+		return rejected("원래 저장소의 HEAD(커밋·브랜치)가 바뀌었습니다")
+	case s.index != after.index:
+		return rejected("원래 저장소의 인덱스(스테이지)가 바뀌었습니다")
+	case !slices.Equal(s.tracked, after.tracked):
+		return rejected("원래 저장소의 추적 파일 내용이 바뀌었습니다")
+	case !slices.Equal(s.status, after.status) || !slices.Equal(s.files, after.files):
+		return rejected("임시 worktree 밖(원래 저장소)의 파일이 바뀌었습니다")
+	case s.config != after.config:
+		return rejected("원래 저장소의 .git/config가 바뀌었습니다")
+	case s.hooks != after.hooks:
+		return rejected("원래 저장소의 .git/hooks가 바뀌었습니다")
+	}
+	return nil
+}
+
+// entryDigest는 p 항목의 요약이다. 링크는 따라가지 않고 대상 문자열을, 일반 파일은 크기와 상관없이 내용 SHA-256을
+// (스트리밍으로 읽어 메모리에 올리지 않음), 폴더는 안의 항목 이름·요약을 재귀적으로 묶은 해시를 쓴다. 없으면 "missing"이다.
+// 폴더 깊이·항목 수가 상한을 넘으면 확인할 수 없으므로 ErrPatchRejected다.
+func entryDigest(p string) (string, error) {
+	n := 0
+	return walkDigest(p, 0, &n)
+}
+
+func walkDigest(p string, depth int, entries *int) (string, error) {
+	if *entries++; *entries > maxSnapshotEntries {
+		return "", rejected("%s 안의 항목이 %d개를 넘어 변경 여부를 확인할 수 없습니다", filepath.Base(p), maxSnapshotEntries)
+	}
+	fi, err := os.Lstat(p)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && depth == 0:
+		return "missing", nil
+	case err != nil:
+		return "", fmt.Errorf("%s를 확인하지 못했습니다: %w", filepath.Base(p), err)
+	case fi.Mode()&fs.ModeSymlink != 0:
+		target, err := os.Readlink(p)
+		if err != nil {
+			return "", fmt.Errorf("%s를 확인하지 못했습니다: %w", filepath.Base(p), err)
+		}
+		sum := sha256.Sum256([]byte(target))
+		return "link:" + hex.EncodeToString(sum[:]), nil
+	case fi.IsDir():
+		if depth >= maxSnapshotDepth {
+			return "", rejected("%s 안의 폴더 깊이가 %d를 넘어 변경 여부를 확인할 수 없습니다", filepath.Base(p), maxSnapshotDepth)
+		}
+		des, err := os.ReadDir(p)
+		if err != nil {
+			return "", fmt.Errorf("%s를 확인하지 못했습니다: %w", filepath.Base(p), err)
+		}
+		h := sha256.New()
+		for _, de := range des {
+			d, err := walkDigest(filepath.Join(p, de.Name()), depth+1, entries)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(h, "%s\x00%s\x00", de.Name(), d)
+		}
+		return fmt.Sprintf("dir:%s:%s", fi.Mode(), hex.EncodeToString(h.Sum(nil))), nil
+	case !fi.Mode().IsRegular():
+		return "mode:" + fi.Mode().String(), nil
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return "", fmt.Errorf("%s를 읽지 못했습니다: %w", filepath.Base(p), err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("%s를 읽지 못했습니다: %w", filepath.Base(p), err)
+	}
+	return fmt.Sprintf("file:%s:%s", fi.Mode(), hex.EncodeToString(h.Sum(nil))), nil
+}
+
+// contentDigests는 worktree의 바뀐 파일마다 내용 요약(크기 상한 없음)을 files 순서로 돌려준다.
+func contentDigests(wt string, files []string) ([]string, error) {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		d, err := entryDigest(filepath.Join(wt, filepath.FromSlash(f)))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }

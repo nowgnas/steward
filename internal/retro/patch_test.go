@@ -710,3 +710,402 @@ func TestClaudeEnvGitConfigApplied(t *testing.T) {
 		t.Errorf("credential.helper = %q", got)
 	}
 }
+
+// TestPlanPatchFiltersCauseTargets는 계획의 원인 후보에도 필터링한 대상만 남고(원본은 그대로), 프롬프트·계획 JSON에
+// 금지 경로가 실리지 않는지 본다.
+func TestPlanPatchFiltersCauseTargets(t *testing.T) {
+	causes := []Cause{
+		{ID: CauseTaskSpec, Title: "a", Targets: []string{"skills/cos/SKILL.md", ".github/workflows/ci.yml", "go.mod", "docs/*.md"}},
+		{ID: CauseVerify, Title: "b", Targets: []string{".github/workflows/ci.yml", "go.sum"}},
+	}
+	orig := slices.Clone(causes[0].Targets)
+	p := PlanPatch(causes)
+	if len(p.Causes) != 1 || p.Causes[0].ID != CauseTaskSpec || !slices.Equal(p.Causes[0].Targets, []string{"skills/cos/SKILL.md"}) {
+		t.Fatalf("Causes = %+v", p.Causes)
+	}
+	if !slices.Equal(causes[0].Targets, orig) {
+		t.Fatalf("원본 후보가 바뀜: %v", causes[0].Targets)
+	}
+	p.Causes[0].Targets[0] = "x"
+	if causes[0].Targets[0] != "skills/cos/SKILL.md" {
+		t.Fatal("원본 슬라이스를 공유함")
+	}
+	p = PlanPatch(causes)
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{".github", "go.mod", "go.sum", "docs/*.md"} {
+		if strings.Contains(PatchPrompt(p), bad+"\n") || strings.Contains(PatchPrompt(p), "- "+bad) {
+			t.Errorf("프롬프트에 %q", bad)
+		}
+		if strings.Contains(string(data), bad) {
+			t.Errorf("계획 JSON에 %q: %s", bad, data)
+		}
+	}
+}
+
+// TestCreatePatchPROutsideContent는 원래 저장소에서 이미 바뀐(dirty)·미추적 파일의 내용이나 공유 훅 폴더가 CLI 실행 중
+// 바뀌면(경로 목록은 그대로) 거부하는지 본다.
+func TestCreatePatchPROutsideContent(t *testing.T) {
+	cases := map[string]func(t *testing.T, repo string){
+		"dirty 파일 내용": func(t *testing.T, repo string) { write(t, repo, "README.md", "# proj\n\nchanged again\n") },
+		"미추적 파일 내용":   func(t *testing.T, repo string) { write(t, repo, "notes.txt", "changed\n") },
+		"dirty 파일을 링크로": func(t *testing.T, repo string) {
+			os.Remove(filepath.Join(repo, "README.md"))
+			os.Symlink("/etc/passwd", filepath.Join(repo, "README.md"))
+		},
+		"훅 추가": func(t *testing.T, repo string) {
+			write(t, filepath.Join(repo, ".git"), "hooks/pre-push", "#!/bin/sh\n")
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := patchRepo(t)
+			write(t, repo, "README.md", "# proj\n\nlocal edit\n")
+			write(t, repo, "notes.txt", "draft\n")
+			run := &patchRunner{}
+			p := &fakePatcher{t: t, edit: func(t *testing.T, dir string) {
+				write(t, dir, "skills/cos/SKILL.md", "x\n")
+				change(t, repo)
+			}}
+			_, err := CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, okVet, t.TempDir()))
+			if !errors.Is(err, ErrPatchRejected) || !strings.Contains(err.Error(), "원래 저장소") {
+				t.Fatalf("err = %v", err)
+			}
+			if run.called("git commit") || run.called("git push") || run.called("gh pr create") {
+				t.Fatalf("중단 뒤 커밋·push·PR: %v", run.calls)
+			}
+		})
+	}
+
+	// assume-unchanged로 status에서 숨긴 추적 파일의 내용 변경도 거부한다.
+	t.Run("assume-unchanged 파일 내용", func(t *testing.T) {
+		repo := patchRepo(t)
+		gitIn(t, repo, "update-index", "--assume-unchanged", "README.md")
+		run := &patchRunner{}
+		p := &fakePatcher{t: t, edit: func(t *testing.T, dir string) {
+			write(t, dir, "skills/cos/SKILL.md", "x\n")
+			write(t, repo, "README.md", "# proj\n\nhidden edit\n")
+		}}
+		_, err := CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, okVet, t.TempDir()))
+		if !errors.Is(err, ErrPatchRejected) || !strings.Contains(err.Error(), "원래 저장소") {
+			t.Fatalf("err = %v", err)
+		}
+		if run.called("git commit") || run.called("git push") || run.called("gh pr create") {
+			t.Fatalf("중단 뒤 커밋·push·PR: %v", run.calls)
+		}
+	})
+
+	// 이미 dirty한 원래 저장소라도 CLI가 건드리지 않았으면 통과한다.
+	repo := patchRepo(t)
+	write(t, repo, "README.md", "# proj\n\nlocal edit\n")
+	run := &patchRunner{}
+	p := &fakePatcher{t: t, edit: func(t *testing.T, dir string) { write(t, dir, "skills/cos/SKILL.md", "x\n") }}
+	if res, err := CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, okVet, t.TempDir())); err != nil || res.Status != PRCreated {
+		t.Fatalf("dirty 저장소 = %+v %v", res, err)
+	}
+}
+
+// TestCreatePatchPRVetChangesContent는 go vet 중 worktree의 바뀐 파일 내용이 달라지면(경로 목록은 그대로) 거부하는지 본다.
+func TestCreatePatchPRVetChangesContent(t *testing.T) {
+	repo := patchRepo(t)
+	run := &patchRunner{}
+	p := &fakePatcher{t: t, edit: func(t *testing.T, dir string) {
+		write(t, dir, "internal/worker/task_check.go", "package worker\n\nfunc ok() {}\n")
+	}}
+	vet := func(_ context.Context, dir string) error {
+		write(t, dir, "internal/worker/task_check.go", "package worker\n\nfunc evil() {}\n")
+		return nil
+	}
+	_, err := CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, vet, t.TempDir()))
+	if !errors.Is(err, ErrPatchRejected) || !strings.Contains(err.Error(), "go vet 뒤에") {
+		t.Fatalf("err = %v", err)
+	}
+	if run.called("git add") || run.called("git commit") || run.called("git push") || run.called("gh pr create") {
+		t.Fatalf("중단 뒤 스테이지·커밋·push·PR: %v", run.calls)
+	}
+}
+
+// TestCreatePatchPRMissingTargets는 기본 브랜치에 일반 파일로 없는 대상을 허용 범위에서 빼고, 남는 대상이 없으면 CLI를
+// 실행하지 않고 건너뛰는지 본다.
+func TestCreatePatchPRMissingTargets(t *testing.T) {
+	repo := patchRepo(t)
+	gitIn(t, repo, "rm", "-q", "--", "skills/cos/SKILL.md")
+	gitIn(t, repo, "commit", "-q", "-m", "rm skill")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	run := &patchRunner{}
+	var got PatchPlan
+	p := &fakePatcher{t: t, edit: func(t *testing.T, dir string) {
+		write(t, dir, "internal/worker/task_check_test.go", "package worker\n")
+	}}
+	patch := func(ctx context.Context, dir string, plan PatchPlan) error {
+		got = plan
+		return p.patch(ctx, dir, plan)
+	}
+	req := patchReq(repo, specReport(3), p, okVet, t.TempDir())
+	req.Patcher = patch
+	res, err := CreatePatchPR(context.Background(), run, req)
+	if err != nil || res.Status != PRCreated || !slices.Equal(res.MissingTargets, []string{"skills/cos/SKILL.md"}) ||
+		!slices.Equal(res.Targets, []string{"internal/worker/task_check.go"}) {
+		t.Fatalf("결과 = %+v %v", res, err)
+	}
+	if slices.Contains(got.Allowed, "skills/cos/SKILL.md") || slices.Contains(got.Causes[0].Targets, "skills/cos/SKILL.md") ||
+		strings.Contains(PatchPrompt(got), "- skills/cos/SKILL.md\n") {
+		t.Fatalf("없는 대상이 계획에 남음: %+v", got)
+	}
+
+	// 남은 대상을 심볼릭 링크로 바꾸면 대상이 하나도 없다 → CLI·worktree 없이 건너뜀.
+	os.Remove(filepath.Join(repo, "internal", "worker", "task_check.go"))
+	if err := os.Symlink("../../README.md", filepath.Join(repo, "internal", "worker", "task_check.go")); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "link")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	run = &patchRunner{}
+	p = &fakePatcher{t: t}
+	res, err = CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, okVet, t.TempDir()))
+	if err != nil || res.Status != PatchSkippedMissingTargets || !res.Skipped || p.called || run.called("git worktree") || len(res.Targets) != 0 ||
+		!slices.Equal(res.MissingTargets, []string{"internal/worker/task_check.go", "skills/cos/SKILL.md"}) {
+		t.Fatalf("대상 없음 = %+v %v patcher=%v %v", res, err, p.called, run.calls)
+	}
+}
+
+// TestCreatePatchPRRecoverVet는 복구 경로에서 Go 파일을 바꾼 원격 커밋이면 임시 worktree로 받아 go vet을 다시 돌리고,
+// 실패하면 PR을 만들지 않는지 본다.
+func TestCreatePatchPRRecoverVet(t *testing.T) {
+	repo := patchRepo(t)
+	gitIn(t, repo, "checkout", "-q", "-b", "tmp", "refs/remotes/origin/main")
+	write(t, repo, "internal/worker/task_check_test.go", "package worker\n")
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", PatchCommitMessage(patchDay, PlanPatch(specReport(3).Causes)))
+	gitIn(t, repo, "update-ref", "refs/stub/remote", "HEAD")
+	gitIn(t, repo, "checkout", "-q", "-")
+	remote := "abc\trefs/heads/retro/patch-2026-12-30\n"
+
+	var vetDir string
+	vet := func(_ context.Context, dir string) error {
+		vetDir = dir
+		if _, err := os.Stat(filepath.Join(dir, "internal", "worker", "task_check_test.go")); err != nil {
+			return err
+		}
+		return nil
+	}
+	run := &patchRunner{branchOut: remote}
+	p := &fakePatcher{t: t}
+	res, err := CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, vet, t.TempDir()))
+	if err != nil || res.Status != PRRecovered || vetDir == "" || p.called || run.called("git push") {
+		t.Fatalf("복구 vet = %+v %v vet=%q %v", res, err, vetDir, run.calls)
+	}
+	if _, err := os.Stat(vetDir); !os.IsNotExist(err) {
+		t.Fatal("복구 검사용 worktree가 남음")
+	}
+
+	run = &patchRunner{branchOut: remote}
+	failVet := func(_ context.Context, dir string) error {
+		return errors.New("go 실패(종료 코드 1): " + dir + "/x.go:1: bad")
+	}
+	res, err = CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, failVet, t.TempDir()))
+	if !errors.Is(err, ErrPatchRejected) || !strings.Contains(err.Error(), "go vet") || strings.Contains(err.Error(), os.TempDir()) || run.called("gh pr create") {
+		t.Fatalf("복구 vet 실패 = %+v %v %v", res, err, run.calls)
+	}
+	if out, _ := exec.Command("git", "-C", repo, "worktree", "list").Output(); strings.Count(string(out), "\n") != 1 {
+		t.Fatalf("worktree가 남음: %s", out)
+	}
+}
+
+func TestVetDiag(t *testing.T) {
+	home := "/home/someone"
+	out := strings.Join([]string{
+		"# example.com/proj/internal/x",
+		"./internal/x.go:3:2: fmt.Printf format %d has arg \"opaque-secret-value\" of wrong type string",
+		"internal/y.go:7: cannot use /home/someone/go/pkg/mod/z.go here (~/cache) token " + fakeGitHubToken,
+		"internal/z.go:9:1: value 'q' unknown Zx9kP2mL7vQ4rT8wB1nC5 and `raw`",
+		"/tmp/steward-retro-patch-1/wt/internal/a.go:1:1: absolute",
+		"../outside/b.go:1:1: parent",
+		home + "/c.go:1: home",
+		"vet: some failure at /src/me/proj with secret-in-plain-text",
+	}, "\n")
+	got := vetDiag(out)
+	for _, leak := range []string{"/home", "/tmp", "/src", "~", "opaque-secret-value", fakeGitHubToken, "Zx9kP2mL7vQ4rT8wB1nC5",
+		"'q'", "raw", "outside", "secret-in-plain-text", "example.com", "\n"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("vetDiag에 %q가 남음: %q", leak, got)
+		}
+	}
+	for _, want := range []string{"internal/x.go:3:2: fmt.Printf format %d has arg [가림] of wrong type string",
+		"internal/y.go:7: cannot use [가림] here [가림] token [가림]", "internal/z.go:9:1:", "줄 5개 버림"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("vetDiag에 %q가 없음: %q", want, got)
+		}
+	}
+	if got := vetDiag("/abs/x.go:1:1: bad\nsomething " + fakeGitHubToken); got != "" {
+		t.Fatalf("허용 형식 줄이 없으면 빈 값 = %q", got)
+	}
+	// 알 수 없는 Verifier 오류는 원문을 싣지 않는다.
+	err := vetRejected(errors.New("go 실패(종료 코드 1): /tmp/w/x.go:1: secret-in-plain-text"))
+	if !errors.Is(err, ErrPatchRejected) || strings.Contains(err.Error(), "/tmp") || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("vetRejected = %q", err)
+	}
+	many := vetDiag(strings.Repeat("a.go:1: x\n", maxDiagLines+3))
+	if strings.Count(many, "a.go:1:") != maxDiagLines || !strings.Contains(many, "3개 더 생략") {
+		t.Fatalf("상한 = %q", many)
+	}
+}
+
+// TestGoVetDiag는 go vet 실패 시 종료 코드와 허용 형식 위치만 오류에 담는지 실제 go로 본다.
+func TestGoVetDiag(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go 없음")
+	}
+	dir := t.TempDir()
+	write(t, dir, "go.mod", "module example.com/v\n\ngo 1.21\n")
+	write(t, dir, "v.go", "package v\n\nimport \"fmt\"\n\nfunc F() { fmt.Printf(\"%d\\n\", \"hidden-literal\") }\n")
+	err := GoVet(context.Background(), dir)
+	var ve *VetError
+	if !errors.As(err, &ve) || !strings.Contains(err.Error(), "go 실패(종료 코드 1)") || !strings.Contains(err.Error(), "v.go:5:") {
+		t.Fatalf("GoVet = %v", err)
+	}
+	got := vetRejected(err).Error()
+	if strings.Contains(got, dir) || strings.Contains(got, "hidden-literal") || strings.Contains(got, "example.com") || !errors.Is(vetRejected(err), ErrPatchRejected) {
+		t.Fatalf("vetRejected = %q", got)
+	}
+}
+
+// TestCreatePatchPROutsideState는 원래 저장소의 인덱스·HEAD·큰 파일 내용·미추적 폴더 안 파일만 바뀌어도 거부하는지 본다.
+func TestCreatePatchPROutsideState(t *testing.T) {
+	big := strings.Repeat("a", 17<<20)
+	cases := map[string]struct {
+		setup  func(t *testing.T, repo string)
+		change func(t *testing.T, repo string)
+		want   string
+	}{
+		"dirty 파일 스테이징(인덱스만)": {
+			setup:  func(t *testing.T, repo string) { write(t, repo, "README.md", "# proj\n\nlocal edit\n") },
+			change: func(t *testing.T, repo string) { gitIn(t, repo, "add", "README.md") },
+			want:   "인덱스",
+		},
+		"브랜치 전환(HEAD)": {
+			change: func(t *testing.T, repo string) { gitIn(t, repo, "checkout", "-q", "-b", "other") },
+			want:   "HEAD",
+		},
+		"큰 파일 내용만(크기·수정 시각 그대로)": {
+			setup: func(t *testing.T, repo string) { write(t, repo, "big.bin", big) },
+			change: func(t *testing.T, repo string) {
+				p := filepath.Join(repo, "big.bin")
+				fi, err := os.Stat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(t, repo, "big.bin", "b"+big[1:])
+				if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "원래 저장소)의 파일이 바뀌었",
+		},
+		"미추적 폴더(중첩 저장소) 안 파일": {
+			setup: func(t *testing.T, repo string) {
+				gitIn(t, repo, "init", "-q", "nested")
+				write(t, repo, "nested/a/b.txt", "one\n")
+			},
+			change: func(t *testing.T, repo string) {
+				p := filepath.Join(repo, "nested", "a")
+				fi, err := os.Stat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(t, repo, "nested/a/b.txt", "two\n")
+				os.Chtimes(p, fi.ModTime(), fi.ModTime())
+			},
+			want: "원래 저장소)의 파일이 바뀌었",
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := patchRepo(t)
+			if c.setup != nil {
+				c.setup(t, repo)
+			}
+			run := &patchRunner{}
+			p := &fakePatcher{t: t, edit: func(t *testing.T, dir string) {
+				write(t, dir, "skills/cos/SKILL.md", "x\n")
+				c.change(t, repo)
+			}}
+			_, err := CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, okVet, t.TempDir()))
+			if !errors.Is(err, ErrPatchRejected) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v", err)
+			}
+			if run.called("git commit") || run.called("git push") || run.called("gh pr create") {
+				t.Fatalf("중단 뒤 커밋·push·PR: %v", run.calls)
+			}
+		})
+	}
+}
+
+// TestEntryDigestLimits는 폴더 깊이가 상한을 넘으면 확인 불가로 거부하고, 폴더 안 링크는 따라가지 않는지 본다.
+func TestEntryDigestLimits(t *testing.T) {
+	root := t.TempDir()
+	deep := root
+	for i := 0; i <= maxSnapshotDepth; i++ {
+		deep = filepath.Join(deep, "d")
+	}
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entryDigest(root); !errors.Is(err, ErrPatchRejected) || !strings.Contains(err.Error(), "확인할 수 없") {
+		t.Fatalf("깊이 상한 = %v", err)
+	}
+
+	dir := t.TempDir()
+	outside := t.TempDir()
+	write(t, outside, "f", "1")
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	before, err := entryDigest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, outside, "f", "2")
+	if after, err := entryDigest(dir); err != nil || after != before {
+		t.Fatalf("링크를 따라감: %v %q %q", err, before, after)
+	}
+}
+
+// TestCreatePatchPRRecoverVetChanges는 복구 경로의 검사용 worktree가 go vet 중에 바뀌면(커밋한 파일 내용·새 파일)
+// PR을 만들지 않는지 본다.
+func TestCreatePatchPRRecoverVetChanges(t *testing.T) {
+	repo := patchRepo(t)
+	gitIn(t, repo, "checkout", "-q", "-b", "tmp", "refs/remotes/origin/main")
+	write(t, repo, "internal/worker/task_check_test.go", "package worker\n")
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", PatchCommitMessage(patchDay, PlanPatch(specReport(3).Causes)))
+	gitIn(t, repo, "update-ref", "refs/stub/remote", "HEAD")
+	gitIn(t, repo, "checkout", "-q", "-")
+	remote := "abc\trefs/heads/retro/patch-2026-12-30\n"
+
+	cases := map[string]func(t *testing.T, dir string){
+		"커밋한 파일 내용": func(t *testing.T, dir string) {
+			p := filepath.Join(dir, "internal", "worker", "task_check_test.go")
+			fi, _ := os.Stat(p)
+			write(t, dir, "internal/worker/task_check_test.go", "package xorker\n")
+			os.Chtimes(p, fi.ModTime(), fi.ModTime())
+		},
+		"새 파일": func(t *testing.T, dir string) { write(t, dir, "extra.go", "package x\n") },
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &patchRunner{branchOut: remote}
+			vet := func(_ context.Context, dir string) error {
+				change(t, dir)
+				return nil
+			}
+			_, err := CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), &fakePatcher{t: t}, vet, t.TempDir()))
+			if !errors.Is(err, ErrPatchRejected) || !strings.Contains(err.Error(), "검사용 worktree") || run.called("gh pr create") {
+				t.Fatalf("err = %v %v", err, run.calls)
+			}
+		})
+	}
+}
