@@ -338,7 +338,7 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 | `notify_sent`, `notify_failed` | Slack 알림 결과 |
 
 - 메타데이터(slug·CLI·상태·짧은 요약)만 씁니다. 소스 코드, 워커 출력(한도 감지 줄 포함), 토큰, 로컬 경로는 넣지 않습니다.
-- 워커 관련 이벤트에는 워커 저장소 `origin`을 정규화한 `repo`(`host/owner/repo`, 예: `github.com/owner/repo`)를 붙입니다. 원격이 없으면 비우고, 로컬 경로로 대신하지 않습니다. 선택 필드라 이전 로그와 호환됩니다. `steward retro`가 저장소별 집계에 씁니다.
+- 워커 관련 이벤트에는 워커 저장소 `origin`을 정규화한 `repo`(`host/owner/repo`, 예: `github.com/owner/repo`)를 붙입니다(github.com이면 owner·repo를 소문자로). 원격이 없으면 비우고, 로컬 경로로 대신하지 않습니다. 선택 필드라 이전 로그와 호환됩니다. `steward retro`가 저장소별 집계에 씁니다.
 - 이벤트 기록에 실패해도 경고만 내고 명령 결과는 바꾸지 않습니다.
 - 읽을 때 해석할 수 없는 줄은 건너뜁니다. 1MB를 넘으면 `events.jsonl.1`로 돌리고(한 세대만 남김) 새로 씁니다.
 
@@ -856,7 +856,7 @@ steward retro --dry-run --repo ~/src/steward                    # 개선안 PR �
 steward retro --create-pr --repo ~/src/steward                  # 정책 통과 + minCount 이상이면 Draft PR
 ```
 
-- 설정 `retro`(`enabled`·`allowedRepos`·`minCount`)가 기본 꺼짐입니다. `allowedRepos`는 `github.com/owner/repo` 같은 정확한 식별자만 받습니다(glob·경로 불가).
+- 설정 `retro`(`enabled`·`allowedRepos`·`minCount`)가 기본 꺼짐입니다. `allowedRepos`는 `github.com/owner/repo` 같은 정확한 github.com 식별자만 받습니다(glob·경로·다른 host 불가, owner·repo는 소문자로 비교).
 - PR에는 집계·원인 후보·개선 제안·반증 조건만 넣고 slug·경로·원문은 넣지 않습니다. 정책 차단은 종료 코드 5, `minCount` 미달·중복 PR은 건너뛰고 0입니다.
 - 분류 규칙, 안전장치, 주기 실행(crontab·systemd timer) 예시는 [`docs/retro.md`](docs/retro.md)에 있습니다.
 

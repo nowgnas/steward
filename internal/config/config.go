@@ -579,8 +579,8 @@ const DefaultRetroMinCount = 3
 // RetroConfig는 steward retro의 개선안 PR 정책이다.
 type RetroConfig struct {
 	Enabled bool `json:"enabled,omitempty"`
-	// AllowedRepos는 개선안 PR을 만들어도 되는 저장소의 정규화 원격 식별자(`host/owner/repo`)다.
-	// 정확히 일치해야 하며 glob·로컬 경로·URL은 받지 않는다.
+	// AllowedRepos는 개선안 PR을 만들어도 되는 저장소의 정규화 원격 식별자(`github.com/owner/repo`)다.
+	// 정확히 일치해야 하며(owner·repo는 대소문자 무시, 소문자로 저장) glob·로컬 경로·URL·github.com 밖 host는 받지 않는다.
 	AllowedRepos []string `json:"allowedRepos,omitempty"`
 	// MinCount는 PR을 만드는 최소 신호(explicit+inferred) 수다. 0이면 기본값.
 	MinCount int `json:"minCount,omitempty"`
@@ -595,7 +595,7 @@ func (r *RetroConfig) normalize() error {
 		return fmt.Errorf("retro.minCount는 1 이상이어야 합니다: %d", r.MinCount)
 	}
 	seen := map[string]bool{}
-	for _, repo := range r.AllowedRepos {
+	for i, repo := range r.AllowedRepos {
 		switch {
 		case strings.TrimSpace(repo) == "":
 			return errors.New("retro.allowedRepos에 빈 항목이 있습니다")
@@ -607,10 +607,16 @@ func (r *RetroConfig) normalize() error {
 			return fmt.Errorf("retro.allowedRepos는 URL이 아니라 host/owner/repo 형식이어야 합니다(예: github.com/owner/repo): %q", repo)
 		case !repoid.ValidID(repo):
 			return fmt.Errorf("retro.allowedRepos 항목은 host/owner/repo 형식이어야 합니다(소문자 host, 예: github.com/owner/repo): %q", repo)
-		case seen[repo]:
-			return fmt.Errorf("retro.allowedRepos에 같은 항목이 두 번 있습니다: %q", repo)
+		case !repoid.IsGitHub(repo):
+			return fmt.Errorf("retro.allowedRepos는 github.com 저장소만 받습니다(개선안 PR은 gh로 github.com에만 엶): %q", repo)
 		}
-		seen[repo] = true
+		// github.com의 owner·repo는 대소문자를 가리지 않으므로 소문자로 저장해 origin 정규화 값과 비교한다.
+		canon := repoid.Canonical(repo)
+		if seen[canon] {
+			return fmt.Errorf("retro.allowedRepos에 같은 항목이 두 번 있습니다(대소문자 무시): %q", repo)
+		}
+		seen[canon] = true
+		r.AllowedRepos[i] = canon
 	}
 	return nil
 }

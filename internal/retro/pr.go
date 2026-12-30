@@ -53,7 +53,7 @@ type gitFunc func(dir string, args ...string) (string, error)
 // 않고 그 브랜치로 Draft PR만 다시 만든다. 머지는 하지 않는다.
 func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err error) {
 	res = PRResult{Branch: Branch(req.Day), File: DocPath(req.Day)}
-	if req.Toplevel == "" || !repoid.ValidID(req.Repo) {
+	if req.Toplevel == "" || !repoid.ValidID(req.Repo) || !repoid.IsGitHub(req.Repo) {
 		return res, errors.New("검증된 대상 저장소가 없습니다")
 	}
 	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }

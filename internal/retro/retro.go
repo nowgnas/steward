@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nowgnas/steward/internal/repoid"
 	"github.com/nowgnas/steward/internal/report"
 	"github.com/nowgnas/steward/internal/state"
 )
@@ -190,6 +191,8 @@ func Build(events []state.Event, from, to time.Time, opts Options) Report {
 	}
 	var signals []Signal
 	for _, e := range events {
+		// 대소문자 정규화 전에 기록된 github.com 식별자도 같은 저장소로 본다.
+		e.Repo = repoid.Canonical(e.Repo)
 		// 기간 뒤 이벤트는 신호로 세지 않고 작업 상태만 이어 간다(기간 뒤에 기록된 review record --new도 반영).
 		inside := !e.At.Before(from) && e.At.Before(to)
 		counted := inside && (!opts.External || (opts.Repo != "" && e.Repo == opts.Repo))

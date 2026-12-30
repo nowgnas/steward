@@ -503,3 +503,15 @@ func TestReviewRecordNewLater(t *testing.T) {
 		t.Fatalf("기간 뒤 전이를 셈: %+v", r.Signals)
 	}
 }
+
+// TestExternalRepoCaseInsensitive는 정규화 전에 대소문자 섞어 기록된 github.com 식별자도 같은 저장소로 세는지 본다.
+func TestExternalRepoCaseInsensitive(t *testing.T) {
+	events := []state.Event{
+		ev(1, state.EventUserFeedback, "job", func(e *state.Event) { e.Kind = "redo"; e.Repo = "github.com/Me/Proj" }),
+		ev(2, state.EventUserFeedback, "job", func(e *state.Event) { e.Kind = "redo" }),
+		ev(3, state.EventUserFeedback, "job", func(e *state.Event) { e.Kind = "redo"; e.Repo = "git.example.com/Me/Proj" }),
+	}
+	if r := Build(events, t0, at(60), Options{External: true, Repo: repoA}); r.Summary.Total != 2 {
+		t.Fatalf("신호 = %+v", r.Signals)
+	}
+}

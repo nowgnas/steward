@@ -50,6 +50,9 @@ func (ExecRunner) Run(ctx context.Context, dir, name string, args ...string) (st
 	}
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1", "GH_PAGER=cat", "NO_COLOR=1")
 	argv := args
+	if name == "gh" {
+		env = ghEnv(env)
+	}
 	if name == "git" {
 		env = safegit.RemoteEnv(env)
 		var err error
@@ -75,6 +78,17 @@ func (ExecRunner) Run(ctx context.Context, dir, name string, args ...string) (st
 		return "", fmt.Errorf("%s%s 시간 초과", name, sub)
 	}
 	return "", fmt.Errorf("%s%s 실행 실패(실행 파일을 찾을 수 없음 등)", name, sub)
+}
+
+// ghEnv는 gh가 사용자 환경의 GH_HOST(다른 host)를 보지 않도록 GH_HOST를 github.com으로 고정한 환경이다.
+func ghEnv(base []string) []string {
+	env := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		if key, _, _ := strings.Cut(kv, "="); key != "GH_HOST" {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "GH_HOST="+repoid.GitHubHost)
 }
 
 // ErrNotRepo는 --repo 경로가 git 저장소가 아님을 뜻한다(실행 오류).
@@ -154,7 +168,8 @@ type Policy struct {
 }
 
 // CheckPolicy는 fail-closed로 PR 정책을 본다: retro.enabled가 참이고, retro.allowedRepos가 비어 있지 않고,
-// repoPath의 실제 toplevel origin을 정규화한 값이 allowedRepos의 한 항목과 정확히 같아야 한다(glob·경로 일치 없음).
+// repoPath의 실제 toplevel origin을 정규화한 값이 github.com 저장소이며 allowedRepos의 한 항목과 정확히 같아야 한다
+// (glob·경로 일치 없음).
 // 경로가 git 저장소가 아니면 오류(ErrNotRepo)를 돌려준다. repoPath가 비면 저장소 검사는 막힌 것으로 본다.
 func CheckPolicy(ctx context.Context, run Runner, cfg config.RetroConfig, repoPath string) (Policy, error) {
 	p := Policy{Reasons: []string{}}
@@ -180,7 +195,9 @@ func CheckPolicy(ctx context.Context, run Runner, cfg config.RetroConfig, repoPa
 		return p, nil
 	}
 	p.Toplevel, p.Repo = top, id
-	if !slices.Contains(cfg.AllowedRepos, id) {
+	if !repoid.IsGitHub(id) {
+		p.Reasons = append(p.Reasons, fmt.Sprintf("대상 저장소 %s가 github.com 저장소가 아닙니다(개선안 PR은 github.com에만 엶)", id))
+	} else if !slices.Contains(cfg.AllowedRepos, id) {
 		p.Reasons = append(p.Reasons, fmt.Sprintf("대상 저장소 %s가 retro.allowedRepos에 없습니다(정확히 일치해야 함)", id))
 	}
 	p.Allowed = len(p.Reasons) == 0

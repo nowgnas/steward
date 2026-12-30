@@ -461,6 +461,8 @@ func TestCheckPolicy(t *testing.T) {
 		{"--repo 없음", ok, ""},
 		{"origin 없음", ok, gitRepo(t, "")},
 		{"로컬 경로 origin", ok, gitRepo(t, "/srv/git/proj.git")},
+		// 설정 검증을 거치지 않은 값이 들어와도 github.com 밖 origin은 막는다.
+		{"github.com 밖 host", config.RetroConfig{Enabled: true, AllowedRepos: []string{"gitlab.com/me/proj"}}, gitRepo(t, "https://gitlab.com/me/proj.git")},
 	}
 	for _, c := range blocked {
 		p, err := CheckPolicy(ctx, ExecRunner{}, c.cfg, c.path)
@@ -472,6 +474,10 @@ func TestCheckPolicy(t *testing.T) {
 				t.Errorf("%s: 사유에 로컬 경로: %s", c.name, r)
 			}
 		}
+	}
+	// github.com owner/repo는 대소문자를 가리지 않는다(origin을 소문자로 정규화해 비교).
+	if p, err := CheckPolicy(ctx, ExecRunner{}, ok, gitRepo(t, "git@github.com:Me/Proj.git")); err != nil || !p.Allowed || p.Repo != "github.com/me/proj" {
+		t.Fatalf("대소문자 다른 origin = %+v %v", p, err)
 	}
 	if _, err := CheckPolicy(ctx, ExecRunner{}, ok, t.TempDir()); !errors.Is(err, ErrNotRepo) {
 		t.Fatalf("git 저장소 아님 = %v", err)
@@ -620,5 +626,29 @@ func TestExpectSingleDocCommitRealGit(t *testing.T) {
 		if err := expectSingleDocCommit(git, repo, rev, "main", file); !errors.Is(err, errNotDocCommit) {
 			t.Errorf("%s: errNotDocCommit이어야 함: %v", rev, err)
 		}
+	}
+}
+
+// TestExecRunnerPinsGHHost는 사용자 환경에 다른 GH_HOST가 있어도 gh를 GH_HOST=github.com으로 실행하는지 본다.
+func TestExecRunnerPinsGHHost(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nenv | grep '^GH_HOST='\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GH_HOST", "ghe.example.com")
+	out, err := ExecRunner{}.Run(context.Background(), t.TempDir(), "gh", "pr", "list")
+	if err != nil || strings.TrimSpace(out) != "GH_HOST=github.com" {
+		t.Fatalf("gh 환경 = %q %v", out, err)
+	}
+}
+
+// TestCreatePRRejectsNonGitHub는 검증된 값이라도 github.com 밖 저장소면 아무 명령도 실행하지 않는지 본다.
+func TestCreatePRRejectsNonGitHub(t *testing.T) {
+	f := &fakeRunner{origin: "https://gitlab.com/me/proj", prList: "[]"}
+	req := prRequest(t)
+	req.Repo = "gitlab.com/me/proj"
+	if _, err := CreatePR(context.Background(), f, req); err == nil || len(f.calls) != 0 {
+		t.Fatalf("err = %v, calls = %v", err, f.calls)
 	}
 }

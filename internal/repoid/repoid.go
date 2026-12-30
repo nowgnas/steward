@@ -41,7 +41,7 @@ func ValidID(s string) bool {
 // 포트가 다르면 같은 host라도 다른 서버일 수 있으므로 기본 포트만 받는다.
 var remoteSchemes = map[string]string{"https": "443", "http": "80", "ssh": "22"}
 
-// NormalizeRemoteURL은 git 원격 URL을 `host/owner/repo`로 바꾼다. 받는 모양은 스킴 URL(https·http·ssh)과
+// NormalizeRemoteURL은 git 원격 URL을 `host/owner/repo`로 바꾼다(github.com이면 Canonical로 소문자). 받는 모양은 스킴 URL(https·http·ssh)과
 // scp 형식(`[user@]host:owner/repo`)뿐이다. 스킴 없는 `github.com/owner/repo`는 git이 상대 로컬 경로로 읽으므로
 // 원격으로 보지 않는다. 스킴 URL의 포트는 스킴 기본 포트(https 443, http 80, ssh 22)만 받는다.
 // 결과가 ValidID가 아니면(로컬 경로·file URL·하위 그룹·비기본 포트 등) 빈 문자열이다.
@@ -72,6 +72,21 @@ func NormalizeRemoteURL(rawURL string) string {
 	id = strings.TrimSuffix(strings.TrimSuffix(id, "/"), ".git")
 	if !ValidID(id) {
 		return ""
+	}
+	return Canonical(id)
+}
+
+// GitHubHost는 개선안 PR(gh)이 다루는 유일한 host다.
+const GitHubHost = "github.com"
+
+// IsGitHub는 정규화 식별자 id의 host가 github.com인지 본다.
+func IsGitHub(id string) bool { return strings.HasPrefix(id, GitHubHost+"/") }
+
+// Canonical은 비교·저장에 쓰는 식별자다. github.com은 owner·repo 이름의 대소문자를 가리지 않으므로 소문자로 바꾸고,
+// 다른 host는 대소문자 규칙을 알 수 없어 그대로 둔다.
+func Canonical(id string) string {
+	if IsGitHub(id) {
+		return strings.ToLower(id)
 	}
 	return id
 }

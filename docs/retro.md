@@ -81,12 +81,13 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 | 키 | 설명 |
 | --- | --- |
 | `enabled` | `true`일 때만 PR을 만듭니다(기본 `false`) |
-| `allowedRepos` | PR을 만들어도 되는 저장소의 정규화 식별자 `host/owner/repo`. 정확히 일치해야 합니다. glob(`*`·`?`·`[`), 로컬 경로(`/`·`~`·`.`로 시작), 스킴이 있는 URL·`git@…` 형식은 설정 오류입니다 |
+| `allowedRepos` | PR을 만들어도 되는 저장소의 정규화 식별자 `github.com/owner/repo`. 정확히 일치해야 합니다(owner·repo는 대소문자를 가리지 않고 소문자로 저장·비교). github.com이 아닌 host, glob(`*`·`?`·`[`), 로컬 경로(`/`·`~`·`.`로 시작), 스킴이 있는 URL·`git@…` 형식은 설정 오류입니다 |
 | `minCount` | PR을 만드는 최소 신호(explicit+inferred) 수(기본 3). 소량 집계로 개별 작업을 유추하지 않게 합니다 |
 
 ## 안전장치
 
-- **Fail-closed 정책:** `retro.enabled`가 `true`이고 `retro.allowedRepos`가 비어 있지 않아야 합니다. `--repo`는 심볼릭 링크를 푼 실제 git toplevel의 `origin`을 정규화해 `allowedRepos`와 정확히 비교합니다(경로 일치·glob 없음, `notify.allowedRepos`의 규칙과 다름). 하나라도 어긋나면 종료 코드 5입니다.
+- **Fail-closed 정책:** `retro.enabled`가 `true`이고 `retro.allowedRepos`가 비어 있지 않아야 합니다. `--repo`는 심볼릭 링크를 푼 실제 git toplevel의 `origin`을 정규화해 `allowedRepos`와 정확히 비교합니다(경로 일치·glob 없음, `notify.allowedRepos`의 규칙과 다름). github.com의 owner·repo는 소문자로 정규화해 비교합니다(`git@github.com:Me/Proj.git`은 `github.com/me/proj`). `origin`이 github.com 저장소가 아니면 막습니다. 하나라도 어긋나면 종료 코드 5입니다.
+- **github.com 고정:** `gh`는 사용자 환경의 `GH_HOST`와 관계없이 `GH_HOST=github.com`으로 실행합니다.
 - **push 대상 고정:** `remote.origin.url`(여러 개면 전부), `git remote get-url --push --all origin`(`remote.origin.pushurl`·`url.*.pushInsteadOf` 반영), `git ls-remote --get-url origin`(`url.*.insteadOf` 반영)을 모두 정규화해 하나로 같고 `allowedRepos`와 같아야 합니다. 원격 URL은 `https://`·`http://`·`ssh://`나 scp 형식(`git@host:owner/repo`)만 받습니다. 스킴 없는 `github.com/owner/repo`는 git에서 상대 로컬 경로라 원격으로 보지 않습니다. push 직전에 한 번 더 확인합니다.
 - **관리 세션 hook:** 관리 세션에서는 `steward retro --create-pr`(`--create-pr=true` 포함)를 막고, `--output`은 대상이 `notes/`나 `allowedWritePaths` 안일 때만 허용합니다(`allowedBashPrefixes`로도 넓힐 수 없음). 읽기 전용 `steward retro`·`--json`·`--dry-run`은 그대로 됩니다. PR 생성은 사람이 직접 실행하거나 아래 주기 실행으로 합니다.
 - **저장소 귀속:** PR 집계에는 이벤트 `repo`가 대상 저장소와 정확히 같은 신호만 넣습니다. `repo`가 비었거나(이 기능 전 이벤트, 원격 없는 저장소, `hook_denied`처럼 전역 이벤트) 다른 저장소인 신호는 무조건 빼고, PR 본문에는 뺀 건수도 적지 않습니다. 그래서 PR의 운영 지표(hook 거부)는 보통 0입니다.
@@ -111,7 +112,7 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 | 0 | 리포트·`--output`·`--dry-run`(정책이 막혀도), PR 생성, `minCount` 미달·중복으로 건너뜀 |
 | 1 | 실행 오류(상태 파일·git·gh·파일 쓰기, `--repo`가 git 저장소가 아님) |
 | 2 | 사용법 오류(모르는 플래그, 잘못된 기간, `--create-pr`에 `--repo` 없음 등) |
-| 5 | 정책 차단(`retro.enabled` 꺼짐, `allowedRepos` 비었거나 불일치, `origin` 없음) |
+| 5 | 정책 차단(`retro.enabled` 꺼짐, `allowedRepos` 비었거나 불일치, `origin` 없음·github.com 아님) |
 
 ## 주기 실행 예시
 
