@@ -341,3 +341,174 @@ func TestRetroCreatePR(t *testing.T) {
 		t.Fatalf("열린 retro PR = %d %s %s %v", code, out, stderr, s.calls)
 	}
 }
+
+// runRetroPatchApp은 가짜 Patcher·Verifier를 주입해 retro를 실행한다.
+func runRetroPatchApp(r retro.Runner, p retro.Patcher, v retro.Verifier, args ...string) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	a := app{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, now: func() time.Time { return retroNow },
+		retroRunner: r, retroPatcher: p, retroVerifier: v}
+	code := a.run(append([]string{"retro"}, args...))
+	return code, stdout.String(), stderr.String()
+}
+
+// recordPatcher는 호출 여부를 남기고 edit으로 worktree를 고친다.
+type recordPatcher struct {
+	called bool
+	edit   func(dir string) error
+}
+
+func (r *recordPatcher) patch(_ context.Context, dir string, _ retro.PatchPlan) error {
+	r.called = true
+	if r.edit == nil {
+		return nil
+	}
+	return r.edit(dir)
+}
+
+func writeSkill(dir string) error {
+	p := filepath.Join(dir, "skills", "cos", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte("# cos\n\n지시문 예시\n"), 0o644)
+}
+
+func noVet(context.Context, string) error { return nil }
+
+func TestRetroPatchUsage(t *testing.T) {
+	retroEnv(t, 0)
+	for _, args := range [][]string{{"--patch"}, {"--patch", "--repo", "."}, {"--patch", "--json"}} {
+		if code, _, stderr := runRetroApp(nil, args...); code != exitUsage || !strings.Contains(stderr, "--patch") && !strings.Contains(stderr, "--repo") {
+			t.Errorf("%v = %d %s, want 2", args, code, stderr)
+		}
+	}
+}
+
+// TestRetroPatchDryRun은 --patch --dry-run이 로컬 CLI·원격 없이 후보·허용 범위·브랜치·프롬프트만 보이는지 본다.
+func TestRetroPatchDryRun(t *testing.T) {
+	repo := retroEnv(t, 3)
+	writeRetroConfig(t, true, "github.com/me/proj")
+	s := &stubRunner{}
+	p := &recordPatcher{}
+	code, out, stderr := runRetroPatchApp(s, p.patch, noVet, "--patch", "--dry-run", "--repo", repo, "--json")
+	if code != exitOK {
+		t.Fatalf("dry-run: %d %s", code, stderr)
+	}
+	var pv retroPatchPreview
+	if err := json.Unmarshal([]byte(out), &pv); err != nil {
+		t.Fatal(err)
+	}
+	if !pv.DryRun || !pv.Patch || !pv.Policy.Allowed || pv.Branch != "retro/patch-2026-12-30" || !pv.MeetsMinCount || pv.MaxFiles != retro.MaxPatchFiles ||
+		len(pv.Plan.Causes) != 1 || pv.Plan.Causes[0].ID != retro.CauseTaskSpec || !strings.Contains(pv.Prompt, "skills/cos/SKILL.md") {
+		t.Fatalf("미리보기 = %+v", pv)
+	}
+	for _, bad := range []string{"secret-slug", repo, "note with"} {
+		if strings.Contains(pv.Prompt, bad) {
+			t.Fatalf("프롬프트에 %q", bad)
+		}
+	}
+	if p.called || s.called("git ls-remote --heads") || s.called("git ls-remote --symref") || s.called("git fetch") || s.called("git push") || s.called("gh ") || s.called("git worktree") {
+		t.Fatalf("dry-run이 CLI·원격·worktree에 닿음: patcher=%v %v", p.called, s.calls)
+	}
+	code, out, _ = runRetroPatchApp(s, p.patch, noVet, "--patch", "--dry-run", "--repo", repo)
+	if code != exitOK || !strings.Contains(out, "브랜치: retro/patch-2026-12-30") || !strings.Contains(out, "허용 파일 범위") ||
+		!strings.Contains(out, "internal/worker/task_check_test.go") || !strings.Contains(out, "--- CLI 프롬프트 ---") || p.called {
+		t.Fatalf("미리보기 = %d %s", code, out)
+	}
+}
+
+// TestRetroPatchPolicy는 정책 차단이면 종료 코드 5이고 CLI·원격에 닿지 않는지 본다.
+func TestRetroPatchPolicy(t *testing.T) {
+	repo := retroEnv(t, 5)
+	writeRetroConfig(t, false, "github.com/me/proj")
+	s := &stubRunner{}
+	p := &recordPatcher{edit: writeSkill}
+	code, out, stderr := runRetroPatchApp(s, p.patch, noVet, "--patch", "--create-pr", "--repo", repo, "--json")
+	if code != exitPolicy || !strings.Contains(stderr, "정책 차단") || !strings.Contains(out, `"status":"blocked"`) {
+		t.Fatalf("code=%d %s %s", code, out, stderr)
+	}
+	if p.called || s.called("git ls-remote --heads") || s.called("git fetch") || s.called("gh ") || s.called("git push") || s.called("git worktree") {
+		t.Fatalf("차단 뒤 CLI·원격에 닿음: %v", s.calls)
+	}
+}
+
+// TestRetroPatchCreatePR는 minCount 미달·귀속 불가뿐이면 CLI 없이 건너뛰고, 정상이면 패치 1건을 Draft PR로 올리며,
+// go vet이 실패하면 PR을 만들지 않는지 본다.
+func TestRetroPatchCreatePR(t *testing.T) {
+	repo := retroEnv(t, 3) // 대상 저장소 신호: spec 피드백 3 + 개입 1 = 4
+	writeTestConfig(t, `{"retro": {"enabled": true, "allowedRepos": ["github.com/me/proj"], "minCount": 5}}`)
+	s := &stubRunner{prList: "[]"}
+	p := &recordPatcher{edit: writeSkill}
+	code, out, stderr := runRetroPatchApp(s, p.patch, noVet, "--patch", "--create-pr", "--repo", repo)
+	if code != exitOK || !strings.Contains(out, "minCount 5") || p.called || s.called("git worktree") || s.called("gh ") {
+		t.Fatalf("minCount 미달 = %d %s %s %v", code, out, stderr, s.calls)
+	}
+
+	writeTestConfig(t, `{"retro": {"enabled": true, "allowedRepos": ["github.com/me/proj"], "minCount": 3}}`)
+	s = &stubRunner{prList: "[]"}
+	p = &recordPatcher{edit: writeSkill}
+	code, out, stderr = runRetroPatchApp(s, p.patch, noVet, "--patch", "--create-pr", "--repo", repo, "--json")
+	if code != exitOK {
+		t.Fatalf("create-pr: %d %s %s", code, out, stderr)
+	}
+	var res retroPatchOutput
+	if err := json.Unmarshal([]byte(out), &res); err != nil || res.Status != retro.PRCreated || res.Skipped || res.URL == "" || res.Branch != "retro/patch-2026-12-30" {
+		t.Fatalf("결과 = %s %v", out, err)
+	}
+	if !p.called || strings.Join(s.pushedFile, " ") != "A skills/cos/SKILL.md" {
+		t.Fatalf("올린 커밋의 변경 = %v", s.pushedFile)
+	}
+	if !s.called("gh pr create --draft --repo me/proj --base main --head retro/patch-2026-12-30") || !s.called("git push origin HEAD:refs/heads/retro/patch-2026-12-30") {
+		t.Fatalf("호출 = %v", s.calls)
+	}
+	for _, c := range s.calls {
+		if strings.HasPrefix(c, "gh ") && strings.Contains(c, "merge") {
+			t.Fatalf("gh 머지 호출: %s", c)
+		}
+		if strings.HasPrefix(c, "gh pr create") && (strings.Contains(c, "secret-slug") || strings.Contains(c, repo)) {
+			t.Fatalf("PR에 slug·경로: %s", c)
+		}
+	}
+	if out, _ := exec.Command("git", "-C", repo, "worktree", "list").Output(); strings.Count(string(out), "\n") != 1 {
+		t.Fatalf("임시 worktree가 남음: %s", out)
+	}
+
+	// Go 파일을 바꿨는데 go vet이 실패하면 push·PR을 하지 않는다(종료 코드 1).
+	s = &stubRunner{prList: "[]"}
+	p = &recordPatcher{edit: func(dir string) error {
+		f := filepath.Join(dir, "internal", "worker", "task_check.go")
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(f, []byte("package worker\n\nfunc x( {\n"), 0o644)
+	}}
+	failVet := func(context.Context, string) error { return fmt.Errorf("go 실패(종료 코드 1)") }
+	code, _, stderr = runRetroPatchApp(s, p.patch, failVet, "--patch", "--create-pr", "--repo", repo)
+	if code != exitError || !strings.Contains(stderr, "go vet") || s.called("git push") || s.called("gh pr create") {
+		t.Fatalf("go vet 실패 = %d %s %v", code, stderr, s.calls)
+	}
+
+	// 범위 밖 파일을 바꾸면 PR을 만들지 않는다.
+	s = &stubRunner{prList: "[]"}
+	p = &recordPatcher{edit: func(dir string) error { return os.WriteFile(filepath.Join(dir, "evil.sh"), []byte("x"), 0o644) }}
+	code, _, stderr = runRetroPatchApp(s, p.patch, noVet, "--patch", "--create-pr", "--repo", repo)
+	if code != exitError || !strings.Contains(stderr, "허용 대상 밖") || s.called("git push") || s.called("gh pr create") {
+		t.Fatalf("범위 밖 = %d %s %v", code, stderr, s.calls)
+	}
+}
+
+// TestRetroPatchUnattributedOnly는 대상 파일이 있는 원인 후보가 없으면 CLI를 실행하지 않고 건너뛰는지(0) 본다.
+func TestRetroPatchUnattributedOnly(t *testing.T) {
+	repo := retroEnv(t, 1) // spec 피드백 1 + 개입 1 = 2건, 어느 후보 기준에도 못 미쳐 귀속 불가
+	writeTestConfig(t, `{"retro": {"enabled": true, "allowedRepos": ["github.com/me/proj"], "minCount": 2}}`)
+	s := &stubRunner{prList: "[]"}
+	p := &recordPatcher{edit: writeSkill}
+	code, out, stderr := runRetroPatchApp(s, p.patch, noVet, "--patch", "--create-pr", "--repo", repo, "--json")
+	var res retroPatchOutput
+	if code != exitOK || json.Unmarshal([]byte(out), &res) != nil || res.Status != retro.PatchSkippedNoTargets || !res.Skipped {
+		t.Fatalf("귀속 불가뿐 = %d %s %s", code, out, stderr)
+	}
+	if p.called || s.called("git worktree") || s.called("gh ") || s.called("git push") {
+		t.Fatalf("CLI·원격에 닿음: %v", s.calls)
+	}
+}

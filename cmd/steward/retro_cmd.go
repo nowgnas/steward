@@ -16,10 +16,13 @@ import (
 	"github.com/nowgnas/steward/internal/state"
 )
 
-const retroUsage = "사용법: steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--dry-run] [--create-pr --repo <경로>]"
+const retroUsage = "사용법: steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--dry-run] [--create-pr --repo <경로>] [--patch]"
 
 // retroTimeout은 --create-pr 한 번(정책 검사·fetch·push·PR 생성)에 쓰는 최대 시간이다.
 const retroTimeout = 5 * time.Minute
+
+// retroPatchTimeout은 --patch --create-pr 한 번(로컬 CLI 패치·go vet 포함)에 쓰는 최대 시간이다.
+const retroPatchTimeout = 30 * time.Minute
 
 // retroPreview는 --dry-run --json 출력이다.
 type retroPreview struct {
@@ -46,6 +49,32 @@ type retroPROutput struct {
 	retro.PRResult
 }
 
+// retroPatchPreview는 --patch --dry-run --json 출력이다.
+type retroPatchPreview struct {
+	Version          int             `json:"version"`
+	DryRun           bool            `json:"dryRun"`
+	Patch            bool            `json:"patch"`
+	Policy           retro.Policy    `json:"policy"`
+	Branch           string          `json:"branch"`
+	Title            string          `json:"title"`
+	Signals          int             `json:"signals"`
+	MinCount         int             `json:"minCount"`
+	MeetsMinCount    bool            `json:"meetsMinCount"`
+	IncompletePeriod bool            `json:"incompletePeriod"`
+	Plan             retro.PatchPlan `json:"plan"`
+	MaxFiles         int             `json:"maxFiles"`
+	Prompt           string          `json:"prompt"`
+}
+
+// retroPatchOutput은 --patch --create-pr --json 출력이다.
+type retroPatchOutput struct {
+	Version  int          `json:"version"`
+	Policy   retro.Policy `json:"policy"`
+	Signals  int          `json:"signals"`
+	MinCount int          `json:"minCount"`
+	retro.PatchResult
+}
+
 // runRetro는 재지시·불수용·오작업 신호를 분석한다. 기본은 읽기 전용 리포트이고, --dry-run은 PR 미리보기,
 // --create-pr --repo는 정책(fail-closed)을 통과할 때만 개선안 Draft PR을 만든다. 머지는 하지 않는다.
 func (a app) runRetro(args []string) int {
@@ -59,6 +88,7 @@ func (a app) runRetro(args []string) int {
 	dryRun := fs.Bool("dry-run", false, "")
 	createPR := fs.Bool("create-pr", false, "")
 	repoPath := fs.String("repo", "", "")
+	patch := fs.Bool("patch", false, "")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
 		return a.usage("%s\n%s", flagError(err), retroUsage)
@@ -68,6 +98,9 @@ func (a app) runRetro(args []string) int {
 	}
 	if *createPR && *repoPath == "" {
 		return a.usage("--create-pr에는 --repo <저장소 경로>가 필요합니다")
+	}
+	if *patch && !*createPR && !*dryRun {
+		return a.usage("--patch는 --dry-run(미리보기) 또는 --create-pr --repo <경로>와 함께 씁니다")
 	}
 	if *repoPath != "" && !*createPR && !*dryRun {
 		return a.usage("--repo는 --create-pr 또는 --dry-run과 함께 씁니다")
@@ -107,7 +140,11 @@ func (a app) runRetro(args []string) int {
 		return exitOK
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), retroTimeout)
+	timeout := retroTimeout
+	if *patch && *createPR {
+		timeout = retroPatchTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	run := a.runner()
 	pol, err := retro.CheckPolicy(ctx, run, cfg.Retro, *repoPath)
@@ -116,6 +153,9 @@ func (a app) runRetro(args []string) int {
 	}
 	day := a.clock()
 	ext := retro.Build(events, from, to, retro.Options{External: true, Repo: pol.Repo})
+	if *patch {
+		return a.runRetroPatch(ctx, run, pol, ext, need, *dryRun, *asJSON)
+	}
 	doc, body, title := retro.Document(ext, day), retro.PRBody(ext, day), retro.Title(day)
 	enough := ext.Summary.Total >= need
 
@@ -162,6 +202,116 @@ func (a app) runRetro(args []string) int {
 		fmt.Fprintf(a.stdout, "건너뜀: 기본 브랜치에 %s가 이미 있습니다\n", res.File)
 	}
 	return exitOK
+}
+
+// runRetroPatch는 --patch를 처리한다. --dry-run은 로컬 CLI·원격에 닿지 않고 계획만 보이고, --create-pr은 정책 통과·
+// minCount 충족·대상 파일이 있는 원인 후보가 있을 때만 임시 worktree에서 로컬 CLI로 패치를 만들어 Draft PR을 연다.
+func (a app) runRetroPatch(ctx context.Context, run retro.Runner, pol retro.Policy, ext retro.Report, need int, dryRun, asJSON bool) int {
+	day := a.clock()
+	plan := retro.PlanPatch(ext.Causes)
+	enough := ext.Summary.Total >= need
+	branch := retro.PatchBranch(day)
+	if dryRun {
+		p := retroPatchPreview{Version: retro.Version, DryRun: true, Patch: true, Policy: pol, Branch: branch, Title: retro.PatchTitle(day),
+			Signals: ext.Summary.Total, MinCount: need, MeetsMinCount: enough, IncompletePeriod: ext.IncompletePeriod, Plan: plan,
+			MaxFiles: retro.MaxPatchFiles, Prompt: retro.PatchPrompt(plan)}
+		if asJSON {
+			return a.writeJSON(p)
+		}
+		a.printRetroPatchPreview(p)
+		return exitOK
+	}
+	out := retroPatchOutput{Version: retro.Version, Policy: pol, Signals: ext.Summary.Total, MinCount: need,
+		PatchResult: retro.PatchResult{Branch: branch, Targets: plan.Targets, Files: []string{}}}
+	if !pol.Allowed {
+		fmt.Fprintf(a.stderr, "steward: retro 정책 차단(패치·PR을 만들지 않음): %s\n", strings.Join(pol.Reasons, "; "))
+		if asJSON {
+			out.Status = "blocked"
+			a.writeJSON(out)
+		}
+		return exitPolicy
+	}
+	if !enough {
+		out.Status, out.Skipped = retro.PRSkippedMinimum, true
+	} else {
+		res, err := retro.CreatePatchPR(ctx, run, retro.PatchRequest{Toplevel: pol.Toplevel, Repo: pol.Repo, Day: day, Report: ext,
+			Patcher: a.patcher(), Verifier: a.verifier()})
+		if err != nil {
+			return a.fail(fmt.Errorf("자동 패치 PR: %w", err))
+		}
+		out.PatchResult = res
+	}
+	if asJSON {
+		return a.writeJSON(out)
+	}
+	switch out.Status {
+	case retro.PRCreated:
+		fmt.Fprintf(a.stdout, "자동 패치 Draft PR을 만들었습니다: %s (브랜치 %s, 변경 파일 %d개: %s, 머지는 사람이 합니다)\n", out.URL, out.Branch, len(out.Files), strings.Join(out.Files, ", "))
+	case retro.PRRecovered:
+		fmt.Fprintf(a.stdout, "원격에 이미 올라가 있던 브랜치 %s로 자동 패치 Draft PR을 다시 만들었습니다(다시 push하지 않음): %s\n", out.Branch, out.URL)
+	case retro.PRSkippedMinimum:
+		fmt.Fprintf(a.stdout, "건너뜀: %s로 귀속된 신호 %d건이 minCount %d보다 적습니다(패치를 만들지 않음)\n", pol.Repo, ext.Summary.Total, need)
+	case retro.PatchSkippedNoTargets:
+		fmt.Fprintln(a.stdout, "건너뜀: 대상 파일이 있는 원인 후보가 없습니다(귀속 불가뿐이라 CLI를 실행하지 않음)")
+	case retro.PatchSkippedNoChanges:
+		fmt.Fprintln(a.stdout, "건너뜀: CLI가 바꾼 파일이 없습니다(PR을 만들지 않음)")
+	case retro.PRSkippedBranch:
+		fmt.Fprintf(a.stdout, "건너뜀: 원격에 브랜치 %s가 이미 있는데 허용 범위 안의 커밋 1개가 아니라 손대지 않았습니다\n", out.Branch)
+	case retro.PRSkippedOpen:
+		fmt.Fprintf(a.stdout, "건너뜀: 열린 자동 패치 PR이 이미 있습니다(중복 생성 안 함): %s\n", out.URL)
+	case retro.PatchSkippedClosedPR:
+		fmt.Fprintf(a.stdout, "건너뜀: 원격 브랜치 %s로 연 PR이 이미 있습니다(닫히거나 머지된 PR은 다시 열지 않음): %s\n", out.Branch, out.URL)
+	}
+	return exitOK
+}
+
+func (a app) patcher() retro.Patcher {
+	if a.retroPatcher != nil {
+		return a.retroPatcher
+	}
+	return retro.ClaudePatcher
+}
+
+func (a app) verifier() retro.Verifier {
+	if a.retroVerifier != nil {
+		return a.retroVerifier
+	}
+	return retro.GoVet
+}
+
+func (a app) printRetroPatchPreview(p retroPatchPreview) {
+	fmt.Fprintln(a.stdout, "미리보기(--patch --dry-run): 로컬 CLI를 실행하지 않고 원격에 닿지 않습니다")
+	verdict := "통과"
+	if !p.Policy.Allowed {
+		verdict = "차단(--create-pr이면 종료 코드 5)"
+	}
+	fmt.Fprintf(a.stdout, "정책 검사: %s\n", verdict)
+	for _, r := range p.Policy.Reasons {
+		fmt.Fprintf(a.stdout, "  - %s\n", r)
+	}
+	if p.Policy.Repo != "" {
+		fmt.Fprintf(a.stdout, "대상 저장소: %s\n", p.Policy.Repo)
+	}
+	need := "충족"
+	if !p.MeetsMinCount {
+		need = "미달 → 패치 건너뜀"
+	}
+	fmt.Fprintf(a.stdout, "신호: %d건 (minCount %d %s)\n", p.Signals, p.MinCount, need)
+	fmt.Fprintf(a.stdout, "브랜치: %s\nPR 제목: %s (Draft, 머지 없음)\n", p.Branch, p.Title)
+	if len(p.Plan.Causes) == 0 {
+		fmt.Fprintln(a.stdout, "패치 대상 원인 후보: 없음 → CLI를 실행하지 않고 건너뜀")
+		return
+	}
+	fmt.Fprintln(a.stdout, "패치 대상 원인 후보:")
+	for _, c := range p.Plan.Causes {
+		fmt.Fprintf(a.stdout, "  - %s (%s)\n", c.Title, c.ID)
+	}
+	fmt.Fprintf(a.stdout, "허용 파일 범위(최대 %d개 변경, .git/·.github/·go.mod·go.sum·심볼릭 링크 거부):\n", p.MaxFiles)
+	for _, f := range p.Plan.Allowed {
+		fmt.Fprintf(a.stdout, "  - %s\n", f)
+	}
+	fmt.Fprintln(a.stdout, "중복 검사(원격 브랜치·열린 자동 패치 PR)와 go vet은 --create-pr 때 합니다.")
+	fmt.Fprintf(a.stdout, "--- CLI 프롬프트 ---\n%s", p.Prompt)
 }
 
 // effectiveMinCount는 PR(미리보기 포함)에 쓰는 최소 신호 수다. 설정 retro.minCount(0이면 기본값)가 프라이버시

@@ -2,7 +2,7 @@
 
 `steward retro`는 상태 폴더의 이벤트 로그(`events.jsonl`, 회전된 `events.jsonl.1` 포함)에서 **재지시(redo)·불수용(reject)·오작업(wrong)** 신호를 모아 분류하고, 반복 패턴을 스킬·하네스 코드·설정의 원인 후보에 매핑합니다. 기본은 읽기 전용 리포트이고, 명시 플래그(`--create-pr --repo`)를 줄 때만 허용된 개인 저장소에 개선안 **Draft PR**을 만듭니다. 머지는 사람이 합니다.
 
-이슈 #96의 1차 MVP 범위입니다. 대화 로그 분석, 자동 코드 패치, 벤치마크 전후 비교는 포함하지 않습니다.
+이슈 #96의 1차 MVP(개선안 문서 PR)와 2차(`--patch` 자동 패치 PR)를 다룹니다. 대화 로그 분석과 벤치마크 전후 비교는 포함하지 않습니다.
 
 ## 신호 기록: `steward worker feedback`
 
@@ -66,6 +66,67 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 | `hook-boundary` 쓰기 경계 마찰 | hook 거부 5건 이상 | `skills/cos/SKILL.md`, `internal/hook/hook.go` |
 | `unattributed` 귀속 불가 | 위에 묶이지 않은 신호 | 없음 |
 
+## 자동 패치: `steward retro --patch`
+
+개선안 문서 대신, 원인 후보의 **변경 대상 파일**을 로컬 CLI(`claude`)로 직접 고친 **Draft PR**을 만듭니다. 기본은 미리보기이고, 명시 플래그(`--patch --create-pr --repo`)를 줄 때만 실행합니다. **자동 머지는 하지 않습니다**(`gh pr merge`를 부르는 코드가 없고 테스트로 확인).
+
+```sh
+steward retro --patch --dry-run --repo ~/src/steward    # 계획만 보임(로컬 CLI·원격 접근 없음)
+steward retro --patch --create-pr --repo ~/src/steward  # 정책·minCount·대상 후보를 통과하면 패치 Draft PR
+steward retro --patch                                   # 사용법 오류(종료 코드 2): --dry-run 또는 --create-pr 필요
+```
+
+- **`--patch --dry-run`:** 정책 검사(로컬 git만 사용) 뒤 패치 대상 원인 후보, 허용 파일 범위, 브랜치(`retro/patch-YYYY-MM-DD`), CLI에 줄 프롬프트를 보이고 끝냅니다. 정책이 막혀도 0입니다. `--json`은 `plan`(`causes`·`targets`·`allowed`)·`prompt`·`maxFiles`를 담습니다.
+- **`--patch --create-pr --repo`:** 정책이 막히면 5, 귀속 신호가 `minCount` 미만이면 건너뜀(0), 대상 파일이 있는 원인 후보가 없으면(`unattributed`뿐) **CLI를 실행하지 않고** 건너뜀(`skipped_no_targets`, `skipped: true`, 0). 그 밖에는 아래 순서로 진행합니다.
+  1. 열린 자동 패치 PR(`retro/patch-` 브랜치, fork PR 제외)이 있으면 건너뜀(`skipped_open_pr`). 개선안 문서 PR(`retro/YYYY-MM-DD`)과 자동 패치 PR은 서로의 중복 판정에 세지 않습니다.
+  2. 원격에 같은 날짜 패치 브랜치가 있으면: 먼저 `gh pr list --head retro/patch-YYYY-MM-DD --state all`(fork PR 제외)로 그 브랜치로 연 PR이 있는지 보고, 있으면(사람이 닫거나 머지한 PR 포함) **다시 열지 않고** 건너뜁니다(`skipped_closed_pr`). 없으면 브랜치가 기본 브랜치 계보 위의 커밋 1개이고, 커밋 메시지가 자동 패치 커밋 메시지와 정확히 같고, 바꾼 파일이 아래 범위 검사(삭제 금지 포함)와 비밀값 검사를 모두 통과하는 일반 파일(100644)일 때만 **다시 push하지 않고** Draft PR만 다시 만듭니다(`recovered`). 아니면 손대지 않고 건너뜁니다(`skipped_branch`).
+  3. `origin`의 기본 브랜치를 받아 임시 폴더에 detached worktree를 만들고, 그 안에서(`cmd.Dir`) 로컬 `claude`를 실행합니다(출력 원문은 버림). 실행 방식은 아래 "CLI 실행 제한"을 봅니다.
+  4. 변경 범위·안전 검사(아래)를 통과하고, Go 파일이 바뀌었으면 `go vet ./...`(`GOTOOLCHAIN=local`·`GOFLAGS=-mod=readonly`·`GOPROXY=off`·`CGO_ENABLED=0`)이 통과해야 스테이지하고, 스테이지한 diff의 추가된 줄이 비밀값 검사를 통과해야 커밋합니다.
+  5. 커밋 뒤 최종 커밋을 다시 검사(범위·삭제·일반 파일·커밋 메시지·비밀값)하고, push 직전에 `origin`을 다시 확인한 다음 `git push origin HEAD:refs/heads/retro/patch-YYYY-MM-DD`(강제 push 없음) → `gh pr create --draft` 순서로 올립니다.
+  6. 성공·실패·취소·시간 초과와 상관없이 끝날 때 임시 worktree를 지웁니다(`git worktree remove --force`, 실패하면 `git worktree prune`). 취소된 실행 문맥과 분리한 15초 상한으로 실행하므로 시간 초과 뒤에도 정리합니다.
+- 시간 상한은 30분입니다(문서 PR은 5분).
+
+### CLI 실행 제한
+
+OS 샌드박스가 아닙니다. CLI는 사용자 권한으로 실행되며, 아래는 CLI의 도구·권한 설정과 실행 환경으로 거는 제한입니다. 결과는 다음 절의 변경 검사로 다시 확인합니다.
+
+- 인자: `claude -p <프롬프트> --setting-sources "" --strict-mcp-config --settings <JSON> --permission-mode dontAsk --disallowedTools Bash,WebFetch,WebSearch,NotebookEdit,Task,Agent`
+  - 사용자·프로젝트·로컬 설정 파일(훅·권한·MCP 설정 포함)과 MCP 서버를 읽지 않습니다. 관리형(managed) 설정은 CLI 동작상 그대로 적용됩니다.
+  - `--settings`의 `permissions.allow`는 허용 파일마다 `Edit(./<경로>)`·`Write(./<경로>)`와 `Read(./**)`·`Glob(./**)`·`Grep(./**)`만 담습니다(경로는 임시 worktree 기준). `dontAsk`는 허용 규칙에 없는 도구 호출을 묻지 않고 거부합니다. 작업 폴더 안 편집을 규칙과 상관없이 받아들이는 `acceptEdits`는 쓰지 않습니다.
+  - 권한 규칙에서 패턴으로 해석되는 문자(`*?[]{}()!#`)가 든 대상 파일은 경로 하나로 좁힐 수 없어 패치 대상에서 뺍니다.
+- 환경: 부모 환경에서 `GIT_DIR` 등 저장소를 바꾸는 변수와 외부 서비스 토큰·자격 증명 변수(`GH_*`·`GITHUB_*`·`SLACK_*`·`AWS_*`·`AZURE_*`·`GOOGLE_*`·`NPM_*`·`DOCKER_*`·`OPENAI_*` 등 접두어, `*_TOKEN`·`*_SECRET`·`*_PASSWORD`·`*_API_KEY` 등 접미어, `SSH_AUTH_SOCK`)를 빼고 실행합니다. `HOME`·`PATH`와 `CLAUDE_*`·`ANTHROPIC_*`(CLI 인증)는 남깁니다. 그래서 AWS Bedrock처럼 `AWS_*`로 인증하는 CLI 설정에서는 실행이 실패합니다.
+- CLI 안에서 실행되는 git: `GIT_CONFIG_COUNT`·`GIT_CONFIG_KEY_n`·`GIT_CONFIG_VALUE_n`으로 `core.hooksPath=/dev/null`·`core.fsmonitor=false`·`core.sshCommand=false`·`credential.helper=`·`diff.external=`·`gpg.*.program=`·`protocol.allow=never` 등과, 저장소 설정에 있는 filter·diff 드라이버의 `clean`·`smudge`·`process`·`textconv`·`command`를 비우는 설정을 넣습니다(저장소 설정보다 우선). `GIT_ALLOW_PROTOCOL=`로 원격 전송도 막습니다. 실행 도중 새로 추가된 드라이버는 막지 못하지만, 그런 변경은 아래 `.git/config` 검사에서 거부됩니다.
+
+### 허용 파일 범위
+
+원인 후보(`unattributed` 제외)의 `Targets`에서 결정론적으로 정합니다: 대상 파일 그 자체와, `.go` 대상이면 같은 폴더의 `<이름>_test.go`만 허용합니다(예: `task-spec`이면 `skills/cos/SKILL.md`, `internal/worker/task_check.go`, `internal/worker/task_check_test.go`). 금지 경로는 대상에 있어도 뺍니다.
+
+### 변경 검사(하나라도 어기면 커밋·push·PR 없이 중단, 종료 코드 1)
+
+CLI 실행 뒤 worktree의 `git status --porcelain -z --untracked-files=all --ignored`로 수정·추가·삭제·미추적·무시 파일을 모두 모아 봅니다.
+
+| 검사 | 결과 |
+| --- | --- |
+| 바뀐 파일 0건 | PR을 만들지 않고 건너뜀(`skipped_no_changes`, 0) |
+| `.git/`·`.github/`(경로 어느 단계든)·`go.mod`·`go.sum`·`go.work`·`go.work.sum` | 무조건 거부(CI 변조·외부 의존성 추가 차단) |
+| 바뀐 파일이 `MaxPatchFiles`(10)개 초과 | 거부 |
+| 허용 범위 밖 파일 | 거부 |
+| 파일 삭제(`D`, 이름 바꾸기의 원래 경로 포함) — 허용 대상도 | 거부 |
+| 바뀐 파일이나 그 상위 폴더(worktree 안)가 심볼릭 링크(`Lstat`), 일반 파일·폴더가 아님 | 거부 |
+| worktree의 `.git` 파일이 바뀜, 원래 저장소 작업 트리의 `git status`가 CLI 실행 전후로 다름 | 거부 |
+| 원래 저장소의 공유 git 설정(`git rev-parse --git-common-dir`의 `config`) SHA-256이 CLI 실행 전후(Go 파일이면 `go vet` 뒤에도)로 다름 | 거부 |
+| Go 파일이 바뀌었는데 `go vet ./...` 실패 | 거부 |
+| 추가된 줄(스테이지한 diff와 최종 커밋 diff, `--text`)에 `gh[pousr]_`·`github_pat_`·`sk-`·`xox[abposr]-`·`AIza`·`AKIA` 형식 토큰, `-----BEGIN … PRIVATE KEY-----`, URL 자격 증명(`scheme://사용자:비밀@`) | 거부(오류에는 종류만 적고 값은 담지 않음) |
+| 커밋한 파일이 검사한 목록과 다르거나, 커밋 트리에 일반 파일(100644)로 없음, 커밋 메시지가 자동 패치 메시지와 다름 | 거부 |
+
+worktree 밖 쓰기 탐지는 원래 저장소의 작업 트리 상태(무시 파일 제외)와 `.git/config` 해시만 봅니다. 훅 폴더·다른 git 내부 파일·저장소 밖 파일의 변경은 검사하지 않습니다(위 CLI 실행 제한으로 줄일 뿐입니다). 비밀값 검사는 위 형식에 맞는 문자열만 찾는 패턴 검사라 모든 비밀값을 잡지는 못합니다. PR 체크리스트에서 사람이 다시 확인합니다.
+
+### 프롬프트·PR 본문
+
+- 프롬프트에는 집계된 원인 후보(제목·관측 근거·대상 파일·개선 제안·반증 조건)와 허용 경로만 넣습니다. 대화 원문·비밀값·로컬 절대 경로·작업 slug·저장소 식별자는 넣지 않습니다.
+- PR 본문에는 집계 표, 패치 대상 원인 후보, 변경된 파일 목록, 사람 검토 체크리스트만 싣습니다. 커밋 메시지는 한국어 한 줄 제목과 짧은 설명이며 `Co-Authored-By`는 없습니다.
+- 관리 세션 hook은 `--create-pr`을 막으므로 `--patch --create-pr`도 관리 세션에서 실행되지 않습니다. `--patch --dry-run`은 읽기 전용이라 허용됩니다.
+
 ## 설정
 
 ```json
@@ -92,7 +153,7 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 - **관리 세션 hook:** 관리 세션에서는 `steward retro --create-pr`(`--create-pr=true` 포함)를 막고, `--output`은 대상이 `notes/`나 `allowedWritePaths` 안일 때만 허용합니다(`allowedBashPrefixes`로도 넓힐 수 없음). 읽기 전용 `steward retro`·`--json`·`--dry-run`은 그대로 됩니다. PR 생성은 사람이 직접 실행하거나 아래 주기 실행으로 합니다.
 - **저장소 귀속:** PR 집계에는 이벤트 `repo`가 대상 저장소와 정확히 같은 신호만 넣습니다. `repo`가 비었거나(이 기능 전 이벤트, 원격 없는 저장소, `hook_denied`처럼 전역 이벤트) 다른 저장소인 신호는 무조건 빼고, PR 본문에는 뺀 건수도 적지 않습니다. 그래서 PR의 운영 지표(hook 거부)는 보통 0입니다.
 - **최소 건수:** 귀속 신호가 `minCount` 미만이면 PR을 만들지 않고 종료 코드 0으로 끝냅니다.
-- **멱등성:** 같은 날짜 브랜치의 열린 PR(`gh pr list --head retro/YYYY-MM-DD --limit 100`으로 최대 100건을 받아 fork PR을 뺀 뒤 판단하므로, 같은 이름의 fork PR이 100건을 넘게 앞서면 자기 PR을 놓칠 수 있음)이나 다른 날짜의 열린 retro PR(열린 PR 최대 100건에서 `retro/` 접두어)이 있거나(fork에서 온 PR(`isCrossRepository`)은 이름이 같아도 보지 않음), 기본 브랜치에 같은 날짜 문서가 이미 있으면 아무것도 만들지 않고 0으로 끝냅니다.
+- **멱등성:** (`--patch`는 위 자동 패치 절 참고) 같은 날짜 브랜치의 열린 PR(`gh pr list --head retro/YYYY-MM-DD --limit 100`으로 최대 100건을 받아 fork PR을 뺀 뒤 판단하므로, 같은 이름의 fork PR이 100건을 넘게 앞서면 자기 PR을 놓칠 수 있음)이나 다른 날짜의 열린 retro 문서 PR(열린 PR 최대 100건에서 `retro/` 접두어, 자동 패치 `retro/patch-` 제외)이 있거나(fork에서 온 PR(`isCrossRepository`)은 이름이 같아도 보지 않음), 기본 브랜치에 같은 날짜 문서가 이미 있으면 아무것도 만들지 않고 0으로 끝냅니다.
 - **PR 생성 실패 복구:** push 뒤 `gh pr create`가 실패하면 종료 코드 1이고 브랜치는 원격에 남습니다. 같은 명령을 다시 실행하면, 원격 `retro/YYYY-MM-DD` 브랜치가 기본 브랜치 계보 위의 커밋 1개이고(부모가 1개이며 현재 기본 브랜치의 조상, `git rev-list --count <기본>..<브랜치>`가 1 — 그 사이 기본 브랜치가 전진해도 됨) 바꾼 파일이 일반 파일(`git ls-tree` 모드 `100644`)인 `docs/retro/YYYY-MM-DD.md` 하나뿐이며 그 내용이 이번 개선안과 같을 때 **다시 push하지 않고** 그 브랜치로 `gh pr create --draft`만 다시 시도합니다(상태 `recovered`). 브랜치 내용이 그렇지 않으면(다른 계보·부모 없는 orphan·머지 커밋·심볼릭 링크나 실행 파일·내용 다름) 손대지 않고 건너뜁니다(`skipped_branch`). 건너뛴 브랜치는 직접 확인하고 지운 뒤 다시 실행해야 새 브랜치를 만듭니다.
 - **격리된 작업:** 대상 저장소의 작업 트리는 건드리지 않습니다. `origin`의 기본 브랜치를 받아 임시 폴더에 detached worktree를 만들고 `docs/retro/YYYY-MM-DD.md` 1개만 씁니다. `docs`·`docs/retro`·대상 파일을 한 단계씩 `Lstat`으로 보고 심볼릭 링크(또는 폴더가 아닌 것)가 있으면 중단합니다. 쓰기 전·후·스테이지 후·커밋 후마다 `git status --porcelain`이 예상과 정확히 같은지 확인하고, push 직전에 `git diff-tree --no-commit-id --name-only -r HEAD`로 최종 커밋이 바꾼 파일이 그 문서 1건뿐인지(부모가 기본 브랜치 계보인지, 일반 파일인지) 확인합니다. 하나라도 다르면 중단합니다. push 직전에 `origin`을 다시 확인하고, `git push origin HEAD:refs/heads/retro/YYYY-MM-DD`(강제 push 없음) → `gh pr create --draft --repo <owner/repo>` 순서로 올린 뒤 임시 worktree를 지웁니다.
 - **저장소 설정의 프로그램 차단:** 모든 git 호출은 `steward git`과 같은 `safegit` 전역 옵션(`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `diff.external=`, `gpg.program=` 등과 filter·diff 드라이버 비우기)에 `commit.gpgSign=false`·`push.gpgSign=false`를 더해 실행하고, 전송은 `GIT_ALLOW_PROTOCOL=https:http:ssh`로 제한합니다. 워커가 바꿀 수 있는 저장소 설정의 훅·서명·외부 프로그램이 실행되지 않습니다.
@@ -109,9 +170,9 @@ steward retro --create-pr --repo ~/src/steward  # 정책 통과 + minCount 이�
 
 | 코드 | 경우 |
 | --- | --- |
-| 0 | 리포트·`--output`·`--dry-run`(정책이 막혀도), PR 생성, `minCount` 미달·중복으로 건너뜀 |
-| 1 | 실행 오류(상태 파일·git·gh·파일 쓰기, `--repo`가 git 저장소가 아님) |
-| 2 | 사용법 오류(모르는 플래그, 잘못된 기간, `--create-pr`에 `--repo` 없음 등) |
+| 0 | 리포트·`--output`·`--dry-run`(정책이 막혀도), PR 생성, `minCount` 미달·중복·대상 후보 없음·변경 0건으로 건너뜀 |
+| 1 | 실행 오류(상태 파일·git·gh·파일 쓰기, `--repo`가 git 저장소가 아님), `--patch` 변경 검사·`go vet` 실패, 로컬 CLI 실패 |
+| 2 | 사용법 오류(모르는 플래그, 잘못된 기간, `--create-pr`에 `--repo` 없음, `--patch`에 `--dry-run`·`--create-pr` 없음 등) |
 | 5 | 정책 차단(`retro.enabled` 꺼짐, `allowedRepos` 비었거나 불일치, `origin` 없음·github.com 아님) |
 
 ## 주기 실행 예시
