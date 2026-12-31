@@ -169,7 +169,7 @@ type Policy struct {
 
 // CheckPolicy는 fail-closed로 PR 정책을 본다: retro.enabled가 참이고, retro.allowedRepos가 비어 있지 않고,
 // repoPath의 실제 toplevel origin을 정규화한 값이 github.com 저장소이며 allowedRepos의 한 항목과 정확히 같아야 한다
-// (glob·경로 일치 없음).
+// (glob·경로 일치 없음). 저장소 범위 설정에 원격 인증·전송 설정(RepoRemoteConfig)이 있거나 그 설정을 읽지 못해도 막는다.
 // 경로가 git 저장소가 아니면 오류(ErrNotRepo)를 돌려준다. repoPath가 비면 저장소 검사는 막힌 것으로 본다.
 func CheckPolicy(ctx context.Context, run Runner, cfg config.RetroConfig, repoPath string) (Policy, error) {
 	p := Policy{Reasons: []string{}}
@@ -195,6 +195,11 @@ func CheckPolicy(ctx context.Context, run Runner, cfg config.RetroConfig, repoPa
 		return p, nil
 	}
 	p.Toplevel, p.Repo = top, id
+	if found, err := RepoRemoteConfig(ctx, run, top); err != nil {
+		p.Reasons = append(p.Reasons, "대상 저장소 설정을 읽지 못해 원격 인증·전송 설정을 확인하지 못했습니다")
+	} else if len(found) > 0 {
+		p.Reasons = append(p.Reasons, repoRemoteConfigReason(found))
+	}
 	if !repoid.IsGitHub(id) {
 		p.Reasons = append(p.Reasons, fmt.Sprintf("대상 저장소 %s가 github.com 저장소가 아닙니다(개선안 PR은 github.com에만 엶)", id))
 	} else if !slices.Contains(cfg.AllowedRepos, id) {
@@ -202,4 +207,89 @@ func CheckPolicy(ctx context.Context, run Runner, cfg config.RetroConfig, repoPa
 	}
 	p.Allowed = len(p.Reasons) == 0
 	return p, nil
+}
+
+// ErrRepoRemoteConfig는 대상 저장소 설정(local·worktree 범위)이 원격 인증·전송 프로그램이나 프록시를 정해 원격 호출을
+// 막았다는 정책 차단이다. errors.Is로 구분해 종료 코드 5로 알린다.
+var ErrRepoRemoteConfig = errors.New("대상 저장소 설정이 원격 인증·전송 설정을 바꿔 원격 호출을 막았습니다")
+
+// RepoRemoteConfig는 dir에서 git이 읽는 설정 중 저장소 범위(local: .git/config와 그 include, worktree: config.worktree)에
+// 있는 원격 인증·전송 설정을 "범위 키" 형식으로 돌려준다(중복 없이 정렬). 대상 키는 core.sshCommand, core.askPass,
+// credential.helper·credential.<url>.helper, http.proxy·http.<url>.proxy다. 워커가 저장소 설정을 바꿔 retro의
+// ls-remote·fetch·push가 임의 프로그램을 실행하거나 자격 증명을 다른 곳에 보내게 할 수 있어서 본다.
+// 전역(global)·시스템(system)·명령줄(command) 범위는 사용자가 정한 것이라 보지 않는다. 값은 읽지 않고(--name-only),
+// URL 하위 섹션은 자격 증명이 들어 있을 수 있어 <url>로 바꿔 적는다. 설정을 읽지 못하면 오류다(fail-closed).
+func RepoRemoteConfig(ctx context.Context, run Runner, dir string) ([]string, error) {
+	out, err := run.Run(ctx, dir, "git", "config", "--list", "--show-scope", "--name-only", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("대상 저장소 설정을 읽지 못했습니다: %w", err)
+	}
+	fields := strings.Split(out, "\x00")
+	if n := len(fields); n == 0 || fields[n-1] != "" || n%2 != 1 {
+		return nil, errors.New("대상 저장소 설정 목록을 해석하지 못했습니다")
+	}
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(fields); i += 2 {
+		scope, key := fields[i], fields[i+1]
+		if scope != "local" && scope != "worktree" {
+			continue
+		}
+		if name := remoteConfigKey(key); name != "" {
+			seen[scope+" "+name] = true
+		}
+	}
+	found := make([]string, 0, len(seen))
+	for k := range seen {
+		found = append(found, k)
+	}
+	slices.Sort(found)
+	return found, nil
+}
+
+// remoteConfigKey는 key가 원격 인증·전송 설정이면 보고용 이름(URL 하위 섹션은 <url>)을, 아니면 빈 값을 돌려준다.
+// git은 섹션·변수 이름을 소문자로 내보내지만 include 등으로 들어온 경우를 위해 대소문자를 가리지 않는다.
+func remoteConfigKey(key string) string {
+	section, rest, ok := strings.Cut(key, ".")
+	if !ok {
+		return ""
+	}
+	sub, variable := "", rest
+	if dot := strings.LastIndexByte(rest, '.'); dot >= 0 {
+		sub, variable = rest[:dot], rest[dot+1:]
+	}
+	section, variable = strings.ToLower(section), strings.ToLower(variable)
+	switch {
+	case section == "core" && sub == "" && variable == "sshcommand":
+		return "core.sshCommand"
+	case section == "core" && sub == "" && variable == "askpass":
+		return "core.askPass"
+	case section == "credential" && variable == "helper" && sub == "":
+		return "credential.helper"
+	case section == "credential" && variable == "helper":
+		return "credential.<url>.helper"
+	case section == "http" && variable == "proxy" && sub == "":
+		return "http.proxy"
+	case section == "http" && variable == "proxy":
+		return "http.<url>.proxy"
+	}
+	return ""
+}
+
+// checkRepoRemoteConfig는 원격 호출 직전 재확인이다. 저장소 범위 설정이 있으면 ErrRepoRemoteConfig로 감싼 오류
+// (키 이름과 범위만 담음), 설정을 읽지 못하면 그 오류를 돌려준다.
+func checkRepoRemoteConfig(ctx context.Context, run Runner, dir string) error {
+	found, err := RepoRemoteConfig(ctx, run, dir)
+	if err != nil {
+		return err
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("%w: %s", ErrRepoRemoteConfig, strings.Join(found, ", "))
+	}
+	return nil
+}
+
+// repoRemoteConfigReason은 정책 사유 문구다(키 이름과 범위만, 값·경로는 넣지 않음).
+func repoRemoteConfigReason(found []string) string {
+	return fmt.Sprintf("대상 저장소 설정(local·worktree 범위)에 원격 인증·전송 설정이 있습니다: %s (전역 설정으로 옮기거나 지운 뒤 다시 실행)",
+		strings.Join(found, ", "))
 }

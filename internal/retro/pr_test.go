@@ -32,6 +32,8 @@ type fakeRunner struct {
 	revCount  string // rev-list --count 결과(빈 값이면 1)
 	diffTree  string // diff-tree 출력(빈 값이면 개선안 문서 1건)
 	remoteDoc string // cat-file blob 출력(빈 값이면 prRequest의 문서와 같음)
+	// repoConfig는 config --list --show-scope --name-only -z 출력이다(빈 값이면 설정 없음).
+	repoConfig string
 	// beforeWrite는 worktree를 만든 뒤 호출해 worktree 안에 미리 파일·링크를 둘 때 쓴다.
 	beforeWrite func(wt string)
 	extra       string // status에 더할 예상 밖 줄
@@ -66,6 +68,9 @@ func (f *fakeRunner) Run(_ context.Context, dir, name string, args ...string) (s
 	}
 	switch args[0] {
 	case "config":
+		if args[1] == "--list" {
+			return f.repoConfig, nil
+		}
 		return f.origin + "\n", nil
 	case "remote":
 		return or(f.pushURL, f.origin) + "\n", nil

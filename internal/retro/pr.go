@@ -367,11 +367,13 @@ func expectOneCommitOnBase(git gitFunc, dir, rev, baseRef string, bad error) err
 	return nil
 }
 
+// verifyOrigin은 원격 호출 전 재확인이다: dir의 origin이 want와 같고, 저장소 범위 설정에 원격 인증·전송 설정이 없어야 한다
+// (정책 검사와 원격 호출 사이에 바뀌었으면 호출하지 않음). 후자는 ErrRepoRemoteConfig로 감싼다.
 func verifyOrigin(ctx context.Context, run Runner, dir, want string) error {
 	if id, err := OriginID(ctx, run, dir); err != nil || id != want {
 		return errors.New("origin(설정·fetch·push URL)이 검증한 대상 저장소와 다릅니다")
 	}
-	return nil
+	return checkRepoRemoteConfig(ctx, run, dir)
 }
 
 // defaultBranch는 origin의 HEAD가 가리키는 브랜치다(`git ls-remote --symref origin HEAD`).
