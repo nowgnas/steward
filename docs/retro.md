@@ -170,6 +170,15 @@ worktree 밖 쓰기 탐지는 위 스냅샷(원래 저장소의 HEAD·인덱스,
 - **Fail-closed 정책:** `retro.enabled`가 `true`이고 `retro.allowedRepos`가 비어 있지 않아야 합니다. `--repo`는 심볼릭 링크를 푼 실제 git toplevel의 `origin`을 정규화해 `allowedRepos`와 정확히 비교합니다(경로 일치·glob 없음, `notify.allowedRepos`의 규칙과 다름). github.com의 owner·repo는 소문자로 정규화해 비교합니다(`git@github.com:Me/Proj.git`은 `github.com/me/proj`). `origin`이 github.com 저장소가 아니면 막습니다. 하나라도 어긋나면 종료 코드 5입니다.
 - **github.com 고정:** `gh`는 사용자 환경의 `GH_HOST`와 관계없이 `GH_HOST=github.com`으로 실행합니다.
 - **push 대상 고정:** `remote.origin.url`(여러 개면 전부), `git remote get-url --push --all origin`(`remote.origin.pushurl`·`url.*.pushInsteadOf` 반영), `git ls-remote --get-url origin`(`url.*.insteadOf` 반영)을 모두 정규화해 하나로 같고 `allowedRepos`와 같아야 합니다. 원격 URL은 `https://`·`http://`·`ssh://`나 scp 형식(`git@host:owner/repo`)만 받습니다. 스킴 없는 `github.com/owner/repo`는 git에서 상대 로컬 경로라 원격으로 보지 않습니다. push 직전에 한 번 더 확인합니다.
+- **저장소 범위 원격 인증·전송 설정 차단:** 원격에 닿는 호출(`ls-remote`·`fetch`·`push`)은 git 설정의 `core.sshCommand`·`core.askPass`·`credential.helper`·`http.proxy`를 따르므로, 워커가 대상 저장소 설정을 바꾸면 임의 프로그램을 실행하거나 자격 증명을 다른 곳으로 보낼 수 있습니다. 그래서 `git config --list --show-scope --name-only`로 **local**(`.git/config`와 거기서 include한 파일) 또는 **worktree**(`config.worktree`) 범위에 아래 키가 하나라도 있으면 원격 호출 전에 막습니다(fail-closed, 종료 코드 5). 설정 목록을 읽지 못해도 막습니다.
+  - 대상 키: `core.sshCommand`, `core.askPass`, `credential.helper`와 URL별 `credential.<url>.helper`, `http.proxy`와 URL별 `http.<url>.proxy`. 값이 비어 있어도(`credential.helper=`로 목록을 비우는 경우 포함) 막습니다.
+  - 검사 시점: 정책 검사 단계(`--dry-run`이면 차단 사유만 보이고 0), PR 경로 시작(첫 원격 호출 전), push 직전 임시 worktree에서 한 번 더. 문서 PR(`--create-pr`)과 자동 패치 PR(`--patch --create-pr`) 모두 같습니다.
+  - **global·system·명령줄 범위는 막지 않습니다.** 사용자가 정한 인증(`~/.gitconfig`의 `credential.helper`, 전역 프록시 등)은 그대로 씁니다. `-c`로 비우지 않는 이유도 이것입니다(전역 helper·프록시까지 사라져 정상 인증이 깨짐).
+  - 메시지에는 범위와 키 이름만 적습니다(예: `local core.sshCommand`, `worktree http.<url>.proxy`). 값과 URL 하위 섹션(자격 증명이 들어 있을 수 있음)은 싣지 않습니다.
+  - **저장소마다 다른 SSH 키를 써야 할 때의 대안:** 저장소 `.git/config`의 `core.sshCommand`를 지우고 다음 중 하나를 씁니다.
+    1. 전역 설정의 조건부 include: `~/.gitconfig`에 `[includeIf "gitdir:~/src/steward/"]` `path = ~/.config/git/steward.inc`를 두고 그 파일에 `core.sshCommand`를 적습니다. 전역 설정에서 include한 파일은 global 범위라 막지 않습니다. include 대상 파일은 저장소·worktree **밖**(워커가 쓸 수 없는 곳)에 두어야 합니다.
+    2. 실행 환경 변수: `GIT_SSH_COMMAND='ssh -i ~/.ssh/id_steward -o IdentitiesOnly=yes' steward retro --create-pr --repo ~/src/steward`. 원격 호출은 부모 환경의 `GIT_SSH_COMMAND`·`GIT_SSH`·`GIT_ASKPASS`를 그대로 넘깁니다.
+    3. `~/.ssh/config`의 `Host github.com` 항목에 `IdentityFile`을 둡니다. `Host` 별칭(`git@github-work:owner/repo`)은 `origin`이 github.com이 아니게 되어 정책에서 막히므로 쓰지 않습니다.
 - **관리 세션 hook:** 관리 세션에서는 `steward retro --create-pr`(`--create-pr=true` 포함)를 막고, `--output`은 대상이 `notes/`나 `allowedWritePaths` 안일 때만 허용합니다(`allowedBashPrefixes`로도 넓힐 수 없음). 읽기 전용 `steward retro`·`--json`·`--dry-run`은 그대로 됩니다. PR 생성은 사람이 직접 실행하거나 아래 주기 실행으로 합니다.
 - **저장소 귀속:** PR 집계에는 이벤트 `repo`가 대상 저장소와 정확히 같은 신호만 넣습니다. `repo`가 비었거나(이 기능 전 이벤트, 원격 없는 저장소, `hook_denied`처럼 전역 이벤트) 다른 저장소인 신호는 무조건 빼고, PR 본문에는 뺀 건수도 적지 않습니다. 그래서 PR의 운영 지표(hook 거부)는 보통 0입니다.
 - **최소 건수:** 귀속 신호가 `minCount` 미만이면 PR을 만들지 않고 종료 코드 0으로 끝냅니다.
@@ -178,7 +187,7 @@ worktree 밖 쓰기 탐지는 위 스냅샷(원래 저장소의 HEAD·인덱스,
 - **격리된 작업:** 대상 저장소의 작업 트리는 건드리지 않습니다. `origin`의 기본 브랜치를 받아 임시 폴더에 detached worktree를 만들고 `docs/retro/YYYY-MM-DD.md` 1개만 씁니다. `docs`·`docs/retro`·대상 파일을 한 단계씩 `Lstat`으로 보고 심볼릭 링크(또는 폴더가 아닌 것)가 있으면 중단합니다. 쓰기 전·후·스테이지 후·커밋 후마다 `git status --porcelain`이 예상과 정확히 같은지 확인하고, push 직전에 `git diff-tree --no-commit-id --name-only -r HEAD`로 최종 커밋이 바꾼 파일이 그 문서 1건뿐인지(부모가 기본 브랜치 계보인지, 일반 파일인지) 확인합니다. 하나라도 다르면 중단합니다. push 직전에 `origin`을 다시 확인하고, `git push origin HEAD:refs/heads/retro/YYYY-MM-DD`(강제 push 없음) → `gh pr create --draft --repo <owner/repo>` 순서로 올린 뒤 임시 worktree를 지웁니다.
 - **저장소 설정의 프로그램 차단:** 모든 git 호출은 `steward git`과 같은 `safegit` 전역 옵션(`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `diff.external=`, `gpg.program=`, `log.diffMerges=separate` 등과 filter·diff·merge 드라이버 비우기)에 `commit.gpgSign=false`·`push.gpgSign=false`를 더해 실행하고, 전송은 `GIT_ALLOW_PROTOCOL=https:http:ssh`로 제한합니다. 워커가 바꿀 수 있는 저장소 설정의 훅·서명·외부 프로그램이 실행되지 않습니다.
 - **머지 없음:** 코드 어디에도 PR 머지 호출이 없습니다(테스트로 확인). GitHub 이슈도 만들지 않습니다.
-- **오류 원문 비노출:** git·gh의 stderr는 버리고 "git push 실패(종료 코드 1)" 같은 요약만 보입니다. 인증은 `gh`·git 자체 설정만 쓰고 토큰을 파일·로그에 남기지 않습니다.
+- **오류 원문 비노출:** git·gh의 stderr는 버리고 "git push 실패(종료 코드 1)" 같은 요약만 보입니다. 인증은 `gh`와 git의 전역·시스템 설정·실행 환경만 쓰고(저장소 범위 인증·전송 설정은 위처럼 막음) 토큰을 파일·로그에 남기지 않습니다.
 
 ## 프라이버시 원칙
 
@@ -194,7 +203,7 @@ worktree 밖 쓰기 탐지는 위 스냅샷(원래 저장소의 HEAD·인덱스,
 | 0 | 리포트·`--output`·`--dry-run`(정책이 막혀도), PR 생성, `minCount` 미달·중복·대상 후보 없음·대상 파일 없음·변경 0건으로 건너뜀 |
 | 1 | 실행 오류(상태 파일·git·gh·파일 쓰기, `--repo`가 git 저장소가 아님), `--patch` 변경 검사·`go vet` 실패, 로컬 CLI 실패 |
 | 2 | 사용법 오류(모르는 플래그, 잘못된 기간, `--create-pr`에 `--repo` 없음, `--patch`에 `--dry-run`·`--create-pr` 없음 등) |
-| 5 | 정책 차단(`retro.enabled` 꺼짐, `allowedRepos` 비었거나 불일치, `origin` 없음·github.com 아님) |
+| 5 | 정책 차단(`retro.enabled` 꺼짐, `allowedRepos` 비었거나 불일치, `origin` 없음·github.com 아님, 대상 저장소 local·worktree 범위에 `core.sshCommand`·`core.askPass`·`credential.helper`·`http.proxy`(URL별 포함) 있음 — push 직전 재확인에서 발견한 경우 포함) |
 
 ## 주기 실행 예시
 
