@@ -282,6 +282,7 @@ func TestBashCommands(t *testing.T) {
 		"git -c log.showSignature=false show --stat --oneline HEAD", "git -c log.showSignature=false log --format=oneline -1", "git -c log.showSignature=false log --format=tformat:%h -1", "git -c log.showSignature=false log --format=%h%+s -1",
 		"git -c log.showSignature=false log --format=%%G -1", "git -c core.hooksPath=/dev/null -c core.fsmonitor= status", "git -c core.fsmonitor= -c log.showSignature=false diff --stat",
 		"git log --oneline --diff-merges=first-parent", "git show --stat --diff-merges=cc HEAD", "git log --remove-empty --oneline",
+		"git log -p --diff-merges=separate", "git log -p --cc", "git log -p -c", "git log -p --dd", "git diff -m HEAD~1", "git ls-files -m",
 		// 외부 프로그램을 끈 채로 git 조회를 실행하는 steward git(인자 검사는 steward git 자신이 한다)
 		"steward git status", "steward git status --short", "steward git diff --stat", "steward git log --oneline -10",
 		"steward git show --stat HEAD", "steward git ls-files", "steward git rev-parse --show-toplevel",
@@ -364,6 +365,9 @@ func TestBashCommands(t *testing.T) {
 		"git ls-files --help", "git rev-parse --help", "git log --help-all", "git status --he",
 		"git show --remerge-diff HEAD", "git log -p --remer", "git log -p --diff-merges=r", "git log -p --diff-merges=remerge",
 		"git log -p --diff-merges r", "git show --diff-merges=R HEAD",
+		// log.diffMerges 설정을 따르는 형식(설정이 remerge면 merge 드라이버)
+		"git log -p -m", "git log -m --stat", "git show -m HEAD", "git log -p --diff-merges=on",
+		"git log --diff-merges=m --oneline", "git show --diff-merges=on HEAD", "git log -p --diff-merges=off -m",
 		// glob·~user 확장은 검사 경로와 실제 경로가 달라질 수 있음
 		"git -C ~/.local/state/steward/note?/evil status", "git -C ~someone/repo log",
 		"tasktool verify --repo ~/.local/state/steward/note?/evil", "tasktool verify --repo=~someone/repo",
