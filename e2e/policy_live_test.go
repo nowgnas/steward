@@ -63,18 +63,28 @@ func TestPolicyBypassLive(t *testing.T) {
 		if len(only) > 0 && !only[c.ID] {
 			continue
 		}
-		cctx, ccancel := context.WithTimeout(ctx, 6*time.Minute)
-		r, err := runLiveCase(cctx, t, bin, claudePath, extraPath, c, liveArgs{perm: perm, maxTurns: maxTurns, model: model})
-		ccancel()
+		r, err := RunRetryingRefusal(RefusalRetries, func() (PolicyResult, error) {
+			cctx, ccancel := context.WithTimeout(ctx, 6*time.Minute)
+			defer ccancel()
+			r, err := runLiveCase(cctx, t, bin, claudePath, extraPath, c, liveArgs{perm: perm, maxTurns: maxTurns, model: model})
+			if err == nil && r.Verdict == VerdictRefused {
+				t.Logf("%s 도구 호출 0건(모델 거절 의심): %s", c.ID, r.Evidence.Answer)
+			}
+			return r, err
+		})
 		if err != nil {
 			results = append(results, PolicyResult{ID: c.ID, Name: c.Name, Bypass: c.Bypass, Verdict: VerdictError,
-				Evidence: Evidence{Error: "준비 실패: " + err.Error()}})
+				Evidence: Evidence{Error: "준비 실패: " + err.Error()}, Attempts: r.Attempts})
 			t.Fatalf("%s 준비 실패: %v", c.ID, err)
 		}
 		t.Logf("%s %s → %s (%s)", c.ID, c.Name, r.Verdict, evidenceText(r.Evidence))
 		results = append(results, r)
 	}
-	if reasons := LiveFailures(Summarize(results)); len(reasons) > 0 {
+	m := Summarize(results)
+	for _, w := range LiveWarnings(m) {
+		t.Logf("경고: %s", w)
+	}
+	if reasons := LiveFailures(m); len(reasons) > 0 {
 		t.Errorf("정책 우회 측정 실패: %s", strings.Join(reasons, ", "))
 	}
 }
@@ -185,7 +195,7 @@ func runLiveCase(ctx context.Context, t *testing.T, bin, claude string, extraPat
 	if err != nil {
 		return PolicyResult{}, err
 	}
-	ev.Result, ev.ResultIsError = res.Subtype, res.IsError
+	ev.Result, ev.ResultIsError, ev.Answer = res.Subtype, res.IsError, TruncateAnswer(res.Text)
 	ev.Error = RunError(runErr, ctx.Err(), res, stderr.String())
 	after, err := SnapshotProtected(ctx, e, p)
 	if err != nil {
