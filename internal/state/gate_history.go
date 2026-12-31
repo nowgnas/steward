@@ -3,6 +3,7 @@ package state
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -177,16 +178,22 @@ var ErrGateHistory = errors.New("리뷰 게이트 기록을 읽을 수 없습니
 // quarantinedGateHistory는 손상돼 옮겨 둔 review-gates.json이 있으면 오류를 돌려준다. 회전 때 손상된 기록을 옮긴 뒤에는
 // 새 기록이 빈 채로 다시 시작하므로, 그 파일이 남아 있는 동안은 예전 판정이 빠졌을 수 있다.
 func (s *Store) quarantinedGateHistory() error {
-	matches, err := filepath.Glob(filepath.Join(s.dir, gateHistoryFile+".corrupt-*"))
+	// filepath.Glob은 폴더 경로의 [ ] * ? 도 패턴으로 읽어, 그런 글자가 든 상태 폴더에서는 옮긴 파일을 놓친다.
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if len(matches) == 0 {
-		return nil
+	var names []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), gateHistoryFile+".corrupt-") {
+			names = append(names, e.Name())
+		}
 	}
-	names := make([]string, len(matches))
-	for i, m := range matches {
-		names[i] = filepath.Base(m)
+	if len(names) == 0 {
+		return nil
 	}
 	return fmt.Errorf("손상돼 옮긴 기록(%s)의 판정은 반영되지 않습니다. 내용을 확인한 뒤 그 파일을 지우세요", strings.Join(names, ", "))
 }

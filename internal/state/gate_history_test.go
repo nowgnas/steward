@@ -150,6 +150,30 @@ func TestGateHistoryQuarantinedStaysUnknown(t *testing.T) {
 	}
 }
 
+// TestGateHistoryQuarantinedInBracketDir는 Codex 리뷰(#111): 상태 폴더 경로에 [ ] 가 들어 있어도(Glob 패턴으로 읽히면
+// 폴더 이름이 맞지 않아 아무것도 찾지 못함) 옮겨 둔 review-gates.json을 찾아 ErrGateHistory를 내는지 본다.
+func TestGateHistoryQuarantinedInBracketDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "st[ate]")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(dir)
+	if err := s.AppendEvent(Event{Type: EventReviewFailed, Slug: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ListEventsWithGateHistory(); err != nil {
+		t.Fatalf("옮긴 기록이 없으면 오류가 없어야 함: %v", err)
+	}
+	moved := gateHistoryFile + ".corrupt-20261201T000000.000000000Z"
+	if err := os.WriteFile(filepath.Join(dir, moved), []byte(`{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, events, err := s.ListEventsWithGateHistory()
+	if !errors.Is(err, ErrGateHistory) || !strings.Contains(err.Error(), moved) || slugsOf(events) != "a" {
+		t.Fatalf("events=%v err=%v", slugsOf(events), err)
+	}
+}
+
 // TestKeepGateEventsCompacts는 판정 결과를 바꾸지 않는 범위에서 review-gates.json을 줄이는지 본다: dismiss된 판정은
 // 워커 정리 이벤트를 남기지 않고, 이벤트는 판정에 쓰는 필드만 남긴다.
 func TestKeepGateEventsCompacts(t *testing.T) {
