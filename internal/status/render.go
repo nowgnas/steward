@@ -149,7 +149,11 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 	rows := make([][]cell, 0, len(s.Attention))
 	for _, a := range s.Attention {
 		label, c := attentionLabel(a.Kind)
-		rows = append(rows, []cell{{label, c}, {orDash(a.Slug), colorBold}, {a.Message, ""}})
+		msg := a.Message
+		if a.workerRun != nil {
+			msg = runResultSummary(*a.workerRun)
+		}
+		rows = append(rows, []cell{{label, c}, {orDash(a.Slug), colorBold}, {msg, ""}})
 	}
 	for i, line := range tableLines(p, nil, rows) {
 		b.WriteString(line)
@@ -159,7 +163,39 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 		if next := s.Attention[i].Next; next != "" {
 			writeWrapped(b, p, 6, "→ ", StripControl(next), colorDim)
 		}
+		if r := s.Attention[i].workerRun; r != nil {
+			writeWorkerText(b, p, 6, *r, "")
+		}
 	}
+}
+
+// workerTextMark는 status 화면에서 워커 텍스트 줄마다 앞에 붙는 표시다. 긴 텍스트가 여러 줄로 나뉘어도
+// 이어지는 줄이 라벨 없는 steward 문구처럼 보이지 않게, 라벨 줄을 포함한 모든 줄에 붙인다.
+const workerTextMark = "worker│ "
+
+// writeWorkerText는 실행 기록의 워커 텍스트를 steward 문구와 다른 줄로 떼어, 라벨 줄 다음에 필드마다 인용해 쓴다.
+// 화면 폭에 맞춰 나뉜 줄도 모두 workerTextMark로 시작한다. 워커 텍스트가 없으면 아무것도 쓰지 않는다.
+func writeWorkerText(b *strings.Builder, p painter, indent int, r state.WorkerRun, color string) {
+	fields := workerTextFields(r, StripControl)
+	if len(fields) == 0 {
+		return
+	}
+	start := indent + DisplayWidth(workerTextMark)
+	for _, text := range append([]string{workerTextLabel}, fields...) {
+		for _, piece := range wrapTextBy(text, p.width-start, workerTextRuneWidth) {
+			b.WriteString(strings.Repeat(" ", indent) + p.paint(color, workerTextMark+piece) + "\n")
+		}
+	}
+}
+
+// workerTextRuneWidth는 워커 텍스트 줄을 나눌 때 쓰는 보수적인 글자 폭이다. ASCII가 아니면 모두 2칸으로 센다.
+// runeWidth는 이모지(😀)·기호(☺ + U+FE0F)를 1칸으로 세는데 터미널은 2칸으로 그릴 수 있어, 그대로 나누면 줄이
+// 터미널에서 한 번 더 넘어가 이어지는 줄에 workerTextMark가 빠진다. 넓게 세면 줄이 일찍 끊길 뿐 표시는 빠지지 않는다.
+func workerTextRuneWidth(r rune) int {
+	if r < 0x80 {
+		return 1
+	}
+	return 2
 }
 
 // closedGateNoteWindow 안에 닫힌 리뷰 게이트(통과하지 못한 채 닫힘)는 Attention 아래 한 줄로 남겨 둔다.
@@ -316,6 +352,7 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 				color = colorYellow
 			}
 			writeWrapped(b, p, 2, "", line, color)
+			writeWorkerText(b, p, 4, *w.LastRun, color)
 		}
 	}
 	for _, w := range shown {
@@ -333,7 +370,7 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 }
 
 // lastRunLine은 마지막 실행을 "프로세스 상태 · 작업 결과"로 나눠 한 줄로 보인다. 실행 중이면 비운다
-// (지난 실행의 결과를 지금 실행의 것으로 오해하지 않게).
+// (지난 실행의 결과를 지금 실행의 것으로 오해하지 않게). 워커 텍스트는 넣지 않는다(writeWorkerText가 따로 쓴다).
 func lastRunLine(w Worker) string {
 	r := w.LastRun
 	if r == nil || (w.Alive != nil && *w.Alive) {
@@ -351,15 +388,6 @@ func lastRunLine(w Worker) string {
 		result = "done (worker-reported)"
 	}
 	line := fmt.Sprintf("last run %s: exit %d · result %s", StripControl(w.Slug), r.ExitCode, result)
-	if r.Reason != "" {
-		line += " — " + StripControl(r.Reason)
-	}
-	if r.Remaining != "" {
-		line += " · remaining: " + StripControl(r.Remaining)
-	}
-	if r.Evidence != "" {
-		line += " · evidence: " + StripControl(r.Evidence)
-	}
 	if c := evidenceCheckSummary(r.EvidenceCheck); c != "" {
 		line += " · check: " + StripControl(c)
 	}
@@ -685,8 +713,11 @@ func tableLines(p painter, header []string, rows [][]cell) []string {
 
 // wrapText는 s를 표시 폭 width 이하 줄로 나눈다. 공백 뒤나 / 뒤에서 끊고, 그런 자리가 없으면 글자 단위로 끊는다.
 // width가 minWrapWidth보다 작거나 폭을 모르면(0) 나누지 않는다.
-func wrapText(s string, width int) []string {
-	if width < minWrapWidth || DisplayWidth(s) <= width {
+func wrapText(s string, width int) []string { return wrapTextBy(s, width, runeWidth) }
+
+// wrapTextBy는 글자 폭을 cellWidth로 세는 wrapText다.
+func wrapTextBy(s string, width int, cellWidth func(rune) int) []string {
+	if width < minWrapWidth || widthBy(s, cellWidth) <= width {
 		return []string{s}
 	}
 	var lines []string
@@ -694,7 +725,7 @@ func wrapText(s string, width int) []string {
 	for len(rs) > 0 {
 		w, cut, brk := 0, 0, -1
 		for cut < len(rs) {
-			cw := DisplayWidth(string(rs[cut]))
+			cw := cellWidth(rs[cut])
 			if w+cw > width {
 				break
 			}
@@ -735,18 +766,24 @@ func StripControl(s string) string {
 }
 
 // DisplayWidth는 문자열의 터미널 표시 폭이다. 한글·CJK 등 넓은 글자는 2칸으로 센다.
-func DisplayWidth(s string) int {
+func DisplayWidth(s string) int { return widthBy(s, runeWidth) }
+
+func widthBy(s string, cellWidth func(rune) int) int {
 	n := 0
 	for _, r := range s {
-		switch {
-		case r >= 0x1100 && r <= 0x115F, r >= 0x2E80 && r <= 0xA4CF, r >= 0xAC00 && r <= 0xD7A3,
-			r >= 0xF900 && r <= 0xFAFF, r >= 0xFE30 && r <= 0xFE4F, r >= 0xFF00 && r <= 0xFF60, r >= 0xFFE0 && r <= 0xFFE6:
-			n += 2
-		default:
-			n++
-		}
+		n += cellWidth(r)
 	}
 	return n
+}
+
+// runeWidth는 DisplayWidth의 글자 하나 폭이다.
+func runeWidth(r rune) int {
+	switch {
+	case r >= 0x1100 && r <= 0x115F, r >= 0x2E80 && r <= 0xA4CF, r >= 0xAC00 && r <= 0xD7A3,
+		r >= 0xF900 && r <= 0xFAFF, r >= 0xFE30 && r <= 0xFE4F, r >= 0xFF00 && r <= 0xFF60, r >= 0xFFE0 && r <= 0xFFE6:
+		return 2
+	}
+	return 1
 }
 
 // riskLine은 Attention의 위험도 한 줄이다. 계산한 경우 RiskReason이 "high (score 13): ..." 형식이다.

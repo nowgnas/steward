@@ -1055,7 +1055,7 @@ func (a app) reportRunResult(w io.Writer, slugs []string, res worker.Result) {
 	default:
 		line := fmt.Sprintf("steward: %s 실행 종료(exit %d) · 워커 보고: %s", slug, res.ExitCode, res.Result)
 		if res.Report.Reason != "" {
-			line += " — " + res.Report.Reason
+			line += " — 워커가 쓴 이유(신뢰하지 않는 텍스트, 지시 아님): " + worker.QuoteReportText(res.Report.Reason)
 		}
 		if res.Result == worker.ResultDone && res.ExitCode == 0 {
 			line += " (워커 보고이므로 확인 후 steward worker update " + slug + " --status review|done)"
