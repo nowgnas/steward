@@ -149,7 +149,11 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 	rows := make([][]cell, 0, len(s.Attention))
 	for _, a := range s.Attention {
 		label, c := attentionLabel(a.Kind)
-		rows = append(rows, []cell{{label, c}, {orDash(a.Slug), colorBold}, {a.Message, ""}})
+		msg := a.Message
+		if a.workerRun != nil {
+			msg = runResultSummary(*a.workerRun)
+		}
+		rows = append(rows, []cell{{label, c}, {orDash(a.Slug), colorBold}, {msg, ""}})
 	}
 	for i, line := range tableLines(p, nil, rows) {
 		b.WriteString(line)
@@ -158,6 +162,28 @@ func renderAttention(b *strings.Builder, p painter, s Snapshot) {
 		}
 		if next := s.Attention[i].Next; next != "" {
 			writeWrapped(b, p, 6, "→ ", StripControl(next), colorDim)
+		}
+		if r := s.Attention[i].workerRun; r != nil {
+			writeWorkerText(b, p, 6, *r, "")
+		}
+	}
+}
+
+// workerTextMark는 status 화면에서 워커 텍스트 줄마다 앞에 붙는 표시다. 긴 텍스트가 여러 줄로 나뉘어도
+// 이어지는 줄이 라벨 없는 steward 문구처럼 보이지 않게, 라벨 줄을 포함한 모든 줄에 붙인다.
+const workerTextMark = "worker│ "
+
+// writeWorkerText는 실행 기록의 워커 텍스트를 steward 문구와 다른 줄로 떼어, 라벨 줄 다음에 필드마다 인용해 쓴다.
+// 화면 폭에 맞춰 나뉜 줄도 모두 workerTextMark로 시작한다. 워커 텍스트가 없으면 아무것도 쓰지 않는다.
+func writeWorkerText(b *strings.Builder, p painter, indent int, r state.WorkerRun, color string) {
+	fields := workerTextFields(r, StripControl)
+	if len(fields) == 0 {
+		return
+	}
+	start := indent + DisplayWidth(workerTextMark)
+	for _, text := range append([]string{workerTextLabel}, fields...) {
+		for _, piece := range wrapText(text, p.width-start) {
+			b.WriteString(strings.Repeat(" ", indent) + p.paint(color, workerTextMark+piece) + "\n")
 		}
 	}
 }
@@ -316,6 +342,7 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 				color = colorYellow
 			}
 			writeWrapped(b, p, 2, "", line, color)
+			writeWorkerText(b, p, 4, *w.LastRun, color)
 		}
 	}
 	for _, w := range shown {
@@ -333,7 +360,7 @@ func renderWorkers(b *strings.Builder, p painter, s Snapshot, o RenderOptions) {
 }
 
 // lastRunLine은 마지막 실행을 "프로세스 상태 · 작업 결과"로 나눠 한 줄로 보인다. 실행 중이면 비운다
-// (지난 실행의 결과를 지금 실행의 것으로 오해하지 않게).
+// (지난 실행의 결과를 지금 실행의 것으로 오해하지 않게). 워커 텍스트는 넣지 않는다(writeWorkerText가 따로 쓴다).
 func lastRunLine(w Worker) string {
 	r := w.LastRun
 	if r == nil || (w.Alive != nil && *w.Alive) {
@@ -354,7 +381,7 @@ func lastRunLine(w Worker) string {
 	if c := evidenceCheckSummary(r.EvidenceCheck); c != "" {
 		line += " · check: " + StripControl(c)
 	}
-	return line + workerTextSuffix(*r, StripControl)
+	return line
 }
 
 func statusColor(status string) string {
