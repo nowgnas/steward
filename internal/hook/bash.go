@@ -850,6 +850,16 @@ func anyArg(args []string, pred func(string) bool) bool {
 	return false
 }
 
+// beforeDoubleDash는 args에서 첫 `--` 앞부분(옵션이 올 수 있는 부분)이다. `--`가 없으면 args 전체다.
+func beforeDoubleDash(args []string) []string {
+	for i, a := range args {
+		if a == "--" {
+			return args[:i]
+		}
+	}
+	return args
+}
+
 func isLong(arg, name string) bool {
 	return arg == name || strings.HasPrefix(arg, name+"=")
 }
@@ -939,10 +949,12 @@ func allowGit(args []string) bool {
 	}
 	switch {
 	case gitReadSubcommands[sub]:
+		// --help·remerge 계열은 옵션일 때만 프로그램을 부르므로 `--` 뒤(경로 인자)는 보지 않는다. steward git과
+		// 같은 기준이다(git은 `--`를 옵션 값으로 받지 않아 `--` 뒤는 늘 경로다).
 		return !anyArg(rest, func(a string) bool {
 			return isLong(a, "--ext-diff") || isLong(a, "--textconv") || isLong(a, "--show-signature") ||
-				gitFormatHasSignature(a) || gitRunsHelpOrMerge(sub, a)
-		})
+				gitFormatHasSignature(a)
+		}) && !anyArg(beforeDoubleDash(rest), func(a string) bool { return gitRunsHelpOrMerge(sub, a) })
 	case sub == "remote":
 		return allowGitRemote(rest)
 	case sub == "tag":
