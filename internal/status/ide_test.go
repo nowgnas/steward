@@ -284,6 +284,12 @@ func TestIDEMenu(t *testing.T) {
 			t.Fatalf("폭 %d 앱 제목 = %q, 기대 %q", w, title, want)
 		}
 	}
+	// appTitle 자체도 13칸보다 좁은 폭에서 폭을 넘는 문자열을 돌려주지 않는다(다른 호출자가 생겨도 잘리지 않게).
+	for w := 1; w < 13; w++ {
+		if title := appTitle("job", "/very/long/path", w); DisplayWidth(title) > w || title == "" {
+			t.Fatalf("폭 %d appTitle = %q", w, title)
+		}
+	}
 	long := &ideMenu{wt: &OpenTarget{Slug: "a-very-long-worktree-slug-name", Path: "/wt/x"}, ides: IDEs}
 	if title := long.lines(0, 40)[0]; title != "Open a-very-long-worktr… — choose an app" {
 		t.Fatalf("slug가 길면 slug 뒤를 줄여야 함: %q", title)
