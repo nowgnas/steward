@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -748,11 +749,15 @@ func TestTranscriptScanError(t *testing.T) {
 type wtConfigStub struct {
 	*stubRunner
 	toplevel string
+	readErr  bool // 참이면 설정을 보이는 대신 읽기에 실패한다
 }
 
 func (w wtConfigStub) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
 	if name == "git" && len(args) > 1 && args[0] == "config" && args[1] == "--list" && dir != w.toplevel {
 		w.calls = append(w.calls, name+" "+strings.Join(args, " "))
+		if w.readErr {
+			return "", errors.New("git config 실패(종료 코드 128)")
+		}
 		return "worktree\x00core.sshcommand\x00", nil
 	}
 	return w.stubRunner.Run(ctx, dir, name, args...)
@@ -811,10 +816,44 @@ func TestRetroRepoRemoteConfig(t *testing.T) {
 		t.Fatalf("전역 설정만 있을 때 = %d %s %s %v", code, out, stderr, s.calls)
 	}
 
-	// 정책 검사 뒤 임시 worktree에서 생긴 설정은 push 직전 재확인이 막는다(종료 코드 5).
+	// 정책 검사 뒤 임시 worktree에서 생긴 설정은 push 직전 재확인이 막는다(종료 코드 5). JSON은 처음부터 막힌 경우와
+	// 같게 policy.allowed false와 차단 사유를 싣는다.
 	w := wtConfigStub{stubRunner: &stubRunner{prList: "[]"}, toplevel: repo}
-	code, _, stderr = runRetroPatchApp(w, p.patch, noVet, "--patch", "--create-pr", "--repo", repo)
+	code, out, stderr = runRetroPatchApp(w, p.patch, noVet, "--patch", "--create-pr", "--repo", repo, "--json")
 	if code != exitPolicy || !strings.Contains(stderr, "worktree core.sshCommand") || w.called("git push") || w.called("gh pr create") {
 		t.Fatalf("push 직전 재확인 = %d %s %v", code, stderr, w.calls)
+	}
+	checkBlockedJSON(t, out, "worktree core.sshCommand")
+
+	// push 직전 재확인에서 설정을 읽지 못해도 fail-closed 정책 차단이다(종료 코드 5).
+	w = wtConfigStub{stubRunner: &stubRunner{prList: "[]"}, toplevel: repo, readErr: true}
+	code, out, stderr = runRetroPatchApp(w, p.patch, noVet, "--patch", "--create-pr", "--repo", repo, "--json")
+	if code != exitPolicy || !strings.Contains(stderr, "정책 차단") || !strings.Contains(stderr, "읽지 못해") || w.called("git push") || w.called("gh pr create") {
+		t.Fatalf("push 직전 재확인 읽기 실패 = %d %s %v", code, stderr, w.calls)
+	}
+	checkBlockedJSON(t, out, "읽지 못해")
+	w = wtConfigStub{stubRunner: &stubRunner{prList: "[]"}, toplevel: repo, readErr: true}
+	code, out, stderr = runRetroApp(w, "--create-pr", "--repo", repo, "--json")
+	if code != exitPolicy || !strings.Contains(stderr, "읽지 못해") || w.called("git push") || w.called("gh pr create") {
+		t.Fatalf("문서 PR push 직전 재확인 읽기 실패 = %d %s %v", code, stderr, w.calls)
+	}
+	checkBlockedJSON(t, out, "읽지 못해")
+}
+
+// checkBlockedJSON은 차단 JSON의 status·policy.allowed·policy.reasons가 서로 맞는지 본다.
+func checkBlockedJSON(t *testing.T, out, reason string) {
+	t.Helper()
+	var got struct {
+		Status string `json:"status"`
+		Policy struct {
+			Allowed bool     `json:"allowed"`
+			Reasons []string `json:"reasons"`
+		} `json:"policy"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("JSON: %v %s", err, out)
+	}
+	if got.Status != "blocked" || got.Policy.Allowed || len(got.Policy.Reasons) != 1 || !strings.Contains(got.Policy.Reasons[0], reason) {
+		t.Fatalf("차단 JSON = %+v", got)
 	}
 }

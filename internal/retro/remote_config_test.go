@@ -3,6 +3,7 @@ package retro
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -148,8 +149,9 @@ func TestRepoRemoteConfigReadFailure(t *testing.T) {
 		if _, err := RepoRemoteConfig(ctx, f, "/x"); err == nil {
 			t.Errorf("%s: 오류여야 함", name)
 		}
-		if err := checkRepoRemoteConfig(ctx, f, "/x"); err == nil || errors.Is(err, ErrRepoRemoteConfig) {
-			t.Errorf("%s: 읽기 실패는 설정 발견과 구분돼야 함: %v", name, err)
+		if err := checkRepoRemoteConfig(ctx, f, "/x"); !errors.Is(err, ErrRepoRemoteConfigUnreadable) || errors.Is(err, ErrRepoRemoteConfig) ||
+			!RemoteConfigBlocked(err) {
+			t.Errorf("%s: 읽기 실패는 설정 발견과 구분되는 정책 차단이어야 함: %v", name, err)
 		}
 	}
 	repo := gitRepo(t, "git@github.com:me/proj.git")
@@ -238,5 +240,118 @@ func TestCreatePatchPRRepoRemoteConfig(t *testing.T) {
 	}
 	if !p.called || !run.called("git commit") || run.called("git push") || run.called("gh pr create") {
 		t.Fatalf("push 직전 재확인 뒤 push·PR 호출: %v", run.calls)
+	}
+}
+
+// flipConfigRunner는 key가 after로 시작하는 호출이 끝난 뒤부터 config --list가 저장소 범위 원격 설정을 보이거나
+// (readErr이면) 실패하게 한다. 첫 검사 뒤 원격 호출 사이에 저장소 설정이 바뀌는 경우를 흉내 낸다.
+type flipConfigRunner struct {
+	Runner
+	after   string
+	readErr bool
+	flipped bool
+	calls   []string
+}
+
+func (f *flipConfigRunner) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
+	key := name + " " + strings.Join(args, " ")
+	f.calls = append(f.calls, key)
+	if f.flipped && name == "git" && len(args) > 1 && args[0] == "config" && args[1] == "--list" {
+		if f.readErr {
+			return "", errors.New("git config 실패(종료 코드 128)")
+		}
+		return "local\x00core.sshcommand\x00", nil
+	}
+	out, err := f.Runner.Run(ctx, dir, name, args...)
+	if strings.HasPrefix(key, f.after) {
+		f.flipped = true
+	}
+	return out, err
+}
+
+func (f *flipConfigRunner) count(prefix string) int {
+	n := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// remoteFlipCases는 바뀌는 시점(after)과 그 뒤 불리면 안 되는 원격 git 호출(next, 그 접두사의 호출 수 상한 max)이다.
+var remoteFlipCases = []struct {
+	name, after, next string
+	branch            bool
+	max               int
+}{
+	{"gh 조회 뒤 ls-remote 전", "gh pr list", "git ls-remote --heads", false, 0},
+	{"ls-remote --heads 뒤 기본 브랜치 조회 전", "git ls-remote --heads", "git ls-remote --symref", false, 0},
+	{"기본 브랜치 조회 뒤 fetch 전", "git ls-remote --symref", "git fetch", false, 0},
+	{"복구 경로: 기본 브랜치 fetch 뒤 원격 브랜치 fetch 전", "git fetch", "git fetch", true, 1},
+}
+
+// TestCreatePRRemoteConfigFlip은 개선안 PR 경로가 첫 검사 뒤 바뀐 저장소 설정을 각 원격 git 호출 직전에 잡아, 그 호출을
+// 하지 않고 정책 차단(설정 발견·읽기 실패 모두)으로 끝나는지 본다.
+func TestCreatePRRemoteConfigFlip(t *testing.T) {
+	for _, c := range remoteFlipCases {
+		for _, readErr := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/readErr=%v", c.name, readErr), func(t *testing.T) {
+				f := &fakeRunner{origin: "git@github.com:me/proj.git", prList: "[]"}
+				if c.branch {
+					f.branchOut = "abc\trefs/heads/retro/2026-12-30\n"
+				}
+				run := &flipConfigRunner{Runner: f, after: c.after, readErr: readErr}
+				_, err := CreatePR(context.Background(), run, prRequest(t))
+				checkFlipBlocked(t, run, err, readErr, c.next, c.max)
+			})
+		}
+	}
+}
+
+// TestCreatePatchPRRemoteConfigFlip은 자동 패치 PR 경로도 같은지 본다(실제 git).
+func TestCreatePatchPRRemoteConfigFlip(t *testing.T) {
+	edit := func(t *testing.T, dir string) {
+		write(t, dir, "skills/cos/SKILL.md", "# cos\n\n지시문 예시를 추가함\n")
+	}
+	noVet := func(context.Context, string) error { return nil }
+	for _, c := range remoteFlipCases {
+		for _, readErr := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/readErr=%v", c.name, readErr), func(t *testing.T) {
+				repo := patchRepo(t)
+				pr := &patchRunner{}
+				if c.branch {
+					pr.branchOut = "abc\trefs/heads/" + PatchBranch(patchDay) + "\n"
+				}
+				run := &flipConfigRunner{Runner: pr, after: c.after, readErr: readErr}
+				p := &fakePatcher{t: t, edit: edit}
+				_, err := CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, noVet, t.TempDir()))
+				checkFlipBlocked(t, run, err, readErr, c.next, c.max)
+				if p.called {
+					t.Fatal("차단 뒤 패치 CLI 실행")
+				}
+			})
+		}
+	}
+}
+
+func checkFlipBlocked(t *testing.T, run *flipConfigRunner, err error, readErr bool, next string, max int) {
+	t.Helper()
+	if !RemoteConfigBlocked(err) {
+		t.Fatalf("정책 차단이어야 함: %v", err)
+	}
+	if readErr != errors.Is(err, ErrRepoRemoteConfigUnreadable) || readErr == errors.Is(err, ErrRepoRemoteConfig) {
+		t.Fatalf("설정 발견과 읽기 실패가 구분돼야 함(readErr=%v): %v", readErr, err)
+	}
+	if !run.flipped {
+		t.Fatalf("바뀌는 시점에 닿지 않음: %v", run.calls)
+	}
+	if n := run.count(next); n > max {
+		t.Fatalf("바뀐 설정으로 %q 호출 %d번(상한 %d): %v", next, n, max, run.calls)
+	}
+	for _, c := range []string{"git push", "gh pr create"} {
+		if run.count(c) > 0 {
+			t.Fatalf("차단 뒤 %q 호출: %v", c, run.calls)
+		}
 	}
 }

@@ -438,6 +438,7 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 		return res, nil
 	}
 	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
+	remote := remoteGit(ctx, run, req.Repo)
 	ghRepo := repoid.GitHubRepo(req.Repo)
 
 	if err := verifyOrigin(ctx, run, req.Toplevel, req.Repo); err != nil {
@@ -450,18 +451,18 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 		res.Status, res.Skipped, res.URL = PRSkippedOpen, true, url
 		return res, nil
 	}
-	out, err := git(req.Toplevel, "ls-remote", "--heads", "origin", "refs/heads/"+res.Branch)
+	out, err := remote(req.Toplevel, "ls-remote", "--heads", "origin", "refs/heads/"+res.Branch)
 	if err != nil {
 		return res, fmt.Errorf("원격 브랜치를 확인하지 못했습니다: %w", err)
 	}
 	branchExists := strings.TrimSpace(out) != ""
-	base, err := defaultBranch(git, req.Toplevel)
+	base, err := defaultBranch(remote, req.Toplevel)
 	if err != nil {
 		return res, err
 	}
 	res.Base = base
 	baseRef := "refs/remotes/origin/" + base
-	if _, err := git(req.Toplevel, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+base+":"+baseRef); err != nil {
+	if _, err := remote(req.Toplevel, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+base+":"+baseRef); err != nil {
 		return res, fmt.Errorf("기본 브랜치를 받지 못했습니다: %w", err)
 	}
 	// 기본 브랜치에 일반 파일로 없는 대상은 고칠 수 없으므로 허용 범위에서 뺀다. 복구 경로도 같은 계획(커밋 메시지의
@@ -608,10 +609,8 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 	if !slices.Equal(got, files) {
 		return res, rejected("커밋한 파일이 검사한 변경과 다릅니다")
 	}
-	if err := verifyOrigin(ctx, run, wt, req.Repo); err != nil {
-		return res, err
-	}
-	if _, err := git(wt, "push", "origin", "HEAD:refs/heads/"+res.Branch); err != nil {
+	// remote가 push 직전에 임시 worktree에서 origin과 저장소 범위 원격 설정을 다시 확인한다.
+	if _, err := remote(wt, "push", "origin", "HEAD:refs/heads/"+res.Branch); err != nil {
 		return res, fmt.Errorf("브랜치를 올리지 못했습니다: %w", err)
 	}
 	url, err := createPatchDraft(ctx, run, wt, ghRepo, base, req, plan, files)
@@ -660,7 +659,7 @@ func recoverPatchPR(ctx context.Context, run Runner, req PatchRequest, res Patch
 		return res, nil
 	}
 	headRef := "refs/remotes/origin/" + res.Branch
-	if _, err := git(req.Toplevel, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+res.Branch+":"+headRef); err != nil {
+	if _, err := remoteGit(ctx, run, req.Repo)(req.Toplevel, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+res.Branch+":"+headRef); err != nil {
 		return res, fmt.Errorf("원격 브랜치를 받지 못했습니다: %w", err)
 	}
 	files, err := expectPatchCommit(git, req.Toplevel, headRef, baseRef, PatchCommitMessage(req.Day, plan), plan.Allowed)

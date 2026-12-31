@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -198,11 +199,11 @@ func (a app) runRetro(args []string) int {
 	res := retro.PRResult{Status: retro.PRSkippedMinimum, Branch: retro.Branch(day), File: retro.DocPath(day)}
 	if enough {
 		res, err = retro.CreatePR(ctx, run, retro.PRRequest{Toplevel: pol.Toplevel, Repo: pol.Repo, Day: day, Document: doc, Title: title, Body: body})
-		if errors.Is(err, retro.ErrRepoRemoteConfig) {
+		if retro.RemoteConfigBlocked(err) {
 			fmt.Fprintf(a.stderr, "steward: retro 정책 차단(PR을 만들지 않음): %v\n", err)
 			if *asJSON {
 				res.Status = "blocked"
-				a.writeJSON(retroPROutput{Version: retro.Version, Policy: pol, Signals: ext.Summary.Total, MinCount: need, PRResult: res})
+				a.writeJSON(retroPROutput{Version: retro.Version, Policy: blockedLater(pol, err), Signals: ext.Summary.Total, MinCount: need, PRResult: res})
 			}
 			return exitPolicy
 		}
@@ -228,6 +229,14 @@ func (a app) runRetro(args []string) int {
 		fmt.Fprintf(a.stdout, "건너뜀: 기본 브랜치에 %s가 이미 있습니다\n", res.File)
 	}
 	return exitOK
+}
+
+// blockedLater는 정책 검사를 통과한 뒤 원격 호출 직전 재확인에서 막힌 경우의 JSON policy다. status "blocked"와 함께
+// 읽히도록 처음부터 막힌 경우와 같은 모양(allowed false, reasons에 차단 사유)으로 바꾼다.
+func blockedLater(pol retro.Policy, err error) retro.Policy {
+	pol.Allowed = false
+	pol.Reasons = append(slices.Clone(pol.Reasons), err.Error())
+	return pol
 }
 
 // runRetroPatch는 --patch를 처리한다. --dry-run은 로컬 CLI·원격에 닿지 않고 계획만 보이고, --create-pr은 정책 통과·
@@ -271,9 +280,10 @@ func (a app) runRetroPatch(ctx context.Context, run retro.Runner, pol retro.Poli
 	} else {
 		res, err := retro.CreatePatchPR(ctx, run, retro.PatchRequest{Toplevel: pol.Toplevel, Repo: pol.Repo, Day: day, Report: ext,
 			Patcher: a.patcher(), Verifier: a.verifier()})
-		if errors.Is(err, retro.ErrRepoRemoteConfig) {
+		if retro.RemoteConfigBlocked(err) {
 			fmt.Fprintf(a.stderr, "steward: retro 정책 차단(패치·PR을 만들지 않음): %v\n", err)
 			if asJSON {
+				out.Policy = blockedLater(pol, err)
 				out.PatchResult = res
 				out.Status = "blocked"
 				a.writeJSON(out)

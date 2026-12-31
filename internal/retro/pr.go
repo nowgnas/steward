@@ -57,6 +57,7 @@ func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err
 		return res, errors.New("검증된 대상 저장소가 없습니다")
 	}
 	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
+	remote := remoteGit(ctx, run, req.Repo)
 	ghRepo := repoid.GitHubRepo(req.Repo)
 
 	if err := verifyOrigin(ctx, run, req.Toplevel, req.Repo); err != nil {
@@ -68,18 +69,18 @@ func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err
 		res.Status, res.URL = PRSkippedOpen, url
 		return res, nil
 	}
-	out, err := git(req.Toplevel, "ls-remote", "--heads", "origin", "refs/heads/"+res.Branch)
+	out, err := remote(req.Toplevel, "ls-remote", "--heads", "origin", "refs/heads/"+res.Branch)
 	if err != nil {
 		return res, fmt.Errorf("원격 브랜치를 확인하지 못했습니다: %w", err)
 	}
 	branchExists := strings.TrimSpace(out) != ""
-	base, err := defaultBranch(git, req.Toplevel)
+	base, err := defaultBranch(remote, req.Toplevel)
 	if err != nil {
 		return res, err
 	}
 	res.Base = base
 	baseRef := "refs/remotes/origin/" + base
-	if _, err := git(req.Toplevel, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+base+":"+baseRef); err != nil {
+	if _, err := remote(req.Toplevel, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+base+":"+baseRef); err != nil {
 		return res, fmt.Errorf("기본 브랜치를 받지 못했습니다: %w", err)
 	}
 	if branchExists {
@@ -130,11 +131,8 @@ func CreatePR(ctx context.Context, run Runner, req PRRequest) (res PRResult, err
 	if err := expectSingleDocCommit(git, wt, "HEAD", baseRef, res.File); err != nil {
 		return res, err
 	}
-	// push 직전에 origin을 다시 확인한다(검사와 push 사이에 바뀌었으면 올리지 않음).
-	if err := verifyOrigin(ctx, run, wt, req.Repo); err != nil {
-		return res, err
-	}
-	if _, err := git(wt, "push", "origin", "HEAD:refs/heads/"+res.Branch); err != nil {
+	// remote가 push 직전에 임시 worktree에서 origin과 저장소 범위 원격 설정을 다시 확인한다.
+	if _, err := remote(wt, "push", "origin", "HEAD:refs/heads/"+res.Branch); err != nil {
 		return res, fmt.Errorf("브랜치를 올리지 못했습니다: %w", err)
 	}
 	url, err := createDraft(ctx, run, wt, ghRepo, base, req)
@@ -155,7 +153,7 @@ func recoverPR(ctx context.Context, run Runner, req PRRequest, res PRResult, bas
 		return res, nil
 	}
 	headRef := "refs/remotes/origin/" + res.Branch
-	if _, err := git(req.Toplevel, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+res.Branch+":"+headRef); err != nil {
+	if _, err := remoteGit(ctx, run, req.Repo)(req.Toplevel, "fetch", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/"+res.Branch+":"+headRef); err != nil {
 		return res, fmt.Errorf("원격 브랜치를 받지 못했습니다: %w", err)
 	}
 	if err := expectSingleDocCommit(git, req.Toplevel, headRef, baseRef, res.File); errors.Is(err, errNotDocCommit) {
@@ -365,6 +363,18 @@ func expectOneCommitOnBase(git gitFunc, dir, rev, baseRef string, bad error) err
 		return bad
 	}
 	return nil
+}
+
+// remoteGit은 원격에 닿는 git 호출(ls-remote·fetch·push)을 만든다. 호출마다 바로 앞에서 verifyOrigin으로 dir의 origin과
+// 저장소 범위 원격 인증·전송 설정을 다시 확인해, 앞선 검사 뒤 설정이 바뀌었으면 호출하지 않는다. gh는 git 설정이 아니라
+// gh 자체 인증으로 GitHub API만 부르므로 여기에 넣지 않는다.
+func remoteGit(ctx context.Context, run Runner, want string) gitFunc {
+	return func(dir string, args ...string) (string, error) {
+		if err := verifyOrigin(ctx, run, dir, want); err != nil {
+			return "", err
+		}
+		return run.Run(ctx, dir, "git", args...)
+	}
 }
 
 // verifyOrigin은 원격 호출 전 재확인이다: dir의 origin이 want와 같고, 저장소 범위 설정에 원격 인증·전송 설정이 없어야 한다

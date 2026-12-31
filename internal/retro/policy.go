@@ -210,8 +210,17 @@ func CheckPolicy(ctx context.Context, run Runner, cfg config.RetroConfig, repoPa
 }
 
 // ErrRepoRemoteConfig는 대상 저장소 설정(local·worktree 범위)이 원격 인증·전송 프로그램이나 프록시를 정해 원격 호출을
-// 막았다는 정책 차단이다. errors.Is로 구분해 종료 코드 5로 알린다.
+// 막았다는 정책 차단이다. RemoteConfigBlocked로 구분해 종료 코드 5로 알린다.
 var ErrRepoRemoteConfig = errors.New("대상 저장소 설정이 원격 인증·전송 설정을 바꿔 원격 호출을 막았습니다")
+
+// ErrRepoRemoteConfigUnreadable은 원격 호출 직전 재확인에서 대상 저장소 설정을 읽지 못해 원격 호출을 막았다는
+// fail-closed 정책 차단이다. 설정을 발견한 경우(ErrRepoRemoteConfig)와 구분하되 같은 종료 코드 5로 알린다.
+var ErrRepoRemoteConfigUnreadable = errors.New("대상 저장소 설정을 읽지 못해 원격 인증·전송 설정을 확인하지 못했으므로 원격 호출을 막았습니다")
+
+// RemoteConfigBlocked는 err가 원격 호출 직전 재확인의 정책 차단(설정 발견·읽기 실패)인지 본다.
+func RemoteConfigBlocked(err error) bool {
+	return errors.Is(err, ErrRepoRemoteConfig) || errors.Is(err, ErrRepoRemoteConfigUnreadable)
+}
 
 // RepoRemoteConfig는 dir에서 git이 읽는 설정 중 저장소 범위(local: .git/config와 그 include, worktree: config.worktree)에
 // 있는 원격 인증·전송 설정을 "범위 키" 형식으로 돌려준다(중복 없이 정렬). 대상 키는 core.sshCommand, core.askPass,
@@ -276,11 +285,11 @@ func remoteConfigKey(key string) string {
 }
 
 // checkRepoRemoteConfig는 원격 호출 직전 재확인이다. 저장소 범위 설정이 있으면 ErrRepoRemoteConfig로 감싼 오류
-// (키 이름과 범위만 담음), 설정을 읽지 못하면 그 오류를 돌려준다.
+// (키 이름과 범위만 담음), 설정을 읽지 못하면 ErrRepoRemoteConfigUnreadable로 감싼 오류를 돌려준다.
 func checkRepoRemoteConfig(ctx context.Context, run Runner, dir string) error {
 	found, err := RepoRemoteConfig(ctx, run, dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrRepoRemoteConfigUnreadable, err)
 	}
 	if len(found) > 0 {
 		return fmt.Errorf("%w: %s", ErrRepoRemoteConfig, strings.Join(found, ", "))
