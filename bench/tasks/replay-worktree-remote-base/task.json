@@ -12,6 +12,7 @@
       "TestAcceptWtCreateFromLinkedWorktree",
       "TestAcceptWtCreateFetchDoesNotHang",
       "TestAcceptWorkerStartBaseFrom",
+      "TestAcceptWorkerStartKeepsWorktree",
       "TestAcceptOldWorktreeRecord"
     ],
     "testPackages": ["./internal/worktree", "./internal/config", "./internal/state", "./cmd/steward"]

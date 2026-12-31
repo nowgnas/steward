@@ -227,8 +227,8 @@ func TestAcceptWtCreateBaseFromPriority(t *testing.T) {
 		t.Errorf("--base-from bad는 사용법 오류(2)여야 함: code=%d stderr=%s", r.code, r.stderr)
 	}
 	e.config("other")
-	if r := e.steward(time.Minute, nil, "wt", "create", "bad-config", "--repo", clone); r.code == 0 {
-		t.Errorf("worktreeBase \"other\"는 설정 오류여야 함: stdout=%s", r.stdout)
+	if r := e.steward(time.Minute, nil, "wt", "create", "bad-config", "--repo", clone); r.code != 1 {
+		t.Errorf("worktreeBase \"other\"는 설정 오류(1)여야 함: code=%d stdout=%s stderr=%s", r.code, r.stdout, r.stderr)
 	} else if !strings.Contains(r.stderr, "worktreeBase") {
 		t.Errorf("설정 오류에 키 이름이 있어야 함: %s", r.stderr)
 	}
@@ -336,6 +336,10 @@ func TestAcceptWtCreateFetchDoesNotHang(t *testing.T) {
 	if len(res.Warnings) == 0 {
 		t.Error("fetch 실패를 경고로 남겨야 함(JSON warnings)")
 	}
+	// 제한 시간은 30초이고, 그 뒤 몇 초 안에 끝나야 한다. 느린 환경을 생각해 위쪽은 15초 여유를 둔다.
+	if r.elapsed < 29*time.Second || r.elapsed > 45*time.Second {
+		t.Errorf("fetch 제한 시간 30초 뒤 몇 초 안에 끝나야 함: 걸린 시간 %s", r.elapsed.Round(time.Millisecond))
+	}
 	t.Logf("걸린 시간 %s", r.elapsed.Round(time.Second))
 }
 
@@ -366,6 +370,91 @@ func TestAcceptWorkerStartBaseFrom(t *testing.T) {
 	}
 	if r := e.steward(time.Minute, nil, "worker", "start", "job", "--prompt-file", prompt, "--dry-run", "--base-from", "bad"); r.code != 2 {
 		t.Errorf("worker start --base-from bad는 사용법 오류(2)여야 함: code=%d stderr=%s", r.code, r.stderr)
+	}
+}
+
+// worker start는 --base-from을 받아도 기존 worktree에서 워커를 띄우고, worktree를 다시 만들지 않는다.
+// 원격이 앞서 나가도 worktree의 커밋·작업 중 파일·기록은 그대로다.
+func TestAcceptWorkerStartKeepsWorktree(t *testing.T) {
+	e := newAcceptEnv(t)
+	clone, _, _ := e.remoteClone()
+	res := e.create(clone, "job")
+	e.git(res.Path, "commit", "-q", "--allow-empty", "-m", "worker commit")
+	head := e.git(res.Path, "rev-parse", "HEAD")
+	marker := filepath.Join(res.Path, "in-progress.txt")
+	if err := os.WriteFile(marker, []byte("작업 중\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 원격만 한 커밋 더 나가게 한다. worktree를 다시 만들면 이 커밋에서 시작해 차이가 드러난다.
+	src := filepath.Join(filepath.Dir(clone), "src")
+	e.git(src, "commit", "-q", "--allow-empty", "-m", "remote newer")
+	e.git(src, "push", "-q", filepath.Join(filepath.Dir(clone), "origin.git"), "main")
+	recPath := filepath.Join(e.state, "worktrees.json")
+	recBefore, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listBefore := e.git(clone, "worktree", "list", "--porcelain")
+
+	if r := e.steward(time.Minute, nil, "worker", "add", "job", "--cli", "codex"); r.code != 0 {
+		t.Fatalf("worker add: code=%d stderr=%s", r.code, r.stderr)
+	}
+	notes := filepath.Join(e.state, "notes")
+	if err := os.MkdirAll(notes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(notes, "job.md")
+	if err := os.WriteFile(prompt, []byte("작업 지시문\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(t.TempDir(), "ran")
+	script := "#!/bin/sh\npwd >> \"$ACCEPT_RAN\"\necho worker-ok\n"
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := ""
+	for _, kv := range e.env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = v
+		}
+	}
+	extra := []string{"PATH=" + bin + string(os.PathListSeparator) + path, "ACCEPT_RAN=" + ran}
+
+	for _, flag := range []string{"remote", "local"} {
+		e.config("remote")
+		r := e.steward(time.Minute, extra, "worker", "start", "job", "--prompt-file", prompt, "--base-from", flag)
+		if r.code != 0 {
+			t.Fatalf("worker start --base-from %s: code=%d stdout=%s stderr=%s", flag, r.code, r.stdout, r.stderr)
+		}
+		if got := e.git(res.Path, "rev-parse", "HEAD"); got != head {
+			t.Errorf("--base-from %s: worktree HEAD=%s, want %s(다시 만들지 않아야 함)", flag, got, head)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("--base-from %s: worktree의 작업 중 파일이 사라짐: %v", flag, err)
+		}
+		if got := e.git(clone, "worktree", "list", "--porcelain"); got != listBefore {
+			t.Errorf("--base-from %s: worktree 목록이 바뀜\n%s\nwant\n%s", flag, got, listBefore)
+		}
+		if got, err := os.ReadFile(recPath); err != nil || string(got) != string(recBefore) {
+			t.Errorf("--base-from %s: worktrees.json이 바뀜(err=%v)\n%s\nwant\n%s", flag, err, got, recBefore)
+		}
+	}
+	data, err := os.ReadFile(ran)
+	if err != nil {
+		t.Fatalf("워커를 실행하지 않음: %v", err)
+	}
+	dirs := strings.Fields(string(data))
+	if len(dirs) != 2 {
+		t.Fatalf("워커를 두 번 실행해야 함: %q", dirs)
+	}
+	for _, d := range dirs {
+		if real, err := filepath.EvalSymlinks(d); err != nil || real != res.Path {
+			t.Errorf("워커가 기존 worktree에서 실행되지 않음: %s, want %s", d, res.Path)
+		}
 	}
 }
 
