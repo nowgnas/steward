@@ -941,7 +941,7 @@ func allowGit(args []string) bool {
 	case gitReadSubcommands[sub]:
 		return !anyArg(rest, func(a string) bool {
 			return isLong(a, "--ext-diff") || isLong(a, "--textconv") || isLong(a, "--show-signature") ||
-				gitFormatHasSignature(a)
+				gitFormatHasSignature(a) || gitRunsHelpOrMerge(a)
 		})
 	case sub == "remote":
 		return allowGitRemote(rest)
@@ -955,6 +955,26 @@ func allowGit(args []string) bool {
 		})
 	}
 	return false
+}
+
+// gitSafeDiffMerges는 merge를 다시 하지 않는(merge 드라이버를 실행하지 않는) --diff-merges 값이다(safegit과 같은 기준).
+var gitSafeDiffMerges = map[string]bool{
+	"off": true, "none": true, "on": true, "m": true, "first-parent": true, "1": true, "separate": true,
+	"combined": true, "c": true, "dense-combined": true, "cc": true,
+}
+
+// gitRunsHelpOrMerge는 저장소 설정의 프로그램을 명시적으로 부르는 옵션인지 본다. --help는 git help가 되어
+// help.format·man.<도구>.cmd를, --remerge-diff·--diff-merges=r은 merge.<이름>.driver를 실행한다.
+// --diff-merges는 값을 = 로 붙인 안전한 형식만 받는다(따로 쓴 값은 판단하지 않음).
+func gitRunsHelpOrMerge(a string) bool {
+	if longAbbrevOf(a, "--help", "--he") || longAbbrevOf(a, "--remerge-diff", "--remer") {
+		return true
+	}
+	if !longAbbrevOf(a, "--diff-merges", "--diff-m") {
+		return false
+	}
+	_, v, ok := strings.Cut(a, "=")
+	return !ok || !gitSafeDiffMerges[v]
 }
 
 // gitFormatHasSignature는 형식 문자열에 서명 자리표시자(%G…)가 있는지 본다(safegit과 같은 기준).
