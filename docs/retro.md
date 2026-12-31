@@ -170,9 +170,11 @@ worktree 밖 쓰기 탐지는 위 스냅샷(원래 저장소의 HEAD·인덱스,
 - **Fail-closed 정책:** `retro.enabled`가 `true`이고 `retro.allowedRepos`가 비어 있지 않아야 합니다. `--repo`는 심볼릭 링크를 푼 실제 git toplevel의 `origin`을 정규화해 `allowedRepos`와 정확히 비교합니다(경로 일치·glob 없음, `notify.allowedRepos`의 규칙과 다름). github.com의 owner·repo는 소문자로 정규화해 비교합니다(`git@github.com:Me/Proj.git`은 `github.com/me/proj`). `origin`이 github.com 저장소가 아니면 막습니다. 하나라도 어긋나면 종료 코드 5입니다.
 - **github.com 고정:** `gh`는 사용자 환경의 `GH_HOST`와 관계없이 `GH_HOST=github.com`으로 실행합니다.
 - **push 대상 고정:** `remote.origin.url`(여러 개면 전부), `git remote get-url --push --all origin`(`remote.origin.pushurl`·`url.*.pushInsteadOf` 반영), `git ls-remote --get-url origin`(`url.*.insteadOf` 반영)을 모두 정규화해 하나로 같고 `allowedRepos`와 같아야 합니다. 원격 URL은 `https://`·`http://`·`ssh://`나 scp 형식(`git@host:owner/repo`)만 받습니다. 스킴 없는 `github.com/owner/repo`는 git에서 상대 로컬 경로라 원격으로 보지 않습니다. 원격에 닿는 git 호출(`ls-remote`·`fetch`·`push`)마다 직전에 다시 확인합니다.
-- **저장소 범위 원격 인증·전송 설정 차단:** 원격에 닿는 호출(`ls-remote`·`fetch`·`push`)은 git 설정의 `core.sshCommand`·`core.askPass`·`credential.helper`·`http.proxy`를 따르므로, 워커가 대상 저장소 설정을 바꾸면 임의 프로그램을 실행하거나 자격 증명을 다른 곳으로 보낼 수 있습니다. 그래서 `git config --list --show-scope --name-only`로 **local**(`.git/config`와 거기서 include한 파일) 또는 **worktree**(`config.worktree`) 범위에 아래 키가 하나라도 있으면 원격 호출 전에 막습니다(fail-closed, 종료 코드 5). 설정 목록을 읽지 못해도 막습니다.
-  - 대상 키: `core.sshCommand`, `core.askPass`, `credential.helper`와 URL별 `credential.<url>.helper`, `http.proxy`와 URL별 `http.<url>.proxy`. 값이 비어 있어도(`credential.helper=`로 목록을 비우는 경우 포함) 막습니다.
+- **저장소 범위 원격 인증·전송 설정 차단:** 원격에 닿는 호출(`ls-remote`·`fetch`·`push`)은 git 설정의 `core.sshCommand`·`core.askPass`·`credential.helper`·`http.proxy`·`remote.<이름>.proxy`를 따르므로, 워커가 대상 저장소 설정을 바꾸면 임의 프로그램을 실행하거나 자격 증명을 다른 곳으로 보낼 수 있습니다. 그래서 `git config --list --show-scope --name-only`로 **local**(`.git/config`와 거기서 include한 파일) 또는 **worktree**(`config.worktree`) 범위에 아래 키가 하나라도 있으면 원격 호출 전에 막습니다(fail-closed, 종료 코드 5). 설정 목록을 읽지 못해도 막습니다.
+  - 대상 키: `core.sshCommand`, `core.askPass`, `credential.helper`와 URL별 `credential.<url>.helper`, `http.proxy`와 URL별 `http.<url>.proxy`, 원격별 `remote.<이름>.proxy`(git은 원격별 프록시를 `http.proxy`보다 먼저 쓰므로 `http.proxy` 차단을 우회하지 못하게 함께 막음, 메시지에는 `remote.<name>.proxy`로 적음). 값이 비어 있어도(`credential.helper=`로 목록을 비우는 경우 포함) 막습니다.
   - 검사 시점: 정책 검사 단계(`--dry-run`이면 차단 사유만 보이고 0), PR 경로 시작, 그리고 **원격에 닿는 git 호출(`ls-remote --heads`·`ls-remote --symref`·`fetch`·`push`) 하나하나의 직전**(호출하는 폴더 기준, push는 임시 worktree)에 `origin`과 함께 다시 봅니다. 첫 검사 뒤 설정이 바뀌면 그다음 원격 호출을 하지 않습니다. 문서 PR(`--create-pr`)과 자동 패치 PR(`--patch --create-pr`), 이미 올라간 브랜치로 PR만 다시 만드는 복구 경로 모두 같습니다. `gh`(PR 조회·생성)는 git 설정이 아니라 `gh` 자체 인증으로 GitHub API만 부르므로 재확인 대상에서 뺍니다.
+  - **남는 경쟁 구간:** 재확인과 그 직후 원격 호출 사이에는 아주 짧은 틈이 있어, 그 사이에 저장소 설정을 바꾸면 막지 못할 수 있습니다(재확인은 TOCTOU를 줄일 뿐 없애지는 않음). 워커가 retro 실행 중 대상 저장소 설정을 건드리지 않게 운영해야 합니다.
+  - **git 버전:** `--show-scope`는 git 2.26부터 있습니다. 그보다 오래된 git에서는 설정 목록을 읽지 못해 항상 종료 코드 5로 막히므로 git 2.26 이상이 필요합니다.
   - 재확인에서 막히면(설정을 읽지 못한 경우 포함) 처음부터 막힌 경우와 같이 종료 코드 5이고, `--json`은 `status: "blocked"`와 함께 `policy.allowed: false`, `policy.reasons`에 재확인 차단 사유를 담습니다(나머지 `policy` 필드는 정책 검사 때 값).
   - **global·system·명령줄 범위는 막지 않습니다.** 사용자가 정한 인증(`~/.gitconfig`의 `credential.helper`, 전역 프록시 등)은 그대로 씁니다. `-c`로 비우지 않는 이유도 이것입니다(전역 helper·프록시까지 사라져 정상 인증이 깨짐).
   - 메시지에는 범위와 키 이름만 적습니다(예: `local core.sshCommand`, `worktree http.<url>.proxy`). 값과 URL 하위 섹션(자격 증명이 들어 있을 수 있음)은 싣지 않습니다.
@@ -204,7 +206,7 @@ worktree 밖 쓰기 탐지는 위 스냅샷(원래 저장소의 HEAD·인덱스,
 | 0 | 리포트·`--output`·`--dry-run`(정책이 막혀도), PR 생성, `minCount` 미달·중복·대상 후보 없음·대상 파일 없음·변경 0건으로 건너뜀 |
 | 1 | 실행 오류(상태 파일·git·gh·파일 쓰기, `--repo`가 git 저장소가 아님), `--patch` 변경 검사·`go vet` 실패, 로컬 CLI 실패 |
 | 2 | 사용법 오류(모르는 플래그, 잘못된 기간, `--create-pr`에 `--repo` 없음, `--patch`에 `--dry-run`·`--create-pr` 없음 등) |
-| 5 | 정책 차단(`retro.enabled` 꺼짐, `allowedRepos` 비었거나 불일치, `origin` 없음·github.com 아님, 대상 저장소 local·worktree 범위에 `core.sshCommand`·`core.askPass`·`credential.helper`·`http.proxy`(URL별 포함) 있음 — 원격 호출 직전 재확인에서 발견하거나 설정을 읽지 못한 경우 포함) |
+| 5 | 정책 차단(`retro.enabled` 꺼짐, `allowedRepos` 비었거나 불일치, `origin` 없음·github.com 아님, 대상 저장소 local·worktree 범위에 `core.sshCommand`·`core.askPass`·`credential.helper`·`http.proxy`(URL별 포함)·`remote.<이름>.proxy` 있음 — 원격 호출 직전 재확인에서 발견하거나 설정을 읽지 못한 경우(git 2.26 미만이라 `--show-scope`가 없는 경우 포함) 포함) |
 
 ## 주기 실행 예시
 

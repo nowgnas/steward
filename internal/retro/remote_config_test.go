@@ -32,6 +32,10 @@ func TestRemoteConfigKey(t *testing.T) {
 		"credential.https://ex.com.username":     "",
 		"http.proxyauthmethod":                   "",
 		"http.https://a.b/.noproxy":              "",
+		"remote.origin.proxy":                    "remote.<name>.proxy",
+		"remote.my.fork.Proxy":                   "remote.<name>.proxy",
+		"remote.proxy":                           "",
+		"remote.origin.proxyauthmethod":          "",
 		"remote.origin.url":                      "",
 		"core":                                   "",
 	}
@@ -51,7 +55,8 @@ func remoteConfigRepo(t *testing.T) string {
 		"[credential]\n\thelper = store-" + secretValue + "\n" +
 		"[credential \"https://github.com\"]\n\thelper = gh-" + secretValue + "\n" +
 		"[http]\n\tproxy = http://" + secretValue + "\n" +
-		"[http \"https://github.com/\"]\n\tproxy = http://" + secretValue + "\n"
+		"[http \"https://github.com/\"]\n\tproxy = http://" + secretValue + "\n" +
+		"[remote \"origin\"]\n\tproxy = http://" + secretValue + "\n"
 	if err := os.WriteFile(global, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -96,6 +101,13 @@ func TestRepoRemoteConfig(t *testing.T) {
 		{"URL별 http proxy", func(t *testing.T, r string) {
 			gitIn(t, r, "config", "http.https://"+secretValue+".example/.proxy", "http://"+secretValue)
 		}, []string{"local http.<url>.proxy"}},
+		{"원격별 remote.origin.proxy", func(t *testing.T, r string) {
+			gitIn(t, r, "config", "remote.origin.proxy", "http://"+secretValue)
+		}, []string{"local remote.<name>.proxy"}},
+		{"worktree 범위 remote proxy", func(t *testing.T, r string) {
+			gitIn(t, r, "config", "extensions.worktreeConfig", "true")
+			gitIn(t, r, "config", "--worktree", "remote.origin.proxy", "http://"+secretValue)
+		}, []string{"worktree remote.<name>.proxy"}},
 		{"include한 파일은 local", func(t *testing.T, r string) {
 			inc := filepath.Join(t.TempDir(), "inc")
 			if err := os.WriteFile(inc, []byte("[core]\n\tsshCommand = ssh-"+secretValue+"\n[http]\n\tproxy = p\n"), 0o600); err != nil {

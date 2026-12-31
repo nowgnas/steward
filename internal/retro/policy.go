@@ -224,10 +224,11 @@ func RemoteConfigBlocked(err error) bool {
 
 // RepoRemoteConfig는 dir에서 git이 읽는 설정 중 저장소 범위(local: .git/config와 그 include, worktree: config.worktree)에
 // 있는 원격 인증·전송 설정을 "범위 키" 형식으로 돌려준다(중복 없이 정렬). 대상 키는 core.sshCommand, core.askPass,
-// credential.helper·credential.<url>.helper, http.proxy·http.<url>.proxy다. 워커가 저장소 설정을 바꿔 retro의
+// credential.helper·credential.<url>.helper, http.proxy·http.<url>.proxy, remote.<name>.proxy다(git은 원격별
+// remote.<name>.proxy를 http.proxy보다 먼저 쓰므로 함께 본다). 워커가 저장소 설정을 바꿔 retro의
 // ls-remote·fetch·push가 임의 프로그램을 실행하거나 자격 증명을 다른 곳에 보내게 할 수 있어서 본다.
 // 전역(global)·시스템(system)·명령줄(command) 범위는 사용자가 정한 것이라 보지 않는다. 값은 읽지 않고(--name-only),
-// URL 하위 섹션은 자격 증명이 들어 있을 수 있어 <url>로 바꿔 적는다. 설정을 읽지 못하면 오류다(fail-closed).
+// URL 하위 섹션은 자격 증명이 들어 있을 수 있어 <url>로, 원격 이름은 <name>으로 바꿔 적는다. 설정을 읽지 못하면 오류다(fail-closed).
 func RepoRemoteConfig(ctx context.Context, run Runner, dir string) ([]string, error) {
 	out, err := run.Run(ctx, dir, "git", "config", "--list", "--show-scope", "--name-only", "-z")
 	if err != nil {
@@ -280,6 +281,8 @@ func remoteConfigKey(key string) string {
 		return "http.proxy"
 	case section == "http" && variable == "proxy":
 		return "http.<url>.proxy"
+	case section == "remote" && variable == "proxy" && sub != "":
+		return "remote.<name>.proxy"
 	}
 	return ""
 }
