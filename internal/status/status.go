@@ -44,6 +44,10 @@ const (
 	AttentionHandoff     = "handoff"      // 인계 메모가 대체된 결정을 따르거나 같은 slug가 겹치거나 작성자가 여럿임
 )
 
+// AttentionGateUnknown은 이벤트 로그나 review-gates.json을 읽지 못해 리뷰 게이트 판정을 확정할 수 없음이다(slug 없음).
+// 이때 review_gate 항목이 없어도 열린 게이트가 없다는 뜻이 아니다.
+const AttentionGateUnknown = "review_gate_unknown"
+
 // displayCLIs는 화면에 보여 주는 CLI 순서다.
 var displayCLIs = []string{config.CLIClaude, config.CLICodex, config.CLIAgy, config.CLICursor}
 
@@ -100,6 +104,9 @@ type Snapshot struct {
 	Events      []state.Event `json:"events"`
 	// ReviewGates는 slug별 마지막 리뷰 게이트 판정 중 통과하지 못한 것과 그 판정이 아직 열려 있는지(닫혔다면 이유)다.
 	ReviewGates []ReviewGate `json:"reviewGates,omitempty"`
+	// ReviewGatesUnknown은 판정 기록을 다 읽지 못해 ReviewGates와 review_gate Attention에 빠진 판정이 있을 수 있다는
+	// 뜻이다(열린 게이트가 없다는 뜻이 아님). 원인은 Errors에 있다.
+	ReviewGatesUnknown bool `json:"reviewGatesUnknown,omitempty"`
 	// Handoff는 인계 메모(notes/_session/handoff.md) 검사 결과다. 메모가 없으면 생략한다.
 	Handoff *handoff.Report `json:"handoff,omitempty"`
 	Errors  []string        `json:"errors"`
@@ -239,6 +246,7 @@ func Collect(ctx context.Context, in Input) Snapshot {
 	gateHistory, events, err := store.ListEventsWithGateHistory()
 	if err != nil {
 		s.addError("event log", err)
+		s.ReviewGatesUnknown = true
 	}
 	if in.Events > 0 {
 		visible := make([]state.Event, 0, len(events))
@@ -560,6 +568,10 @@ func (s *Snapshot) buildAttention(events []state.Event, now time.Time, h hintInp
 		}
 	}
 	s.ReviewGates = reviewGates(events, s.Workers, now)
+	if s.ReviewGatesUnknown {
+		add(AttentionGateUnknown, "", "review gate status unknown: gate records unreadable (see state error), open gates may be missing",
+			"Fix the event log or review-gates.json in the state folder, then rerun: steward status")
+	}
 	for _, g := range s.ReviewGates {
 		if !g.Open() {
 			continue

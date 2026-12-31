@@ -3,6 +3,8 @@ package status
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -269,5 +271,50 @@ func TestReviewGateAttentionViews(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("화면에 %q 없음:\n%s", want, out)
 		}
+	}
+}
+
+// TestReviewGatesUnknownWhenHistoryUnreadable은 Codex 리뷰(#111): review-gates.json을 읽지 못하면 최근 이벤트에 판정이
+// 없어도 "열린 게이트 없음"으로 보이지 않고, Attention·--json·화면에 게이트 상태를 확인할 수 없다고 드러나는지 본다.
+func TestReviewGatesUnknownWhenHistoryUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "review-gates.json"), []byte(`{"version":1,"events":[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Open(dir).AppendEvent(state.Event{At: ago(time.Hour), Type: state.EventWorkerUpdated, Slug: "x", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	s := Collect(context.Background(), baseInput(dir, t.TempDir()))
+	if !s.ReviewGatesUnknown || len(s.Events) == 0 {
+		t.Fatalf("unknown=%v events=%v errors=%v", s.ReviewGatesUnknown, s.Events, s.Errors)
+	}
+	var kinds []string
+	for _, a := range s.Attention {
+		kinds = append(kinds, a.Kind)
+	}
+	if strings.Join(kinds, ",") != AttentionStateError+","+AttentionGateUnknown {
+		t.Fatalf("attention = %v", kinds)
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"reviewGatesUnknown":true`) || !strings.Contains(string(data), `"kind":"review_gate_unknown"`) {
+		t.Fatalf("JSON에 게이트 확인 불가 표시가 없음: %s", data)
+	}
+	var b strings.Builder
+	if err := Render(&b, s, RenderOptions{Width: 200}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "review gate unknown") || !strings.Contains(b.String(), "open gates may be missing") {
+		t.Fatalf("화면에 게이트 확인 불가 표시가 없음:\n%s", b.String())
+	}
+
+	ok := Collect(context.Background(), baseInput(t.TempDir(), t.TempDir()))
+	if ok.ReviewGatesUnknown {
+		t.Fatal("읽기에 문제가 없으면 표시하지 않아야 함")
+	}
+	if data, _ := json.Marshal(ok); strings.Contains(string(data), "reviewGatesUnknown") {
+		t.Fatalf("정상이면 필드를 생략해야 함(기존 출력 유지): %s", data)
 	}
 }

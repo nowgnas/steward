@@ -331,10 +331,10 @@ func (a app) reviewDismiss(args []string) int {
 		return a.fail(err)
 	}
 	store := state.Open(cfg.StateDir)
-	// status와 같이 회전으로 지워진 세대에서 옮겨 둔 판정까지 본다.
+	// status와 같이 회전으로 지워진 세대에서 옮겨 둔 판정까지 본다. 다 읽지 못하면 '판정 없음'과 구분할 수 없으므로 멈춘다.
 	history, events, err := store.ListEventsWithGateHistory()
 	if err != nil {
-		return a.fail(err)
+		return a.fail(fmt.Errorf("리뷰 게이트 판정을 확인할 수 없어 dismiss하지 않았습니다: %w", err))
 	}
 	events = append(history, events...)
 	workers, err := store.ListWorkers()

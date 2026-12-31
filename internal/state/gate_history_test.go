@@ -101,3 +101,74 @@ func TestGateHistoryUnknownVersionBlocksRotation(t *testing.T) {
 		t.Fatalf("events=%v err=%v", slugsOf(events), err)
 	}
 }
+
+// TestGateHistoryQuarantinedStaysUnknown은 Codex 리뷰(#111): 회전 때 손상된 review-gates.json을 옮기면 새 기록이 빈 채로
+// 다시 시작하므로, 옮긴 파일이 남아 있는 동안은 읽기가 ErrGateHistory를 내 '판정 없음'과 구분되는지 본다.
+// 손상된 파일 그대로일 때(아직 옮기기 전)도 같다.
+func TestGateHistoryQuarantinedStaysUnknown(t *testing.T) {
+	old := maxEventsBytes
+	maxEventsBytes = 300
+	t.Cleanup(func() { maxEventsBytes = old })
+	s := Open(t.TempDir())
+	path := filepath.Join(s.Dir(), gateHistoryFile)
+	if err := os.WriteFile(path, []byte(`{"version":1,"events":[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendEvent(Event{Type: EventReviewFailed, Slug: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, events, err := s.ListEventsWithGateHistory(); !errors.Is(err, ErrGateHistory) || !errors.Is(err, ErrCorrupt) || slugsOf(events) != "a" {
+		t.Fatalf("손상된 기록: events=%v err=%v", slugsOf(events), err)
+	}
+	var appendErr error
+	for i := 0; i < 20 && appendErr == nil; i++ {
+		appendErr = s.AppendEvent(Event{Type: EventWorkerUpdated, Slug: fmt.Sprintf("w%d", i), Status: "running"})
+	}
+	if !errors.Is(appendErr, ErrCorrupt) {
+		t.Fatalf("회전 때 손상된 기록을 옮기며 한 번 실패해야 함: %v", appendErr)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("손상된 기록이 옮겨지지 않음: %v", err)
+	}
+	for i := 0; i < 20; i++ {
+		if err := s.AppendEvent(Event{Type: EventWorkerUpdated, Slug: fmt.Sprintf("x%d", i), Status: "running"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, err := s.ListEventsWithGateHistory()
+	if !errors.Is(err, ErrGateHistory) || !strings.Contains(err.Error(), gateHistoryFile+".corrupt-") {
+		t.Fatalf("옮긴 기록이 남아 있으면 확정할 수 없어야 함: %v", err)
+	}
+	matches, _ := filepath.Glob(path + ".corrupt-*")
+	for _, m := range matches {
+		if err := os.Remove(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := s.ListEventsWithGateHistory(); err != nil {
+		t.Fatalf("사람이 옮긴 기록을 지운 뒤에는 오류가 없어야 함: %v", err)
+	}
+}
+
+// TestKeepGateEventsCompacts는 판정 결과를 바꾸지 않는 범위에서 review-gates.json을 줄이는지 본다: dismiss된 판정은
+// 워커 정리 이벤트를 남기지 않고, 이벤트는 판정에 쓰는 필드만 남긴다.
+func TestKeepGateEventsCompacts(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	ev := func(sec int, typ, status, detail string) Event {
+		return Event{Version: schemaVersion, At: at.Add(time.Duration(sec) * time.Second), Type: typ, Slug: "a",
+			Status: status, Detail: detail, CLI: "claude", Repo: "github.com/o/r", Tool: "x", Kind: "k", DurationSec: 3}
+	}
+	got := KeepGateEvents([]Event{
+		ev(1, EventReviewFailed, "", ""),
+		ev(2, EventWorkerUpdated, "done", "Running → Done"),
+		ev(3, EventReviewDismissed, "", "사람이 직접 리뷰"),
+		ev(4, EventWorkerRemoved, "", ""),
+	})
+	want := []Event{
+		{Version: schemaVersion, At: at.Add(time.Second), Type: EventReviewFailed, Slug: "a"},
+		{Version: schemaVersion, At: at.Add(3 * time.Second), Type: EventReviewDismissed, Slug: "a", Detail: "사람이 직접 리뷰"},
+	}
+	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}

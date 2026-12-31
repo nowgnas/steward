@@ -1,9 +1,11 @@
 package state
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 )
 
@@ -20,7 +22,9 @@ type gateHistoryDoc struct {
 
 // KeepGateEvents는 events(오래된 순)에서 리뷰 게이트 판정(status의 reviewGates)에 영향을 주는 이벤트만 남긴다.
 // slug마다 마지막 판정이 통과가 아니면 그 판정과, 그 뒤의 마지막 review_dismissed·worker_removed·done으로 바뀐
-// worker_updated만 남긴다. reviewGates는 이 셋을 각각 마지막 것만 보고 새 판정이 나오면 모두 버리므로,
+// worker_updated만 남긴다. dismiss가 있으면 reviewGates는 워커 정리 이벤트를 보지 않으므로 판정과 dismiss만 남긴다.
+// 이벤트에서도 reviewGates가 읽는 필드(version·at·type·slug·status·detail)만 남긴다.
+// reviewGates는 이 셋을 각각 마지막 것만 보고 새 판정이 나오면 모두 버리므로,
 // KeepGateEvents(X) 뒤에 Y를 이어 읽은 결과는 X 뒤에 Y를 읽은 결과와 같다. 같은 이벤트가 두 번 들어와도 결과는 같다.
 // 판정 규칙(internal/status/gate.go)을 바꾸면 여기도 함께 맞춘다.
 func KeepGateEvents(events []Event) []Event {
@@ -58,10 +62,15 @@ func KeepGateEvents(events []Event) []Event {
 		if k.verdict.Type == EventReviewPassed {
 			continue // 통과면 게이트가 없고, 뒤의 정리 이벤트도 판정 없이는 쓰이지 않는다.
 		}
-		g := []Event{*k.verdict}
-		for _, e := range []*Event{k.dismissed, k.removed, k.done} {
+		g := []Event{gateFields(*k.verdict)}
+		after := []*Event{k.dismissed, k.removed, k.done}
+		if k.dismissed != nil {
+			// dismiss는 그 판정에서 가장 먼저 보는 닫힘 이유이고 새 판정 전에는 사라지지 않는다.
+			after = after[:1]
+		}
+		for _, e := range after {
 			if e != nil {
-				g = append(g, *e)
+				g = append(g, gateFields(*e))
 			}
 		}
 		sort.SliceStable(g[1:], func(i, j int) bool { return g[1+i].At.Before(g[1+j].At) })
@@ -80,6 +89,11 @@ func KeepGateEvents(events []Event) []Event {
 		out = append(out, g...)
 	}
 	return out
+}
+
+// gateFields는 reviewGates가 읽는 필드만 남긴다(review-gates.json 크기를 줄임).
+func gateFields(e Event) Event {
+	return Event{Version: e.Version, At: e.At, Type: e.Type, Slug: e.Slug, Status: e.Status, Detail: e.Detail}
 }
 
 // readGateHistory는 gateHistoryFile의 이벤트를 읽는다. events.jsonl 잠금 안에서 불러야 한다.
@@ -126,7 +140,9 @@ func (s *Store) carryGateHistory() error {
 
 // ListEventsWithGateHistory는 ListEvents(0)과 같은 이벤트와, 그보다 앞서 회전으로 지워진 세대에서 옮겨 둔
 // 리뷰 게이트 이벤트(history)를 한 잠금 안에서 함께 읽는다. 게이트 판정에는 append(history, events...)를 쓴다.
-// history 파일을 읽지 못하면 events는 그대로 돌려주고 오류를 함께 돌려준다(상태 뷰가 이벤트까지 잃지 않게).
+// history를 다 읽지 못하면 읽은 만큼(events는 그대로)과 함께 ErrGateHistory를 감싼 오류를 돌려준다(상태 뷰가 이벤트까지
+// 잃지 않게). 이때 게이트 판정은 빠진 것이 있을 수 있어 확정할 수 없다. 손상돼 옮겨 둔(quarantine) 기록이 남아
+// 있는 경우도 같다: 그 안의 판정은 다시 읽지 않으므로, 사람이 확인하고 그 파일을 지울 때까지 오류로 둔다.
 func (s *Store) ListEventsWithGateHistory() (history, events []Event, err error) {
 	var cur, old []byte
 	var histErr error
@@ -139,7 +155,10 @@ func (s *Store) ListEventsWithGateHistory() (history, events []Event, err error)
 		if old, err = readIfExists(path + ".1"); err != nil {
 			return err
 		}
-		history, histErr = s.readGateHistory(false)
+		if history, histErr = s.readGateHistory(false); histErr != nil {
+			return nil
+		}
+		histErr = s.quarantinedGateHistory()
 		return nil
 	})
 	if err != nil {
@@ -147,7 +166,27 @@ func (s *Store) ListEventsWithGateHistory() (history, events []Event, err error)
 	}
 	events = append(parseEvents(old), parseEvents(cur)...)
 	if histErr != nil {
-		return nil, events, fmt.Errorf("리뷰 게이트 기록을 읽을 수 없습니다: %w", histErr)
+		return history, events, fmt.Errorf("%w: %w", ErrGateHistory, histErr)
 	}
 	return history, events, nil
+}
+
+// ErrGateHistory는 review-gates.json을 다 읽지 못해 리뷰 게이트 판정을 확정할 수 없다는 뜻이다.
+var ErrGateHistory = errors.New("리뷰 게이트 기록을 읽을 수 없습니다")
+
+// quarantinedGateHistory는 손상돼 옮겨 둔 review-gates.json이 있으면 오류를 돌려준다. 회전 때 손상된 기록을 옮긴 뒤에는
+// 새 기록이 빈 채로 다시 시작하므로, 그 파일이 남아 있는 동안은 예전 판정이 빠졌을 수 있다.
+func (s *Store) quarantinedGateHistory() error {
+	matches, err := filepath.Glob(filepath.Join(s.dir, gateHistoryFile+".corrupt-*"))
+	if err != nil {
+		return err
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	names := make([]string, len(matches))
+	for i, m := range matches {
+		names[i] = filepath.Base(m)
+	}
+	return fmt.Errorf("손상돼 옮긴 기록(%s)의 판정은 반영되지 않습니다. 내용을 확인한 뒤 그 파일을 지우세요", strings.Join(names, ", "))
 }

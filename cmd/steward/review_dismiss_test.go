@@ -255,3 +255,26 @@ func TestReviewGateSurvivesEventRotation(t *testing.T) {
 		t.Fatalf("두 번째 dismiss: %d %q", code, stderr)
 	}
 }
+
+// TestReviewDismissHistoryUnreadable은 Codex 리뷰(#111): review-gates.json을 읽지 못하면 '판정 없음'으로 처리하지 않고
+// 확인할 수 없다며 실패하고, dismiss 이벤트도 남기지 않는지 본다.
+func TestReviewDismissHistoryUnreadable(t *testing.T) {
+	workerEnv(t)
+	dir := os.Getenv("STEWARD_STATE_DIR")
+	if err := os.WriteFile(filepath.Join(dir, "review-gates.json"), []byte(`{"version":1,"events":[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runAt(fixedNow, "review", "dismiss", "--slug", "job", "--reason", "사람이 직접 리뷰")
+	if code != exitError || !strings.Contains(stderr, "확인할 수 없어") || strings.Contains(stderr, "판정이 없습니다") {
+		t.Fatalf("dismiss: %d %q", code, stderr)
+	}
+	evs, err := state.Open(dir).ListEvents(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evs {
+		if e.Type == state.EventReviewDismissed {
+			t.Fatalf("dismiss 이벤트를 남김: %+v", e)
+		}
+	}
+}
