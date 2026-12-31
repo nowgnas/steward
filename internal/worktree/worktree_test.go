@@ -808,6 +808,17 @@ func TestRemoveRechecksBeforeDelete(t *testing.T) {
 		"새 커밋":      func(t *testing.T, path string) { commitIn(t, path, "late.txt", "late\n") },
 		"추적 안 된 파일": func(t *testing.T, path string) { writeFile(t, filepath.Join(path, "late.txt"), "late\n") },
 		"브랜치 전환":    func(t *testing.T, path string) { run(t, path, "switch", "-q", "-c", "steward/other") },
+		"열 수 없는 폴더": func(t *testing.T, path string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root는 권한 검사를 받지 않음")
+			}
+			dir := filepath.Join(path, "notes")
+			writeFile(t, filepath.Join(dir, "draft.md"), "draft\n")
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
