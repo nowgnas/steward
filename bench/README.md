@@ -74,7 +74,7 @@ PR의 테스트가 내부 함수·타입 이름, 외부 명령 인자, JSON 키,
 - **채점:** `source.acceptance` 대신 `acceptance/`를 저장소 루트 기준으로 덮어쓰고, 나머지(`testPackages` 전체 통과, `acceptTests`가 모두 통과)는 같습니다. PR의 테스트 파일은 덮어쓰지 않으므로 에이전트가 쓴 테스트가 그대로 돕니다.
 - **이름:** `acceptance/`의 테스트 함수는 `TestAccept…`로 시작하고, `acceptTests`에 그 이름을 적습니다. 파일 이름은 에이전트가 만들 법한 이름과 겹치지 않게 짓습니다.
 - **기대 동작:** 기준 해답의 실제 동작(CLI 출력, 종료 코드, 저장소·상태 파일)에서 뽑고, 지시문(`prompt.md`)에 그 계약을 적습니다. `make bench-check`로 해답은 통과, 시작점은 실패를 확인하고, 기능을 하나씩 뺀 변형이 떨어지는지도 손으로 확인합니다.
-- **예:** `replay-worktree-remote-base`는 `cmd/steward/accept_remote_base_test.go`(`package main_test`)가 작업 폴더의 steward를 빌드해 임시 HOME·상태 폴더·bare 원격으로 `wt create`·`worker start`·`worker run`을 실행하고, 출력 JSON의 `baseRef`·`fetched`·`baseCommit`, 만든 worktree의 HEAD, 로컬 `main`, 종료 코드, `worker start` 뒤에도 그대로인 worktree(HEAD·작업 중 파일·`git worktree list`·`worktrees.json`)만 봅니다. 끝나지 않는 fetch는 PATH 앞의 가짜 `git`으로 흉내 내고 걸린 시간이 29~45초(제한 30초 + 여유)인지 보므로 이 테스트 하나가 30초쯤 걸립니다.
+- **예:** `replay-worktree-remote-base`는 `cmd/steward/accept_remote_base_test.go`(`package main_test`)가 작업 폴더의 steward를 빌드해 임시 HOME·상태 폴더·bare 원격으로 `wt create`·`worker start`·`worker run`을 실행하고, 출력 JSON의 `baseRef`·`fetched`·`baseCommit`, 만든 worktree의 HEAD, 로컬 `main`, 종료 코드, `worker start` 뒤에도 그대로인 worktree(HEAD·작업 중 파일·`git worktree list`·`worktrees.json`)만 봅니다. 끝나지 않는 fetch는 PATH 앞의 가짜 `git`으로 흉내 내고 걸린 시간이 29~45초(제한 30초 + 여유)인지 보므로 이 테스트 하나가 30초쯤 걸립니다. 가짜 `git`은 인자에 `fetch`가 있는 호출만 가로채므로, `git` 실행 파일을 거치지 않거나(라이브러리, 절대 경로) `pull`·`remote update`처럼 다른 명령으로 받아 오는 구현의 멈춤은 흉내 내지 못합니다.
 
 #### 과제를 바꾸면 이전 결과와 비교할 수 없습니다
 

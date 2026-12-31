@@ -7,6 +7,7 @@ package main_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,8 +98,13 @@ func (e *acceptEnv) steward(limit time.Duration, extraEnv []string, args ...stri
 	cmd.Env = append(append([]string{}, e.env...), extraEnv...)
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// steward가 끝난 뒤에도 배경 자식이 출력 파이프를 잡고 있으면 Wait가 그 자식을 기다리므로, 잠깐만 기다리고 파이프를 닫는다.
+	cmd.WaitDelay = 2 * time.Second
 	start := time.Now()
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
 	r := stewardResult{stdout: stdout.String(), stderr: stderr.String(), elapsed: time.Since(start)}
 	if ctx.Err() != nil {
 		e.t.Fatalf("steward %v가 %s 안에 끝나지 않음\nstdout=%s\nstderr=%s", args, limit, r.stdout, r.stderr)
