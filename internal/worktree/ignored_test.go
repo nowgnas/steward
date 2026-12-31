@@ -233,6 +233,32 @@ func TestCleanArtifactEdgeCases(t *testing.T) {
 			t.Fatalf("권한을 바꾸면 안 됨: %v %v", fi, err)
 		}
 	})
+	t.Run("읽을 수 없는 다시 만들 수 있는 폴더", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root는 권한 검사를 받지 않음")
+		}
+		m, _, wt := mergedWithIgnored(t, "lockeddisp", map[string]string{"node_modules/x/i.js": "x"})
+		dir := filepath.Join(wt, "node_modules")
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		// 폴더 전체가 ignored라도 git은 안을 열어 보므로 disposable로 분류되기 전에 경고가 나야 한다.
+		for _, opts := range []CleanOptions{
+			{Apply: true},
+			{Apply: true, KeepArtifacts: true},
+			{Apply: true, DiscardIgnored: true},
+		} {
+			it := cleanOne(t, m, opts)
+			if it.Action != ActionSkip || !strings.Contains(it.Reason, "cannot check artifacts safely") ||
+				!strings.Contains(it.Reason, "node_modules/") {
+				t.Fatalf("%+v: %+v", opts, it)
+			}
+		}
+		if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0 {
+			t.Fatalf("폴더가 지워지거나 권한이 바뀜: %v %v", fi, err)
+		}
+	})
 	t.Run("읽을 수 없는 추적 밖 폴더", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root는 권한 검사를 받지 않음")
