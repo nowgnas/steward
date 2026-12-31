@@ -231,7 +231,12 @@ func (a app) workerUpdate(args []string) int {
 	}
 	var updated state.Worker
 	from := ""
-	err = state.Open(cfg.StateDir).UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
+	store := state.Open(cfg.StateDir)
+	var done *doneGate
+	if ch.Status != nil && *ch.Status == worker.StatusDone {
+		done = loadDoneGate(store)
+	}
+	err = store.UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
 		for _, w := range cur {
 			if w.Slug == rest[0] {
 				from = w.Status
@@ -240,6 +245,11 @@ func (a app) workerUpdate(args []string) int {
 		next, w, err := worker.Update(cur, rest[0], ch, cfg.MaxWorkers, *force, a.clock())
 		if err != nil {
 			return nil, err
+		}
+		if done != nil {
+			if err := done.check(cur, rest[0], *force, a.clock()); err != nil {
+				return nil, err
+			}
 		}
 		// 실행이 끝난 뒤 --status로 상태를 정하면(같은 상태로 다시 정해도) 사람(관리 세션)이 결과를 보고 정한 것으로
 		// 보고 status의 확인 필요 항목을 내린다. --model·--session만 바꾸거나 갱신 시각만 바꾸는 update는 내리지 않는다.
@@ -258,7 +268,8 @@ func (a app) workerUpdate(args []string) int {
 	if err != nil {
 		return a.workerFail(err)
 	}
-	a.recordEvent(cfg, state.Event{Type: state.EventWorkerUpdated, Slug: updated.Slug, CLI: updated.CLI, Status: updated.Status, Detail: statusEventDetail(from, updated.Status)})
+	a.recordEvent(cfg, state.Event{Type: state.EventWorkerUpdated, Slug: updated.Slug, CLI: updated.CLI, Status: updated.Status, Detail: done.eventDetail(statusEventDetail(from, updated.Status))})
+	done.warn(a, updated.Slug)
 	if from != updated.Status {
 		a.notifyTransition(cfg, updated)
 	}
