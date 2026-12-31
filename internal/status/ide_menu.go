@@ -150,7 +150,13 @@ func (m *ideMenu) lines(height, width int) []string {
 			items = append(items, head+path)
 		}
 	} else {
-		title = fmt.Sprintf("Open %s (%s) — choose an app", StripControl(m.wt.Slug), StripControl(displayPath(m.wt.Path)))
+		head, tail := "Open "+StripControl(m.wt.Slug)+" (", ") — choose an app"
+		path := StripControl(displayPath(m.wt.Path))
+		if width > 0 {
+			// 뒤를 자르면 무엇을 고르는지가 사라지므로 경로 앞쪽을 줄인다.
+			path = shortenLeft(path, width-DisplayWidth(head)-DisplayWidth(tail))
+		}
+		title = head + path + tail
 		for _, ide := range m.ides {
 			items = append(items, ide.Name)
 		}
