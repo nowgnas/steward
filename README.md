@@ -587,7 +587,8 @@ steward worker remove fix-login                     # 완료된 기록 삭제
 - **변경 규칙:** 완료에서 다른 상태로 되돌리거나 상한을 넘겨 올리려면 `--force`가 필요합니다. 없는 slug에 `update`하면 실행 오류(1)입니다.
 - **done 전환:** 다른 상태에서 `--status done`으로 바꿀 때 리뷰 게이트와 근거 대조를 봅니다.
   - 통과하지 못한 리뷰 게이트(마지막 `review check`가 불통과·판단 불가이고 아직 열림, [리뷰 게이트 Attention](#리뷰-게이트-attention))가 있으면 바꾸지 않고 실행 오류(1)로 멈춥니다. 재리뷰해 통과하거나, 재리뷰하지 않기로 했으면 `steward review dismiss`를 먼저 합니다. 그래도 완료로 바꾸려면 `--force`를 쓰고, 이때 stderr에 경고를 내고 `worker_updated` 이벤트 `detail`에 `Running → Done · forced past open review gate (failed)`처럼 남깁니다(판정은 통과로 바뀌지 않고 `worker_done`으로 닫힘).
-  - 마지막 실행의 근거 대조에 아직 확인하지 않은 불일치(`no_test_changes` 등. "확인 못 함" 항목 제외)가 있거나, 그 slug의 `review check` 판정 기록이 하나도 없으면 stderr에 `steward: 경고: …`만 내고 done으로 바꿉니다(종료 코드 0). 판정 기록은 남아 있는 이벤트 로그와 `review-gates.json`에서 찾으므로, 회전으로 지워진 통과 판정은 없는 것으로 보입니다.
+  - 마지막 실행의 근거 대조에 아직 확인하지 않은 불일치(`no_test_changes` 등. "확인 못 함" 항목 제외)가 있거나, 보존된 기록(남아 있는 이벤트 로그와 `review-gates.json`)에서 그 slug의 `review check` 판정을 찾을 수 없으면 stderr에 `steward: 경고: …`만 내고 done으로 바꿉니다(종료 코드 0). 통과 판정은 회전 때 `review-gates.json`에 옮기지 않으므로, 이 경고는 "리뷰하지 않았다"가 아니라 "보존된 기록으로 확인할 수 없다"는 뜻입니다.
+  - 판정 확인부터 `worker_updated` 기록까지 `events.jsonl` 배타 잠금을 쥡니다. 그 사이 다른 `review check`가 쓰는 판정은 done 이벤트 뒤에 기록돼 게이트를 다시 엽니다(확인하지 못한 불통과 판정을 done이 닫지 않음).
   - 이벤트 로그·`review-gates.json`을 다 읽지 못하면 읽은 판정으로만 판단하고, 열린 게이트가 없다고 확인하지 못했다는 경고를 냅니다.
   - 이미 done인 워커를 다시 `--status done`으로 정하는 것은 전환이 아니므로(게이트를 닫지 않음) 보지 않고 예전처럼 갱신만 합니다.
 - **같은 slug 다시 추가:** 이전 기록이 완료면 새 기록으로 바꾸고, 아니면 오류입니다. worktree는 `--worktree <경로>`로 지정할 수 있습니다. 지정하지 않으면 slug가 같은 `wt create` 기록을 씁니다.

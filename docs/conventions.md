@@ -42,7 +42,7 @@ steward를 구현·리뷰·테스트하는 사람과 에이전트가 함께 따�
 | 4 | 판단 불가 | `review check`(등급표에 없는 모델) |
 | 5 | 검사 불통과·정책 차단 | `review check`(등급 미달·같은 계열), `handoff check` 충돌, `worker doctor`·`project doctor` 막는 항목, `retro --create-pr` 정책 차단(`retro.enabled`·`allowedRepos`) |
 
-경고만 내는 점검(`task check`, `harness check`)과 `worker update --status done`의 경고(근거 대조 불일치·리뷰 판정 0건, `--force`로 넘긴 열린 게이트)는 경고가 있어도 0입니다.
+경고만 내는 점검(`task check`, `harness check`)과 `worker update --status done`의 경고(근거 대조 불일치·보존된 기록에 리뷰 판정 없음, `--force`로 넘긴 열린 게이트)는 경고가 있어도 0입니다.
 
 ## 경로·상태·설정
 

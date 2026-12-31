@@ -116,7 +116,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 - 기본 상한은 **3개**다. 설정 `maxWorkers`로 조정하며 2~4를 권장한다. 진행·에이전트 리뷰·사람 리뷰·막힘 상태를 센다.
 - 워커를 띄우기 전에 `steward worker add <slug> --cli <cli>`로 기록한다. 결과가 **대기**면 띄우지 않는다.
 - 워커 상태가 바뀌면 `steward worker update <slug> --status <running|reviewing|review|blocked|done>`로 고친다. `reviewing`은 에이전트 교차 리뷰 중, `review`는 사람 리뷰 대기다. 완료·사람 리뷰·막힘은 설정 `notify`가 켜져 있고 저장소가 `notify.allowedRepos`에 있을 때만 Slack으로 알려진다(비공개 저장소는 넣지 않는다). 알림이 없어도 이벤트 로그에는 남는다. 완료된 기록을 되돌리거나 상한을 넘겨 올릴 때는 `--force`가 필요하다. 이건 사용자 확인 뒤에만 쓴다.
-- `--status done`은 통과하지 못한 리뷰 게이트가 열려 있으면 거부된다(종료 코드 1). 재리뷰해 통과시키거나, 사용자가 재리뷰하지 않기로 정했으면 `review dismiss`로 사유를 남긴 뒤 done으로 바꾼다. `--force`로 넘기는 것도 사용자 확인 뒤에만 하고 이벤트에 남는다. done 때 stderr에 근거 대조 불일치·리뷰 판정 0건 경고가 나오면 종료 코드가 0이어도 사용자 보고에 그대로 적는다.
+- `--status done`은 통과하지 못한 리뷰 게이트가 열려 있으면 거부된다(종료 코드 1). 재리뷰해 통과시키거나, 사용자가 재리뷰하지 않기로 정했으면 `review dismiss`로 사유를 남긴 뒤 done으로 바꾼다. `--force`로 넘기는 것도 사용자 확인 뒤에만 하고 이벤트에 남는다. done 때 stderr에 근거 대조 불일치·리뷰 판정 확인 불가 경고가 나오면 종료 코드가 0이어도 사용자 보고에 그대로 적는다.
 - 워커 하나가 끝나면 대기 워커를 `worker update <slug> --status running`으로 올리고 띄운다. 자동으로 올라가지 않는다.
 - 현황은 `steward status`로 한 번에 본다(별도 앱 없음). 이 세션에서는 `steward status --compact`(한 줄)나 `--json`을 쓰고, 계속 켜 두는 대시보드 `steward status --watch`는 사람이 다른 터미널 창에서 띄운다(이 세션에서 실행하면 끝나지 않는다). 세부는 `steward worker list`, `steward wt list`.
 - `steward status`의 **Attention**(확인 필요: 막힘, 리뷰 게이트 불통과, 프로세스 없음, 유휴 초과, 사람 리뷰 대기)를 먼저 처리한다. 에이전트 리뷰(`reviewing`) 워커는 확인 필요에 오르지 않는다. 항목마다 붙은 `→ 다음 할 일`(`--json`의 `attention[].next`)을 따른다. 최근 흐름은 같은 화면의 이벤트(`events.jsonl`)로 확인한다.
