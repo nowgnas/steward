@@ -428,14 +428,15 @@ func workerTextSuffix(r state.WorkerRun, clean func(string) string) string {
 	return " · " + workerTextLabel + " " + strings.Join(parts, " · ")
 }
 
-// workerTextFields는 비어 있지 않은 워커 텍스트를 `이름 "인용"` 조각으로 돌려준다.
+// workerTextFields는 비어 있지 않은 워커 텍스트를 `이름 "인용"` 조각으로 돌려준다. 비었는지는 정리(clean)한 뒤의
+// 값으로 본다: 제어 문자·공백만 든 값은 화면에 `reason ""`처럼 빈 인용으로 나오지 않게 뺀다.
 func workerTextFields(r state.WorkerRun, clean func(string) string) []string {
 	var parts []string
 	for _, f := range []struct{ name, value string }{
 		{"reason", r.Reason}, {"remaining", r.Remaining}, {"evidence", r.Evidence},
 	} {
-		if f.value != "" {
-			parts = append(parts, f.name+" "+worker.QuoteReportText(clean(f.value)))
+		if v := clean(f.value); strings.TrimSpace(v) != "" {
+			parts = append(parts, f.name+" "+worker.QuoteReportText(v))
 		}
 	}
 	return parts

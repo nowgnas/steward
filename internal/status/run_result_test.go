@@ -149,6 +149,18 @@ func TestRunResultQuotesWorkerText(t *testing.T) {
 	}
 }
 
+// TestWorkerTextFieldsSkipsEmptyAfterClean은 제어 문자·공백만 든 워커 텍스트를 정리한 뒤 비면 빈 인용으로 싣지 않고,
+// 세 필드가 모두 그렇다면 워커 텍스트 라벨도 붙이지 않는지 본다.
+func TestWorkerTextFieldsSkipsEmptyAfterClean(t *testing.T) {
+	r := state.WorkerRun{Reason: "\x1b\x07", Remaining: "남은 일", Evidence: " \x00 "}
+	if got := workerTextFields(r, StripControl); len(got) != 1 || got[0] != `remaining "남은 일"` {
+		t.Fatalf("필드 = %q", got)
+	}
+	if got := workerTextSuffix(state.WorkerRun{Reason: "\x1b\x07", Evidence: "\x00\t"}, StripControl); got != "" {
+		t.Fatalf("제어 문자뿐이면 라벨도 없어야 함: %q", got)
+	}
+}
+
 // TestRenderWorkerTextWrapsWithMark는 좁은 화면에서 긴 워커 텍스트가 여러 줄로 나뉘어도, 워커 텍스트가 실린
 // 모든 화면 줄이 workerTextMark로 시작해 steward 문구와 구분되는지 본다(이슈 #110). JSON의 message는 한 줄 그대로다.
 func TestRenderWorkerTextWrapsWithMark(t *testing.T) {
