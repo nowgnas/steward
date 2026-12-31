@@ -196,3 +196,41 @@ func TestKeepGateEventsCompacts(t *testing.T) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 }
+
+// TestGateHistoryDroppedEventsAreCorrupt는 파일 version은 맞지만 이벤트 단위로 version이 다르거나 type이 빈 항목이 있으면
+// 조용히 버리지 않고, 읽기에서는 읽은 이벤트와 함께 ErrGateHistory·ErrCorrupt를 내고 회전 때는 손상된 파일처럼 옮기는지 본다.
+func TestGateHistoryDroppedEventsAreCorrupt(t *testing.T) {
+	old := maxEventsBytes
+	maxEventsBytes = 300
+	t.Cleanup(func() { maxEventsBytes = old })
+	for name, bad := range map[string]string{
+		"이벤트 version 다름": `{"version":99,"at":"2026-12-01T00:00:00Z","type":"review_failed","slug":"b"}`,
+		"type 빔":         `{"version":1,"at":"2026-12-01T00:00:00Z","slug":"b"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := Open(t.TempDir())
+			path := filepath.Join(s.Dir(), gateHistoryFile)
+			doc := `{"version":1,"events":[{"version":1,"at":"2026-12-01T00:00:00Z","type":"review_failed","slug":"a"},` + bad + `]}`
+			if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			history, _, err := s.ListEventsWithGateHistory()
+			if !errors.Is(err, ErrGateHistory) || !errors.Is(err, ErrCorrupt) || slugsOf(history) != "a" {
+				t.Fatalf("읽기: history=%v err=%v", slugsOf(history), err)
+			}
+			var appendErr error
+			for i := 0; i < 20 && appendErr == nil; i++ {
+				appendErr = s.AppendEvent(Event{Type: EventWorkerUpdated, Slug: fmt.Sprintf("w%d", i), Status: "running"})
+			}
+			if !errors.Is(appendErr, ErrCorrupt) {
+				t.Fatalf("회전 때 손상된 기록처럼 옮기며 한 번 실패해야 함: %v", appendErr)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("기록이 옮겨지지 않음: %v", err)
+			}
+			if _, _, err := s.ListEventsWithGateHistory(); !errors.Is(err, ErrGateHistory) || !strings.Contains(err.Error(), gateHistoryFile+".corrupt-") {
+				t.Fatalf("옮긴 기록이 남아 있으면 확정할 수 없어야 함: %v", err)
+			}
+		})
+	}
+}

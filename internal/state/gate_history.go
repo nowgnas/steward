@@ -99,18 +99,32 @@ func gateFields(e Event) Event {
 
 // readGateHistory는 gateHistoryFile의 이벤트를 읽는다. events.jsonl 잠금 안에서 불러야 한다.
 // 파일이 없으면(이 기능 전 상태 폴더, 아직 두 번째 회전 전) 비어 있다.
+// 파일 version은 맞는데 이벤트 단위로 version이 다르거나 type이 빈 항목이 있으면, 그 항목의 판정이 빠졌을 수 있으므로
+// 손상된 파일과 같게 다룬다: quarantine이 아니면 읽을 수 있는 이벤트와 함께 ErrCorrupt를 돌려주고(상태 뷰는
+// ErrGateHistory로 알림), quarantine이면 파일을 옮기고 ErrCorrupt를 돌려준다(그 뒤로는 옮긴 파일이 남은 동안 알림).
 func (s *Store) readGateHistory(quarantine bool) ([]Event, error) {
 	var doc gateHistoryDoc
 	if err := s.read(gateHistoryFile, &doc, quarantine); err != nil {
 		return nil, err
 	}
 	out := doc.Events[:0]
+	dropped := 0
 	for _, e := range doc.Events {
 		if e.Version == schemaVersion && e.Type != "" {
 			out = append(out, e)
+		} else {
+			dropped++
 		}
 	}
-	return out, nil
+	if dropped == 0 {
+		return out, nil
+	}
+	cause := fmt.Sprintf("이벤트 %d건의 version이 다르거나 type이 비어 있습니다", dropped)
+	if quarantine {
+		return nil, s.quarantine(gateHistoryFile, cause)
+	}
+	return out, fmt.Errorf("%w(%s): %s. 이 파일을 쓰는 steward 명령이 실행되면 %s.corrupt-<UTC시각>으로 옮겨집니다",
+		ErrCorrupt, filepath.Join(s.dir, gateHistoryFile), cause, gateHistoryFile)
 }
 
 // carryGateHistory는 곧 지워질 events.jsonl.1의 게이트 이벤트를 gateHistoryFile에 합친다. 회전 직전
