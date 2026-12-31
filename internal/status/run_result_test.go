@@ -265,3 +265,47 @@ func TestEvidenceCheckAttention(t *testing.T) {
 		t.Fatal("확인한 실행은 올리지 않음")
 	}
 }
+
+// TestRenderWorkerTextWrapsEmojiConservatively는 이모지·기호가 든 긴 워커 텍스트를 나눌 때, 터미널이 그 글자를
+// 2칸으로 그려도 줄이 화면 폭을 넘지 않는지 본다(이슈 #110). 넘으면 터미널이 줄을 한 번 더 넘겨 이어지는 줄에
+// workerTextMark가 빠진다. DisplayWidth는 😀를 1칸으로 세므로 ASCII 밖 글자를 모두 2칸으로 세어 확인한다.
+func TestRenderWorkerTextWrapsEmojiConservatively(t *testing.T) {
+	at := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	reason := strings.Repeat("😀", 70) + " 완료 ☺️ " + strings.Repeat("✅ ok ", 20) + "INJEND"
+	run := &state.WorkerRun{At: at, Result: worker.ResultBlocked, Reason: reason}
+	s := Snapshot{GeneratedAt: at, Attention: []Attention{}, Workers: []Worker{
+		workerView(state.Worker{Slug: "fix", Status: worker.StatusRunning, CLI: "codex", UpdatedAt: at, CreatedAt: at, LastRun: run}, at, 0, nil),
+	}}
+	s.buildAttention(nil, at, hintInput{})
+	var out bytes.Buffer
+	if err := Render(&out, s, RenderOptions{Width: minWidth}); err != nil {
+		t.Fatal(err)
+	}
+	marked := 0
+	var joined strings.Builder
+	for _, line := range strings.Split(out.String(), "\n") {
+		body := strings.TrimLeft(line, " ")
+		if !strings.HasPrefix(body, workerTextMark) {
+			if strings.ContainsAny(line, "😀✅☺") || strings.Contains(line, "INJEND") {
+				t.Errorf("워커 텍스트가 표시 없는 줄에 보임: %q", line)
+			}
+			continue
+		}
+		marked++
+		// 들여쓰기와 workerTextMark는 steward가 정한 글자라 화면 전체와 같은 DisplayWidth로 센다.
+		piece := strings.TrimPrefix(body, workerTextMark)
+		if w := DisplayWidth(line[:len(line)-len(piece)]) + widthBy(piece, workerTextRuneWidth); w > minWidth {
+			t.Errorf("넓은 글자를 2칸으로 세면 화면 폭을 넘는 줄(%d): %q", w, line)
+		}
+		if len(line)-len(body) == 6 {
+			joined.WriteString(piece)
+		}
+	}
+	if marked < 8 {
+		t.Fatalf("표시 줄 수 = %d\n%s", marked, out.String())
+	}
+	// 나눈 줄을 이으면 글자가 빠지지 않는다(공백만 줄 경계에서 사라진다).
+	if strings.Count(joined.String(), "😀") != 70 || !strings.Contains(joined.String(), "INJEND") {
+		t.Fatalf("나눈 줄에서 글자가 빠짐: %q", joined.String())
+	}
+}

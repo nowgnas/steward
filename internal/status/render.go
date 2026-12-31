@@ -182,10 +182,20 @@ func writeWorkerText(b *strings.Builder, p painter, indent int, r state.WorkerRu
 	}
 	start := indent + DisplayWidth(workerTextMark)
 	for _, text := range append([]string{workerTextLabel}, fields...) {
-		for _, piece := range wrapText(text, p.width-start) {
+		for _, piece := range wrapTextBy(text, p.width-start, workerTextRuneWidth) {
 			b.WriteString(strings.Repeat(" ", indent) + p.paint(color, workerTextMark+piece) + "\n")
 		}
 	}
+}
+
+// workerTextRuneWidth는 워커 텍스트 줄을 나눌 때 쓰는 보수적인 글자 폭이다. ASCII가 아니면 모두 2칸으로 센다.
+// runeWidth는 이모지(😀)·기호(☺ + U+FE0F)를 1칸으로 세는데 터미널은 2칸으로 그릴 수 있어, 그대로 나누면 줄이
+// 터미널에서 한 번 더 넘어가 이어지는 줄에 workerTextMark가 빠진다. 넓게 세면 줄이 일찍 끊길 뿐 표시는 빠지지 않는다.
+func workerTextRuneWidth(r rune) int {
+	if r < 0x80 {
+		return 1
+	}
+	return 2
 }
 
 // closedGateNoteWindow 안에 닫힌 리뷰 게이트(통과하지 못한 채 닫힘)는 Attention 아래 한 줄로 남겨 둔다.
@@ -703,8 +713,11 @@ func tableLines(p painter, header []string, rows [][]cell) []string {
 
 // wrapText는 s를 표시 폭 width 이하 줄로 나눈다. 공백 뒤나 / 뒤에서 끊고, 그런 자리가 없으면 글자 단위로 끊는다.
 // width가 minWrapWidth보다 작거나 폭을 모르면(0) 나누지 않는다.
-func wrapText(s string, width int) []string {
-	if width < minWrapWidth || DisplayWidth(s) <= width {
+func wrapText(s string, width int) []string { return wrapTextBy(s, width, runeWidth) }
+
+// wrapTextBy는 글자 폭을 cellWidth로 세는 wrapText다.
+func wrapTextBy(s string, width int, cellWidth func(rune) int) []string {
+	if width < minWrapWidth || widthBy(s, cellWidth) <= width {
 		return []string{s}
 	}
 	var lines []string
@@ -712,7 +725,7 @@ func wrapText(s string, width int) []string {
 	for len(rs) > 0 {
 		w, cut, brk := 0, 0, -1
 		for cut < len(rs) {
-			cw := DisplayWidth(string(rs[cut]))
+			cw := cellWidth(rs[cut])
 			if w+cw > width {
 				break
 			}
@@ -753,18 +766,24 @@ func StripControl(s string) string {
 }
 
 // DisplayWidth는 문자열의 터미널 표시 폭이다. 한글·CJK 등 넓은 글자는 2칸으로 센다.
-func DisplayWidth(s string) int {
+func DisplayWidth(s string) int { return widthBy(s, runeWidth) }
+
+func widthBy(s string, cellWidth func(rune) int) int {
 	n := 0
 	for _, r := range s {
-		switch {
-		case r >= 0x1100 && r <= 0x115F, r >= 0x2E80 && r <= 0xA4CF, r >= 0xAC00 && r <= 0xD7A3,
-			r >= 0xF900 && r <= 0xFAFF, r >= 0xFE30 && r <= 0xFE4F, r >= 0xFF00 && r <= 0xFF60, r >= 0xFFE0 && r <= 0xFFE6:
-			n += 2
-		default:
-			n++
-		}
+		n += cellWidth(r)
 	}
 	return n
+}
+
+// runeWidth는 DisplayWidth의 글자 하나 폭이다.
+func runeWidth(r rune) int {
+	switch {
+	case r >= 0x1100 && r <= 0x115F, r >= 0x2E80 && r <= 0xA4CF, r >= 0xAC00 && r <= 0xD7A3,
+		r >= 0xF900 && r <= 0xFAFF, r >= 0xFE30 && r <= 0xFE4F, r >= 0xFF00 && r <= 0xFF60, r >= 0xFFE0 && r <= 0xFFE6:
+		return 2
+	}
+	return 1
 }
 
 // riskLine은 Attention의 위험도 한 줄이다. 계산한 경우 RiskReason이 "high (score 13): ..." 형식이다.
