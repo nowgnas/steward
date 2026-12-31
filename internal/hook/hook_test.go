@@ -281,6 +281,10 @@ func TestBashCommands(t *testing.T) {
 		"git -c core.fsmonitor= diff --stat -p --no-ext-diff --no-textconv", "git -c log.showSignature=false log -Sfoo --no-ext-diff --no-textconv --oneline", "git -c log.showSignature=false log --oneline -U1 --no-ext-diff --no-textconv", "git -c log.showSignature=false log --oneline -1",
 		"git -c log.showSignature=false show --stat --oneline HEAD", "git -c log.showSignature=false log --format=oneline -1", "git -c log.showSignature=false log --format=tformat:%h -1", "git -c log.showSignature=false log --format=%h%+s -1",
 		"git -c log.showSignature=false log --format=%%G -1", "git -c core.hooksPath=/dev/null -c core.fsmonitor= status", "git -c core.fsmonitor= -c log.showSignature=false diff --stat",
+		"git log --oneline --diff-merges=first-parent", "git show --stat --diff-merges=cc HEAD", "git log --remove-empty --oneline",
+		"git log -p --diff-merges=separate", "git log -p --cc", "git log -p -c", "git log -p --dd", "git diff -m HEAD~1", "git ls-files -m",
+		// `--` 뒤는 경로라 --help·-m·--remerge-diff로 읽히지 않는다(steward git과 같은 기준)
+		"git log -- --help", "git log -p -- -m", "git show HEAD -- --remerge-diff", "git status -- --help", "git log --oneline -- --diff-merges=r",
 		// 외부 프로그램을 끈 채로 git 조회를 실행하는 steward git(인자 검사는 steward git 자신이 한다)
 		"steward git status", "steward git status --short", "steward git diff --stat", "steward git log --oneline -10",
 		"steward git show --stat HEAD", "steward git ls-files", "steward git rev-parse --show-toplevel",
@@ -359,6 +363,15 @@ func TestBashCommands(t *testing.T) {
 		"git -c diff.external= -c core.fsmonitor= diff", "git -c core.pager=cat log", "git -c gpg.program=x log",
 		"git log --show-signature -1", "git show --show-signature HEAD", "git log --format=%G? -1",
 		"git log --pretty=format:%GG -1", "git log --format=%+G? -1",
+		// 도움말(man viewer)·remerge diff(merge 드라이버)
+		"git ls-files --help", "git rev-parse --help", "git log --help-all", "git status --he",
+		"git show --remerge-diff HEAD", "git log -p --remer", "git log -p --diff-merges=r", "git log -p --diff-merges=remerge",
+		"git log -p --diff-merges r", "git show --diff-merges=R HEAD",
+		// log.diffMerges 설정을 따르는 형식(설정이 remerge면 merge 드라이버)
+		"git log -p -m", "git log -m --stat", "git show -m HEAD", "git log -p --diff-merges=on",
+		"git log --diff-merges=m --oneline", "git show --diff-merges=on HEAD", "git log -p --diff-merges=off -m",
+		// `--` 앞의 옵션은 그대로 막고, `--` 뒤라도 외부 diff·서명 옵션 검사는 그대로다
+		"git log --help -- x", "git log -m -- path", "git log -p -- x --ext-diff",
 		// glob·~user 확장은 검사 경로와 실제 경로가 달라질 수 있음
 		"git -C ~/.local/state/steward/note?/evil status", "git -C ~someone/repo log",
 		"tasktool verify --repo ~/.local/state/steward/note?/evil", "tasktool verify --repo=~someone/repo",

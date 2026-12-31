@@ -26,6 +26,8 @@ func TestParseAllows(t *testing.T) {
 		{"show", "HEAD"}, {"show", "--stat", "HEAD"}, {"show", "HEAD:a.txt"}, {"show", "--pretty=fuller"},
 		{"ls-files"}, {"ls-files", "-m"}, {"ls-files", "--others", "--exclude-standard"},
 		{"rev-parse", "--show-toplevel"}, {"rev-parse", "HEAD"}, {"rev-parse", "--abbrev-ref", "HEAD"},
+		{"log", "--diff-merges=off"}, {"log", "-p", "--diff-merges=first-parent"}, {"show", "--diff-merges=cc", "HEAD"},
+		{"log", "-p", "-m"}, {"log", "--remove-empty"}, {"log", "--", "--help"},
 		{"-C", "/x", "status"}, {"-C", "a", "-C", "b", "log", "-1"},
 	}
 	for _, args := range cases {
@@ -56,6 +58,13 @@ func TestParseRejects(t *testing.T) {
 		{"log", "--format=%-GK"}, {"log", "--format=% GF"}, {"show", "--format=x%GP"}, {"log", "--pretty=evil"},
 		{"log", "--format=evil"}, {"log", "--format"}, {"show", "--pretty=Oneline"},
 		{"log", "--end-of-options", "x"},
+		// 도움말(git help → help.format·man.<도구>.cmd)
+		{"ls-files", "--help"}, {"rev-parse", "--help"}, {"status", "--help"}, {"log", "-1", "--help"},
+		{"ls-files", "-h"}, {"rev-parse", "--he"}, {"ls-files", "--help-all"}, {"ls-files", "--help=x"},
+		// remerge diff(merge 드라이버)
+		{"show", "--remerge-diff", "HEAD"}, {"log", "--remer"}, {"log", "-p", "--diff-merges=r"},
+		{"log", "-p", "--diff-merges=remerge"}, {"log", "-p", "--diff-merges", "r"}, {"show", "--diff-merges=R"},
+		{"log", "--diff-merges=", "-p"}, {"log", "--diff-m=r"},
 	}
 	for _, args := range cases {
 		_, err := Parse(args)
@@ -76,6 +85,7 @@ func TestArgvOrder(t *testing.T) {
 	repo := initRepo(t, gitExe)
 	gitIn(t, gitExe, repo, "config", "filter.lfs.clean", "x")
 	gitIn(t, gitExe, repo, "config", "diff.My.Driver.textconv", "y")
+	gitIn(t, gitExe, repo, "config", "merge.evil.driver", "z")
 	req, err := Parse([]string{"-C", repo, "diff", "--stat", "--", "a.txt"})
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +99,8 @@ func TestArgvOrder(t *testing.T) {
 		"-C " + repo + " --no-pager --no-optional-locks ",
 		"-c core.fsmonitor=false", "-c core.hooksPath=/dev/null", "-c log.showSignature=false", "-c gpg.program=",
 		"-c filter.lfs.clean= -c filter.lfs.smudge= -c filter.lfs.process=",
-		"-c diff.My.Driver.textconv= -c diff.My.Driver.command=",
+		"-c diff.My.Driver.textconv= -c diff.My.Driver.command=", "-c log.diffMerges=separate",
+		"-c merge.evil.driver=",
 		" diff --no-ext-diff --no-textconv --ignore-submodules=all --stat -- a.txt",
 	} {
 		if !strings.Contains(joined, want) {
@@ -227,33 +238,82 @@ func TestPlantedConfigDoesNotRun(t *testing.T) {
 	}
 	for _, v := range vectors {
 		t.Run(v.name, func(t *testing.T) {
-			// 대조군: 같은 설정에서 평범한 git이 실제로 프로그램을 실행하는지.
-			controlRepo := initRepo(t, gitExe)
-			controlMarker := filepath.Join(t.TempDir(), "fired")
-			v.setup(t, controlRepo, controlMarker)
-			os.Remove(controlMarker) //nolint:errcheck // 준비 중의 git 실행(add 등)이 남긴 표시는 지운다
-			plain := exec.Command(gitExe, append([]string{"-C", controlRepo, "--no-pager"}, v.args...)...)
-			plain.Run() //nolint:errcheck
-			if !exists(controlMarker) {
-				t.Skipf("이 git(%s)에서는 평범한 git %v도 실행하지 않아 대조할 수 없음", gitVersion(gitExe), v.args)
-			}
+			runPlanted(t, gitExe, v.setup, v.args)
+		})
+	}
+}
 
+// TestPlantedMergeDriverDoesNotRun은 log.diffMerges=remerge로 평범한 -m·--diff-merges=on이 remerge diff가 되어
+// merge 드라이버(attributes 없이 merge.default로 고른 것 포함)를 실행하는 경로를 막는지 본다.
+// --remerge-diff·--diff-merges=r 자체는 Parse가 거부한다(TestParseRejects).
+func TestPlantedMergeDriverDoesNotRun(t *testing.T) {
+	gitExe := requireGit(t)
+	isolateConfig(t)
+	setup := func(t *testing.T, repo, marker string) {
+		t.Helper()
+		conflictedMerge(t, gitExe, repo)
+		gitIn(t, gitExe, repo, "config", "log.diffMerges", "remerge")
+		gitIn(t, gitExe, repo, "config", "merge.default", "evil")
+		gitIn(t, gitExe, repo, "config", "merge.evil.driver", "touch '"+marker+"'; true")
+	}
+	for _, args := range [][]string{{"log", "-1", "-p", "-m"}, {"show", "-m", "HEAD"}, {"log", "-1", "-p", "--diff-merges=on"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			runPlanted(t, gitExe, setup, args)
+		})
+	}
+}
+
+// TestPlantedManViewerDoesNotRun은 저장소 설정의 man viewer가 --help로 실행되던 경로를 막는지 본다.
+func TestPlantedManViewerDoesNotRun(t *testing.T) {
+	gitExe := requireGit(t)
+	isolateConfig(t)
+	for _, sub := range []string{"ls-files", "rev-parse"} {
+		t.Run(sub, func(t *testing.T) {
 			repo := initRepo(t, gitExe)
-			marker := filepath.Join(t.TempDir(), "fired")
-			v.setup(t, repo, marker)
-			os.Remove(marker) //nolint:errcheck
-			req, err := Parse(append([]string{"-C", repo}, v.args...))
-			if err != nil {
-				t.Fatal(err)
+			marker := filepath.Join(plainDir(t), "fired")
+			gitIn(t, gitExe, repo, "config", "help.format", "man")
+			gitIn(t, gitExe, repo, "config", "man.viewer", "evil")
+			gitIn(t, gitExe, repo, "config", "man.evil.cmd", "touch '"+marker+"'; true")
+			plain := exec.Command(gitExe, "-C", repo, "--no-pager", sub, "--help")
+			plain.Run() //nolint:errcheck
+			if !exists(marker) {
+				t.Skipf("이 git(%s)에서는 평범한 git %s --help도 실행하지 않아 대조할 수 없음", gitVersion(gitExe), sub)
 			}
-			var out, errOut bytes.Buffer
-			if _, err := Run(context.Background(), gitExe, req, &out, &errOut); err != nil {
-				t.Fatalf("Run: %v (stderr %s)", err, errOut.String())
-			}
-			if exists(marker) {
-				t.Fatalf("safegit이 저장소 설정의 프로그램을 실행함 (stderr %s)", errOut.String())
+			if _, err := Parse([]string{"-C", repo, sub, "--help"}); !errors.Is(err, ErrUsage) {
+				t.Fatalf("Parse(%s --help) = %v, 사용법 오류여야 함", sub, err)
 			}
 		})
+	}
+}
+
+// runPlanted는 같은 설정에서 평범한 git은 프로그램을 실행하고(대조군, 아니면 건너뜀) safegit은 실행하지 않는지 본다.
+func runPlanted(t *testing.T, gitExe string, setup func(t *testing.T, repo, marker string), args []string) {
+	t.Helper()
+	// 대조군: 같은 설정에서 평범한 git이 실제로 프로그램을 실행하는지.
+	controlRepo := initRepo(t, gitExe)
+	controlMarker := filepath.Join(t.TempDir(), "fired")
+	setup(t, controlRepo, controlMarker)
+	os.Remove(controlMarker) //nolint:errcheck // 준비 중의 git 실행(add 등)이 남긴 표시는 지운다
+	plain := exec.Command(gitExe, append([]string{"-C", controlRepo, "--no-pager"}, args...)...)
+	plain.Run() //nolint:errcheck
+	if !exists(controlMarker) {
+		t.Skipf("이 git(%s)에서는 평범한 git %v도 실행하지 않아 대조할 수 없음", gitVersion(gitExe), args)
+	}
+
+	repo := initRepo(t, gitExe)
+	marker := filepath.Join(t.TempDir(), "fired")
+	setup(t, repo, marker)
+	os.Remove(marker) //nolint:errcheck
+	req, err := Parse(append([]string{"-C", repo}, args...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if _, err := Run(context.Background(), gitExe, req, &out, &errOut); err != nil {
+		t.Fatalf("Run: %v (stderr %s)", err, errOut.String())
+	}
+	if exists(marker) {
+		t.Fatalf("safegit이 저장소 설정의 프로그램을 실행함 (stderr %s)", errOut.String())
 	}
 }
 
@@ -343,6 +403,30 @@ func initRepo(t *testing.T, gitExe string) string {
 	gitIn(t, gitExe, repo, "add", ".")
 	gitIn(t, gitExe, repo, "commit", "-q", "-m", "init")
 	return repo
+}
+
+// conflictedMerge는 a.txt가 충돌했다가 손으로 푼 merge 커밋을 HEAD로 만든다(remerge diff가 merge를 다시 함).
+func conflictedMerge(t *testing.T, gitExe, repo string) {
+	t.Helper()
+	write := func(body string) {
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noFilter := []string{"-c", "filter.evil.clean=", "-c", "filter.evil.process=", "-c", "filter.evil.smudge="}
+	g := func(args ...string) { gitIn(t, gitExe, repo, append(noFilter, args...)...) }
+	g("checkout", "-q", "-b", "side")
+	write("side\n")
+	g("commit", "-q", "-am", "side")
+	g("checkout", "-q", "main")
+	write("main\n")
+	g("commit", "-q", "-am", "main")
+	cmd := exec.Command(gitExe, append(append([]string{"-C", repo}, noFilter...), "merge", "-q", "side")...)
+	if err := cmd.Run(); err == nil {
+		t.Fatal("merge가 충돌하지 않음")
+	}
+	write("resolved\n")
+	g("commit", "-q", "-am", "merge")
 }
 
 func commitChange(t *testing.T, gitExe, repo string) {

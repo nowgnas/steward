@@ -10,8 +10,8 @@ import (
 )
 
 // runGit은 `steward git [-C <dir>]... <status|diff|log|show|ls-files|rev-parse> [인자...]`다.
-// 저장소 설정이 정한 외부 프로그램(fsmonitor·외부 diff·textconv·filter·gpg.program·pager·훅·원격 helper)을
-// 끈 채로 git 조회를 실행하고 git의 종료 코드를 그대로 돌려준다.
+// 저장소 설정이 정한 외부 프로그램(fsmonitor·외부 diff·textconv·filter·merge 드라이버·gpg.program·pager·
+// man viewer·훅·원격 helper)을 끈 채로 git 조회를 실행하고 git의 종료 코드를 그대로 돌려준다.
 func (a app) runGit(args []string) int {
 	req, err := safegit.Parse(args)
 	if err != nil {

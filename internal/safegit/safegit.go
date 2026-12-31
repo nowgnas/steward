@@ -2,14 +2,14 @@
 //
 // 워커는 worktree·공통 git 디렉터리의 설정(.git/config, config.worktree, info/attributes)을 바꿀 수 있다.
 // 평범한 `git status`·`git diff`·`git log`도 그 설정에 따라 core.fsmonitor, diff.external, textconv·
-// clean/smudge/process filter, gpg.program, pager, 훅, 부분 클론의 지연 가져오기(원격 helper)를 실행할 수
-// 있으므로, 관리 세션은 이 패키지가 조립한 명령으로만 git을 조회한다.
+// clean/smudge/process filter, merge 드라이버(remerge diff), gpg.program, pager, man viewer(--help), 훅,
+// 부분 클론의 지연 가져오기(원격 helper)를 실행할 수 있으므로, 관리 세션은 이 패키지가 조립한 명령으로만 git을 조회한다.
 //
 // 막는 방법은 세 가지다.
 //   - 명령줄 -c(저장소 설정보다 우선)로 프로그램 설정을 끈다. 이름이 정해진 설정은 고정 값으로,
-//     이름을 워커가 정하는 드라이버(filter.<이름>.*, diff.<이름>.*)는 실행 직전에 설정을 읽어 빈 값으로 덮는다.
+//     이름을 워커가 정하는 드라이버(filter.<이름>.*, diff.<이름>.*, merge.<이름>.*)는 실행 직전에 설정을 읽어 빈 값으로 덮는다.
 //   - 하위 명령 바로 뒤에 --no-ext-diff·--no-textconv·--no-show-signature 등을 붙이고, 이를 되돌리는
-//     사용자 옵션은 거부한다.
+//     사용자 옵션과 프로그램을 부르는 옵션(--help, --remerge-diff 등)은 거부한다.
 //   - 환경 변수로 pager·외부 diff·원격 전송(지연 가져오기 포함)을 끈다.
 package safegit
 
@@ -116,6 +116,19 @@ func checkArgs(sub string, args []string) error {
 		case abbrevOf(name, "--submodule", "--sub"), abbrevOf(name, "--ignore-submodules", "--ignore-su"),
 			abbrevOf(name, "--recurse-submodules", "--rec"):
 			return usageErr("서브모듈 안의 설정으로 프로그램을 실행할 수 있는 %s는 받지 않습니다", name)
+		case a == "-h", abbrevOf(name, "--help", "--he"), abbrevOf(name, "--help-all", "--help"):
+			// 하위 명령 바로 뒤의 --help는 git help가 되어 저장소 설정의 help.format·man.<도구>.cmd·path를 실행한다.
+			return usageErr("도움말(%s)은 저장소 설정의 man·웹 브라우저 프로그램을 실행할 수 있어 받지 않습니다", name)
+		case abbrevOf(name, "--remerge-diff", "--remer"):
+			return usageErr("merge 드라이버 프로그램을 실행하는 %s는 받지 않습니다", name)
+		case abbrevOf(name, "--diff-merges", "--diff-m"):
+			if !hasValue {
+				return usageErr("--diff-merges는 --diff-merges=<형식>으로 쓰세요")
+			}
+			if !safeDiffMerges[value] {
+				return usageErr("--diff-merges는 %s만 받습니다(remerge는 merge 드라이버 프로그램을 실행): %s",
+					strings.Join(safeDiffMergesNames, ", "), value)
+			}
 		}
 		switch sub {
 		case "status":
@@ -138,6 +151,18 @@ func checkArgs(sub string, args []string) error {
 	}
 	return nil
 }
+
+// safeDiffMergesNames는 받는 --diff-merges 값이다. remerge(r)는 merge를 다시 해 저장소 설정의 merge 드라이버를
+// 실행한다. on(m)은 log.diffMerges를 따르는데 fixedConfig가 separate로 고정한다. 새 값은 확인 전까지 받지 않는다.
+var safeDiffMergesNames = []string{"off", "none", "on", "m", "first-parent", "1", "separate", "combined", "c", "dense-combined", "cc"}
+
+var safeDiffMerges = func() map[string]bool {
+	m := map[string]bool{}
+	for _, v := range safeDiffMergesNames {
+		m[v] = true
+	}
+	return m
+}()
 
 // builtinFormats는 git 기본 형식 이름이다. 그 밖의 %가 없는 이름은 저장소 설정의 pretty.<이름> 별칭으로
 // 읽혀 서명 자리표시자(%G)를 숨길 수 있다. 기본 이름과 같은 별칭은 git이 무시한다.
@@ -186,7 +211,8 @@ var fixedConfig = []string{
 	"core.hooksPath=/dev/null",
 	"diff.external=",
 	"log.showSignature=false",
-	"format.pretty=medium", // 설정의 기본 형식이 %G나 별칭이면 서명 확인이 실행된다
+	"format.pretty=medium",    // 설정의 기본 형식이 %G나 별칭이면 서명 확인이 실행된다
+	"log.diffMerges=separate", // remerge면 -m·--diff-merges=on이 merge 드라이버를 실행한다
 	"gpg.program=",
 	"gpg.openpgp.program=",
 	"gpg.x509.program=",
@@ -213,14 +239,15 @@ func forcedArgs(sub string) []string {
 var driverKeys = map[string][]string{
 	"filter": {"clean", "smudge", "process"},
 	"diff":   {"textconv", "command"},
+	"merge":  {"driver"},
 }
 
-// DriverOverrides는 dirs(-C 순서)에서 git이 읽는 설정의 filter·diff 드라이버를 찾아 프로그램 값을 비우는
+// DriverOverrides는 dirs(-C 순서)에서 git이 읽는 설정의 filter·diff·merge 드라이버를 찾아 프로그램 값을 비우는
 // `-c` 인자를 돌려준다. 설정 읽기는 프로그램을 실행하지 않는다(include는 파일만 읽음).
 // 드라이버 이름에 = 나 줄바꿈이 있으면 -c로 덮을 수 없어 오류로 멈춘다.
 func DriverOverrides(ctx context.Context, gitExe string, dirs []string, env []string) ([]string, error) {
 	args := dirArgs(dirs)
-	args = append(args, "--no-pager", "config", "-z", "--get-regexp", `^(filter|diff)\.`)
+	args = append(args, "--no-pager", "config", "-z", "--get-regexp", `^(filter|diff|merge)\.`)
 	cmd := exec.CommandContext(ctx, gitExe, args...)
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer

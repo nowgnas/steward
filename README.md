@@ -44,7 +44,7 @@ flowchart TD
 | `steward status` | 단일 터미널 대시보드(`--watch`), 한 줄 요약(`--compact`), 기계용 스냅샷(`--json`) |
 | `steward repos` | 최근 작업한 저장소 목록. 관리 세션이 새 작업의 저장소를 고르게 할 때 후보로 씀 |
 | `steward project list\|doctor\|launch-args` | 사용자가 설정 `projects`에 등록한 프로젝트 표시, 관리 세션이 경로를 읽고 쓸 때 막는 계층(steward 정책·CLI 작업 폴더·경로 오류) 진단, `steward-open`이 관리 세션 CLI에 더할 작업 폴더 출력 |
-| `steward git` | 저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·gpg.program·pager·훅·원격 helper)을 끈 채로 git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`). 관리 세션의 git 조회 경로 |
+| `steward git` | 저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·merge 드라이버·gpg.program·pager·man viewer·훅·원격 helper)을 끈 채로 git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`). 관리 세션의 git 조회 경로 |
 | 이벤트 로그 | 워커·한도·리뷰 게이트 이벤트를 상태 폴더의 `events.jsonl`에 자동 기록(메타데이터만) |
 | Slack 알림(선택) | 워커가 완료·사람 리뷰·막힘으로 바뀌면 알림(에이전트 리뷰는 알리지 않음). 기본 꺼짐, `notify.allowedRepos`에 맞는 저장소만 |
 
@@ -675,11 +675,11 @@ steward git show --stat HEAD
 
 - **받는 형태:** `steward git [-C <경로>]... <하위 명령> [인자...]`. 하위 명령은 `status`, `diff`, `log`, `show`, `ls-files`, `rev-parse`입니다. 하위 명령 앞에는 `-C`만 받습니다(`-c`, `--git-dir`, `--work-tree`, `--exec-path`, `--no-pager` 등은 사용법 오류).
 - **끄는 것:**
-  - 명령줄 `-c`(저장소·전역 설정보다 우선): `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `diff.external=`, `log.showSignature=false`, `format.pretty=medium`, `gpg.program=`·`gpg.{openpgp,x509,ssh}.program=`, `status.submoduleSummary=false`, `diff.submodule=short`, `submodule.recurse=false`
-  - 이름을 저장소 설정이 정하는 드라이버: 실행 직전에 `git config --get-regexp`로 `filter.<이름>.*`·`diff.<이름>.*`를 읽어 `clean`·`smudge`·`process`·`textconv`·`command`를 빈 값으로 덮습니다(빈 프로그램은 git이 실행하지 않거나 오류로 멈춤). 이름에 `=`·줄바꿈이 있으면 덮을 수 없어 실행하지 않습니다.
+  - 명령줄 `-c`(저장소·전역 설정보다 우선): `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `diff.external=`, `log.showSignature=false`, `format.pretty=medium`, `log.diffMerges=separate`(저장소 설정이 `remerge`면 `-m`·`--diff-merges=on`이 merge 드라이버를 실행), `gpg.program=`·`gpg.{openpgp,x509,ssh}.program=`, `status.submoduleSummary=false`, `diff.submodule=short`, `submodule.recurse=false`
+  - 이름을 저장소 설정이 정하는 드라이버: 실행 직전에 `git config --get-regexp`로 `filter.<이름>.*`·`diff.<이름>.*`·`merge.<이름>.*`를 읽어 `clean`·`smudge`·`process`·`textconv`·`command`·`driver`를 빈 값으로 덮습니다(빈 프로그램은 git이 실행하지 않거나 오류로 멈춤). 이름에 `=`·줄바꿈이 있으면 덮을 수 없어 실행하지 않습니다.
   - 하위 명령 바로 뒤 옵션: `diff`는 `--no-ext-diff --no-textconv --ignore-submodules=all`, `log`·`show`는 `--no-ext-diff --no-textconv --no-show-signature`, `status`는 `--ignore-submodules=all`
   - 전역 옵션·환경: `--no-pager`, `--no-optional-locks`(인덱스를 쓰지 않아 `post-index-change` 훅도 없음), `GIT_ALLOW_PROTOCOL=`(빈 값, 모든 원격 전송 거부)·`GIT_NO_LAZY_FETCH=1`(부분 클론의 빠진 객체를 원격·`ext::` 명령으로 가져오지 않음). `GIT_DIR`·`GIT_EXTERNAL_DIFF`·`GIT_PAGER`·`GIT_SSH_COMMAND` 등은 뺍니다.
-- **거부하는 인자(사용법 오류 2):** 위 옵션을 되돌리는 `--ext-diff`·`--textconv`·`--show-signature`(약어 포함), 서브모듈 안으로 들어가는 `--submodule`·`--ignore-submodules`·`--recurse-submodules`, 파일에 쓰는 `--output`, `status -v`(textconv를 실행하는데 끄는 옵션이 없음. 내용은 `steward git diff`로), 서명 자리표시자(`%G…`)가 든 `--format`·`--pretty`, 기본 이름(`oneline` 등)이 아니고 `%`도 없는 형식(저장소 설정의 `pretty.<이름>` 별칭), `--end-of-options`. `--` 뒤는 경로라 검사하지 않습니다.
+- **거부하는 인자(사용법 오류 2):** 위 옵션을 되돌리는 `--ext-diff`·`--textconv`·`--show-signature`(약어 포함), 서브모듈 안으로 들어가는 `--submodule`·`--ignore-submodules`·`--recurse-submodules`, 파일에 쓰는 `--output`, `status -v`(textconv를 실행하는데 끄는 옵션이 없음. 내용은 `steward git diff`로), 서명 자리표시자(`%G…`)가 든 `--format`·`--pretty`, 기본 이름(`oneline` 등)이 아니고 `%`도 없는 형식(저장소 설정의 `pretty.<이름>` 별칭), `--end-of-options`, 도움말 `--help`·`-h`·`--help-all`(약어 포함. `git help`가 되어 저장소 설정의 `help.format`·`man.<도구>.cmd`를 실행), merge를 다시 해 merge 드라이버를 실행하는 `--remerge-diff`·`--diff-merges=remerge`(`r`). `--diff-merges`는 `--diff-merges=<형식>`으로 쓰고 `off`·`none`·`on`·`m`·`first-parent`·`1`·`separate`·`combined`·`c`·`dense-combined`·`cc`만 받습니다. `--` 뒤는 경로라 검사하지 않습니다.
 - **종료 코드:** git의 값을 그대로 돌려줍니다(`diff --exit-code`의 1 등). 사용법 오류는 2, 설정을 읽지 못하는 등 실행 전 오류는 1입니다. stdin은 넘기지 않습니다.
 - **git 실행 파일:** PATH의 `git`을 쓰되, 상태 폴더·`worktreeDir`·`allowedWritePaths`·`-C` 대상 아래에 있으면 쓰지 않습니다.
 - `steward wt list`·`wt clean`·`steward status`가 worktree 변경 여부를 볼 때 쓰는 `git status`도 같은 방법으로 외부 프로그램을 끄고, 서브모듈은 보지 않습니다(`--ignore-submodules=all`). 서브모듈을 보면 git이 서브모듈마다 자식 `git status`를 띄우고, 그 자식은 서브모듈 자신의 설정에 있는 filter를 실행할 수 있기 때문입니다. 서브모듈 상태는 서브모듈 안에서 git을 실행하지 않고 HEAD와 index의 gitlink(둘의 합집합)와 파일만 읽어 판단합니다: 체크아웃되지 않은(빈) 서브모듈은 넘어가고, 체크아웃된 서브모듈이 있거나 gitlink의 추가·삭제(`git rm --cached` 포함)·변경·충돌이 스테이징돼 있으면 작업 트리가 깨끗한지 확인할 수 없으므로 `wt clean`은 건너뛰고 사유를 남깁니다(`git worktree remove`도 체크아웃된 서브모듈이 있으면 `--force` 없이는 거부합니다). `wt list`는 이런 worktree를 "변경 있음"으로 표시합니다.
