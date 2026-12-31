@@ -188,3 +188,93 @@ func TestReviewDismissRejectsClosedByDone(t *testing.T) {
 		t.Fatalf("done으로 닫힌 판정 dismiss: %d %q", code, stderr)
 	}
 }
+
+// TestReviewGateSurvivesEventRotation은 이슈 #111: 불통과 판정 뒤 events.jsonl이 1MB 회전을 여러 번 해도(한 세대만
+// 남음) 활성 워커의 게이트가 Attention에 남고, review dismiss가 그 판정을 찾아 닫으며, 닫은 결정도 다시 회전한 뒤 남는지 본다.
+func TestReviewGateSurvivesEventRotation(t *testing.T) {
+	workerEnv(t)
+	dir := os.Getenv("STEWARD_STATE_DIR")
+	if code, _, stderr := runAt(fixedNow, "worker", "add", "job", "--cli", "claude"); code != exitOK {
+		t.Fatalf("worker add: %d %s", code, stderr)
+	}
+	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus")
+	if code, _, _ := runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet"); code != exitCheckFail {
+		t.Fatalf("불통과여야 함: %d", code)
+	}
+	// 다른 작업의 이벤트가 1MB를 넘게 쌓인 뒤 새 이벤트가 남으면 한 번 돌아간다.
+	line := `{"version":1,"at":"2026-12-21T05:00:00Z","type":"worker_updated","slug":"other","status":"running"}` + "\n"
+	filler := []byte(strings.Repeat(line, (1<<20)/len(line)+1))
+	at := fixedNow
+	rotate := func() {
+		t.Helper()
+		f, err := os.OpenFile(filepath.Join(dir, "events.jsonl"), os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(filler); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		at = at.Add(time.Minute)
+		if code, _, stderr := runAt(at, "review", "record", "--slug", "other", "--cli", "claude", "--model", "opus"); code != exitOK {
+			t.Fatalf("record: %d %s", code, stderr)
+		}
+	}
+	hasVerdict := func() bool {
+		evs, err := state.Open(dir).ListEvents(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range evs {
+			if e.Type == state.EventReviewFailed && e.Slug == "job" {
+				return true
+			}
+		}
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		rotate()
+	}
+	if hasVerdict() {
+		t.Fatal("테스트 전제: 판정이 events.jsonl·.1에서 지워졌어야 함")
+	}
+	if att, closed := statusGates(t, at); strings.Join(att, ",") != "job" || closed["job"] != "|" {
+		t.Fatalf("회전 뒤 활성 워커의 불통과는 열려 있어야 함: attention=%v gates=%v", att, closed)
+	}
+	if code, _, stderr := runAt(at, "review", "dismiss", "--slug", "job", "--reason", "사람이 직접 리뷰"); code != exitOK {
+		t.Fatalf("회전 뒤 dismiss: %d %q", code, stderr)
+	}
+	for i := 0; i < 3; i++ {
+		rotate()
+	}
+	att, closed := statusGates(t, at)
+	if len(att) != 0 || closed["job"] != "dismissed|사람이 직접 리뷰" {
+		t.Fatalf("회전 뒤에도 dismiss가 남아야 함: attention=%v gates=%v", att, closed)
+	}
+	if code, _, stderr := runAt(at, "review", "dismiss", "--slug", "job", "--reason", "다른 사유"); code != exitError || !strings.Contains(stderr, "이미 닫혀") {
+		t.Fatalf("두 번째 dismiss: %d %q", code, stderr)
+	}
+}
+
+// TestReviewDismissHistoryUnreadable은 Codex 리뷰(#111): review-gates.json을 읽지 못하면 '판정 없음'으로 처리하지 않고
+// 확인할 수 없다며 실패하고, dismiss 이벤트도 남기지 않는지 본다.
+func TestReviewDismissHistoryUnreadable(t *testing.T) {
+	workerEnv(t)
+	dir := os.Getenv("STEWARD_STATE_DIR")
+	if err := os.WriteFile(filepath.Join(dir, "review-gates.json"), []byte(`{"version":1,"events":[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runAt(fixedNow, "review", "dismiss", "--slug", "job", "--reason", "사람이 직접 리뷰")
+	if code != exitError || !strings.Contains(stderr, "확인할 수 없어") || strings.Contains(stderr, "판정이 없습니다") {
+		t.Fatalf("dismiss: %d %q", code, stderr)
+	}
+	evs, err := state.Open(dir).ListEvents(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evs {
+		if e.Type == state.EventReviewDismissed {
+			t.Fatalf("dismiss 이벤트를 남김: %+v", e)
+		}
+	}
+}

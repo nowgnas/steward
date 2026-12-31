@@ -254,6 +254,8 @@ func attentionLabel(kind string) (string, string) {
 		return "✖ blocked", colorRed
 	case AttentionReviewGate:
 		return "✖ review gate", colorRed
+	case AttentionGateUnknown:
+		return "✖ review gate unknown", colorRed
 	case AttentionProcessGone:
 		return "✖ process gone", colorRed
 	case AttentionStale:
