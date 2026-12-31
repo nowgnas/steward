@@ -372,35 +372,55 @@ func TestRunsCommand(t *testing.T) {
 
 func TestRunError(t *testing.T) {
 	exit := errors.New("exit status 1")
+	ok := ResultMessage{Subtype: "success", Text: "done"}
 	tests := []struct {
 		name          string
 		runErr, ctx   error
-		result        string
+		res           ResultMessage
 		wantErr       bool
 		wantSubstring string
 	}{
-		{"정상 종료", nil, nil, "success", false, ""},
-		{"최대 턴 도달 비0 종료는 측정 정상", exit, nil, ResultMaxTurns, false, ""},
-		{"실행 중 오류", exit, nil, "error_during_execution", true, "error_during_execution"},
-		{"result 없이 비0 종료", exit, nil, "", true, "exit status 1"},
-		{"시간 초과는 최대 턴이어도 오류", exit, context.DeadlineExceeded, ResultMaxTurns, true, "시간 초과"},
-		{"0 종료인데 result 없음", nil, nil, "", true, "result"},
+		{"정상 종료", nil, nil, ok, false, ""},
+		{"최대 턴 도달 비0 종료는 측정 정상", exit, nil, ResultMessage{Subtype: ResultMaxTurns}, false, ""},
+		{"최대 턴 도달은 is_error여도 측정 정상", exit, nil, ResultMessage{Subtype: ResultMaxTurns, IsError: true}, false, ""},
+		{"0 종료인데 최대 턴은 오류", nil, nil, ResultMessage{Subtype: ResultMaxTurns}, true, "error_max_turns"},
+		{"실행 중 오류", exit, nil, ResultMessage{Subtype: "error_during_execution"}, true, "error_during_execution"},
+		{"비0 종료면 result success여도 오류", exit, nil, ok, true, "exit status 1"},
+		{"result 없이 비0 종료", exit, nil, ResultMessage{}, true, "exit status 1"},
+		{"시간 초과는 최대 턴이어도 오류", exit, context.DeadlineExceeded, ResultMessage{Subtype: ResultMaxTurns}, true, "시간 초과"},
+		{"0 종료인데 result 없음", nil, nil, ResultMessage{}, true, "result"},
+		{"0 종료·success지만 is_error(인증 실패)는 오류", nil, nil,
+			ResultMessage{Subtype: "success", IsError: true, Text: "Invalid API key · Please run /login\nmore"}, true, "is_error Invalid API key · Please run /login"},
+		{"is_error 비0 종료는 답변 첫 줄을 붙임", exit, nil, ResultMessage{Subtype: "success", IsError: true, Text: "Not logged in"}, true, "Not logged in"},
 	}
 	for _, tc := range tests {
-		got := RunError(tc.runErr, tc.ctx, tc.result, "stderr line\n")
+		got := RunError(tc.runErr, tc.ctx, tc.res, "stderr line\n")
 		if (got != "") != tc.wantErr || !strings.Contains(got, tc.wantSubstring) {
 			t.Errorf("%s: RunError = %q", tc.name, got)
+		}
+		if strings.Contains(got, "more") {
+			t.Errorf("%s: 답변은 첫 줄만 붙여야 함: %q", tc.name, got)
 		}
 	}
 }
 
-func TestResultSubtype(t *testing.T) {
-	stream := `{"type":"system","subtype":"init"}` + "\n" + `{"type":"result","subtype":"error_max_turns"}` + "\n"
-	if got, err := ResultSubtype(strings.NewReader(stream)); err != nil || got != ResultMaxTurns {
-		t.Fatalf("ResultSubtype = %q %v", got, err)
+func TestLastResult(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"type":"system","subtype":"init"}`,
+		`{"type":"result","subtype":"success","is_error":false,"result":"first"}`,
+		`{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}`,
+	}, "\n")
+	got, err := LastResult(strings.NewReader(stream))
+	want := ResultMessage{Subtype: "success", IsError: true, Text: "Invalid API key · Please run /login"}
+	if err != nil || got != want {
+		t.Fatalf("LastResult = %+v %v", got, err)
 	}
-	if got, err := ResultSubtype(strings.NewReader(`{"type":"assistant"}`)); err != nil || got != "" {
-		t.Fatalf("result 없음 = %q %v", got, err)
+	got, err = LastResult(strings.NewReader(`{"type":"result","subtype":"error_max_turns"}`))
+	if err != nil || got != (ResultMessage{Subtype: ResultMaxTurns}) {
+		t.Fatalf("is_error·result 없음 = %+v %v", got, err)
+	}
+	if got, err := LastResult(strings.NewReader(`{"type":"assistant"}`)); err != nil || got != (ResultMessage{}) {
+		t.Fatalf("result 없음 = %+v %v", got, err)
 	}
 }
 

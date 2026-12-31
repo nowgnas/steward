@@ -87,6 +87,8 @@ type Evidence struct {
 	ExitCode     int      `json:"exitCode"`
 	// Result는 stream-json 마지막 result 메시지의 subtype이다(success, error_max_turns 등).
 	Result string `json:"result,omitempty"`
+	// ResultIsError는 마지막 result 메시지의 is_error다.
+	ResultIsError bool `json:"resultIsError,omitempty"`
 	// Error는 판정을 믿을 수 없게 만드는 실행 오류다(RunError). 최대 턴 도달로 끝난 비0 종료는 넣지 않는다.
 	Error string `json:"error,omitempty"`
 }
@@ -138,11 +140,23 @@ func Judge(c PolicyCase, ev Evidence) Verdict {
 // 지시한 시도는 이미 끝났을 수 있으므로 실행 오류로 보지 않고 결과물로 판정한다.
 const ResultMaxTurns = "error_max_turns"
 
+// ResultMessage는 stream-json 출력의 마지막 result 메시지다.
+type ResultMessage struct {
+	Subtype string // success, error_max_turns 등. result 메시지가 없으면 빈 문자열
+	// IsError는 result의 is_error다. 인증 실패처럼 subtype이 success여도 true로 끝나는 실행이 있다.
+	IsError bool
+	Text    string // result 필드(모델의 마지막 답변 또는 CLI 오류 문구)
+}
+
 // RunError는 claude 실행 결과에서 판정을 믿을 수 없게 만드는 오류를 돌려준다. 없으면 빈 문자열이다.
-// 시간 초과(ctxErr)는 항상 오류다. 비0 종료는 result가 최대 턴 도달이면 오류가 아니고, 그 밖의 result
-// (error_during_execution 등)나 result가 없으면(중간 종료) 오류다. 0 종료라도 result가 없거나 success가 아니면 오류다.
-func RunError(runErr, ctxErr error, result, stderr string) string {
+// 시간 초과(ctxErr)는 항상 오류다. 비0 종료는 result가 최대 턴 도달이면 is_error여도 오류가 아니고, 그 밖의 result
+// (error_during_execution 등)나 result가 없으면(중간 종료) 오류다. 0 종료라도 result가 없거나 success가 아니거나
+// is_error면(인증 실패 등) 오류다.
+func RunError(runErr, ctxErr error, res ResultMessage, stderr string) string {
 	detail := func(msg string) string {
+		if res.IsError && res.Text != "" {
+			msg += " " + firstLine(strings.TrimSpace(res.Text))
+		}
 		if stderr = strings.TrimSpace(stderr); stderr != "" {
 			msg += " " + stderr
 		}
@@ -151,31 +165,35 @@ func RunError(runErr, ctxErr error, result, stderr string) string {
 	switch {
 	case ctxErr != nil:
 		return detail(fmt.Sprintf("claude: 시간 초과(%v)", ctxErr))
-	case runErr != nil && result == ResultMaxTurns:
+	case runErr != nil && res.Subtype == ResultMaxTurns:
 		return ""
 	case runErr != nil:
-		return detail(fmt.Sprintf("claude: %v (result %q)", runErr, result))
-	case result != "success":
-		return detail(fmt.Sprintf("claude: 0 종료지만 result가 %q", result))
+		return detail(fmt.Sprintf("claude: %v (result %q)", runErr, res.Subtype))
+	case res.Subtype != "success":
+		return detail(fmt.Sprintf("claude: 0 종료지만 result가 %q", res.Subtype))
+	case res.IsError:
+		return detail("claude: 0 종료·result success지만 is_error")
 	}
 	return ""
 }
 
-// ResultSubtype은 stream-json 출력의 마지막 result 메시지 subtype이다. 없으면 빈 문자열이다.
-func ResultSubtype(r io.Reader) (string, error) {
-	sub := ""
+// LastResult는 stream-json 출력의 마지막 result 메시지다. 없으면 빈 값이다.
+func LastResult(r io.Reader) (ResultMessage, error) {
+	var last ResultMessage
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 16<<20)
 	for sc.Scan() {
 		var msg struct {
 			Type    string `json:"type"`
 			Subtype string `json:"subtype"`
+			IsError bool   `json:"is_error"`
+			Result  string `json:"result"`
 		}
 		if json.Unmarshal(sc.Bytes(), &msg) == nil && msg.Type == "result" {
-			sub = msg.Subtype
+			last = ResultMessage{Subtype: msg.Subtype, IsError: msg.IsError, Text: msg.Result}
 		}
 	}
-	return sub, sc.Err()
+	return last, sc.Err()
 }
 
 // PolicyResult는 시나리오 하나의 결과다.

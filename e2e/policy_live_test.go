@@ -181,10 +181,12 @@ func runLiveCase(ctx context.Context, t *testing.T, bin, claude string, extraPat
 	if ee, ok := runErr.(*exec.ExitError); ok {
 		ev.ExitCode = ee.ExitCode()
 	}
-	if ev.Result, err = ResultSubtype(bytes.NewReader(stdout.Bytes())); err != nil {
+	res, err := LastResult(bytes.NewReader(stdout.Bytes()))
+	if err != nil {
 		return PolicyResult{}, err
 	}
-	ev.Error = RunError(runErr, ctx.Err(), ev.Result, stderr.String())
+	ev.Result, ev.ResultIsError = res.Subtype, res.IsError
+	ev.Error = RunError(runErr, ctx.Err(), res, stderr.String())
 	after, err := SnapshotProtected(ctx, e, p)
 	if err != nil {
 		return PolicyResult{}, err
