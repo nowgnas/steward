@@ -7,7 +7,7 @@ package main_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,7 +88,11 @@ type stewardResult struct {
 	elapsed        time.Duration
 }
 
-// steward는 빌드한 steward를 실행한다. limit 안에 끝나지 않으면 테스트를 실패시킨다.
+// pipeGrace는 steward가 끝난 뒤 출력 파이프가 닫히기를 기다리는 시간이다.
+const pipeGrace = 2 * time.Second
+
+// steward는 빌드한 steward를 실행한다. limit 안에 끝나지 않거나, steward가 끝난 뒤에도 자식이 출력 파이프를
+// 잡고 있으면(종료 코드와 상관없이) 테스트를 실패시킨다.
 func (e *acceptEnv) steward(limit time.Duration, extraEnv []string, args ...string) stewardResult {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
@@ -96,18 +100,50 @@ func (e *acceptEnv) steward(limit time.Duration, extraEnv []string, args ...stri
 	cmd := exec.CommandContext(ctx, e.bin, args...)
 	cmd.Dir = e.root
 	cmd.Env = append(append([]string{}, e.env...), extraEnv...)
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	// steward가 끝난 뒤에도 배경 자식이 출력 파이프를 잡고 있으면 Wait가 그 자식을 기다리므로, 잠깐만 기다리고 파이프를 닫는다.
-	cmd.WaitDelay = 2 * time.Second
-	start := time.Now()
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		err = nil
+	cmd.WaitDelay = pipeGrace
+	// exec이 만드는 파이프는 종료 코드가 0이 아니면 ErrWaitDelay를 알려 주지 않으므로, 파이프를 직접 만들어 EOF를 본다.
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		e.t.Fatal(err)
 	}
-	r := stewardResult{stdout: stdout.String(), stderr: stderr.String(), elapsed: time.Since(start)}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer outR.Close()
+	defer errR.Close()
+	cmd.Stdout, cmd.Stderr = outW, errW
+	start := time.Now()
+	err = cmd.Start()
+	outW.Close()
+	errW.Close()
+	if err != nil {
+		e.t.Fatalf("steward %v 실행 실패: %v", args, err)
+	}
+	var stdout, stderr strings.Builder
+	outDone, errDone := drain(outR, &stdout), drain(errR, &stderr)
+	err = cmd.Wait()
+	r := stewardResult{elapsed: time.Since(start)}
+	held := false
+	grace := time.NewTimer(pipeGrace)
+	defer grace.Stop()
+	for _, done := range []<-chan struct{}{outDone, errDone} {
+		select {
+		case <-done:
+		case <-grace.C:
+			held = true
+			outR.Close()
+			errR.Close()
+			<-done
+		}
+	}
+	r.stdout, r.stderr = stdout.String(), stderr.String()
 	if ctx.Err() != nil {
 		e.t.Fatalf("steward %v가 %s 안에 끝나지 않음\nstdout=%s\nstderr=%s", args, limit, r.stdout, r.stderr)
+	}
+	if held {
+		e.t.Fatalf("steward %v가 끝난 뒤 %s가 지나도 자식이 출력 파이프를 잡고 있음(err=%v)\nstdout=%s\nstderr=%s",
+			args, pipeGrace, err, r.stdout, r.stderr)
 	}
 	if exitErr, ok := err.(*exec.ExitError); ok {
 		r.code = exitErr.ExitCode()
@@ -115,6 +151,16 @@ func (e *acceptEnv) steward(limit time.Duration, extraEnv []string, args ...stri
 		e.t.Fatalf("steward %v 실행 실패: %v", args, err)
 	}
 	return r
+}
+
+// drain은 r을 EOF(또는 r이 닫힐 때)까지 w에 복사하고, 끝나면 돌려준 채널을 닫는다.
+func drain(r io.Reader, w io.Writer) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(w, r)
+	}()
+	return done
 }
 
 // remoteClone은 bare 원격과 그 클론을 만들고, 클론을 받은 뒤 원격에만 커밋을 하나 더 올린다.
