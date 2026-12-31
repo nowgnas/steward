@@ -105,7 +105,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward wt list [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward wt clean [--dry-run|--apply] [--include-fresh] [--keep-artifacts] [--discard-ignored] [--repo <경로>|--project <id>] [--base <브랜치>] [--json]
   steward report [--since <duration>|--from <RFC3339> --to <RFC3339>] [--json]
-  steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--include-transcripts] [--dry-run] [--create-pr --repo <경로>]
+  steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--include-transcripts] [--dry-run] [--create-pr --repo <경로>] [--patch]
                                             재지시·불수용·오작업 신호(explicit·inferred·운영 지표)와 원인 후보를 분석(기본 읽기 전용,
                                             날짜는 YYYY-MM-DD(KST) 또는 RFC3339). --output: 로컬 파일 저장, --dry-run: PR 미리보기.
                                             --create-pr: 설정 retro(enabled·allowedRepos 정확 일치)를 통과하고 minCount 이상일 때만
@@ -113,6 +113,9 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             --min-count: 1 이상, 설정 retro.minCount보다 높일 때만 효과(낮출 수 없음)
                                             --include-transcripts: 허용 저장소로 귀속된 로컬 세션 기록의 사용자 발화를 보조 분류(transcript,
                                             개수만, 합계·minCount에 넣지 않음)
+                                            --patch: 문서 대신 원인 후보 대상 파일의 자동 패치. --dry-run은 계획만,
+                                            --create-pr은 임시 worktree에서 로컬 claude로 고친 뒤 범위·go vet 검사를 통과할 때만
+                                            Draft PR(retro/patch-날짜). --dry-run·--create-pr 없이 쓰면 사용법 오류
   steward status [--watch|-w [--interval <기간>] [--all]] [--compact|--json] [--no-color] [--width <칸>] [--repo <경로>] [--events <N>]
   steward repos [--limit <N>] [--json]
                                             확인 필요·워커·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시
@@ -180,6 +183,9 @@ type app struct {
 	appendEvent func(state.Event) error
 	// retroRunner는 retro·worker feedback의 git·gh 실행기다(nil이면 PATH의 git·gh).
 	retroRunner retro.Runner
+	// retroPatcher·retroVerifier는 retro --patch의 로컬 CLI 패치 실행기와 go vet 검사기다(nil이면 claude·go vet).
+	retroPatcher  retro.Patcher
+	retroVerifier retro.Verifier
 	// transcriptResolver는 retro --include-transcripts의 cwd → 저장소 확인기다(nil이면 safegit으로 git 실행).
 	transcriptResolver transcript.Resolver
 }
