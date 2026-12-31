@@ -184,6 +184,39 @@ func TestReviewGates(t *testing.T) {
 				}
 			}
 		})
+		// 닫힌 판정 보관 상한: state.PruneGateEvents는 reviewGates가 닫힌 것으로 보고 닫힌 지(closedAt, expired면 판정 시각)
+		// GateHistoryRetention이 지난 판정만 지우고, 열린 판정은 언제든 남겨야 한다.
+		t.Run(c.name+"/보관 상한", func(t *testing.T) {
+			var ws []Worker
+			var sws []state.Worker
+			if c.worker != nil {
+				ws = []Worker{*c.worker}
+				sws = []state.Worker{{Slug: c.worker.Slug, Status: c.worker.Status, CreatedAt: c.worker.CreatedAt, UpdatedAt: c.worker.UpdatedAt}}
+			}
+			kept := state.KeepGateEvents(append([]state.Event(nil), c.events...))
+			for _, at := range []time.Time{now, now.Add(state.GateHistoryRetention - 6*time.Hour), now.Add(state.GateHistoryRetention + 48*time.Hour)} {
+				wantDrop := false
+				for _, g := range reviewGates(kept, ws, at) {
+					closedAt := g.At
+					if g.ClosedAt != nil {
+						closedAt = *g.ClosedAt
+					}
+					wantDrop = !g.Open() && closedAt.Before(at.Add(-state.GateHistoryRetention))
+				}
+				got := state.PruneGateEvents(kept, sws, at)
+				if dropped := len(got) == 0 && len(kept) > 0; dropped != wantDrop || (!dropped && len(got) != len(kept)) {
+					t.Fatalf("at %v: kept %d → %d, want drop=%v", at, len(kept), len(got), wantDrop)
+				}
+			}
+		})
+	}
+}
+
+// TestGateHistoryRetentionOutlastsWindow는 PruneGateEvents가 워커·정리 이벤트 없는 판정을 expired인지 따로 보지 않고
+// 지우므로, 보관 기간이 expired가 되는 기간보다 길어야 함을 고정한다.
+func TestGateHistoryRetentionOutlastsWindow(t *testing.T) {
+	if state.GateHistoryRetention <= recentGateWindow {
+		t.Fatalf("GateHistoryRetention(%v)는 recentGateWindow(%v)보다 길어야 함", state.GateHistoryRetention, recentGateWindow)
 	}
 }
 

@@ -234,3 +234,81 @@ func TestGateHistoryDroppedEventsAreCorrupt(t *testing.T) {
 		})
 	}
 }
+
+// TestGateHistoryPrunesOldClosed는 회전 때 review-gates.json에서 닫힌 지 GateHistoryRetention이 지난 판정만 지우고,
+// 아무리 오래된 판정이라도 열려 있으면(활성 워커) 남기는지 본다. 워커 기록을 읽지 못하면 닫혔는지 모르므로 지우지 않는다.
+func TestGateHistoryPrunesOldClosed(t *testing.T) {
+	old := maxEventsBytes
+	maxEventsBytes = 300
+	t.Cleanup(func() { maxEventsBytes = old })
+	longAgo := time.Now().UTC().Truncate(time.Second).Add(-GateHistoryRetention - 48*time.Hour)
+	recent := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	ev := func(at time.Time, typ, slug, status, detail string) Event {
+		return Event{Version: schemaVersion, At: at, Type: typ, Slug: slug, Status: status, Detail: detail}
+	}
+	doc := gateHistoryDoc{Version: schemaVersion, Events: []Event{
+		ev(longAgo, EventReviewFailed, "old-dismissed", "", ""),
+		ev(longAgo, EventReviewDismissed, "old-dismissed", "", "사람이 직접 리뷰"),
+		ev(longAgo, EventReviewFailed, "old-open", "", ""),
+		ev(longAgo, EventReviewUnknown, "old-done", "", ""),
+		ev(longAgo, EventWorkerUpdated, "old-done", "done", "Running → Done"),
+		ev(longAgo, EventReviewFailed, "old-expired", "", ""),
+		ev(longAgo, EventReviewFailed, "recent-dismissed", "", ""),
+		ev(recent, EventReviewDismissed, "recent-dismissed", "", "보류"),
+	}}
+	rotateTwice := func(t *testing.T, s *Store) {
+		t.Helper()
+		for i := 0; i < 20; i++ {
+			if err := s.AppendEvent(Event{Type: EventWorkerUpdated, Slug: fmt.Sprintf("w%d", i), Status: "running"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	historyOf := func(t *testing.T, s *Store) string {
+		t.Helper()
+		history, _, err := s.ListEventsWithGateHistory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range history {
+			got = append(got, e.Type+":"+e.Slug)
+		}
+		return strings.Join(got, ",")
+	}
+
+	t.Run("닫힌 지 오래된 판정만 지움", func(t *testing.T) {
+		s := Open(t.TempDir())
+		if err := s.writeAtomic(gateHistoryFile, doc); err != nil {
+			t.Fatal(err)
+		}
+		err := s.UpdateWorkers(func([]Worker) ([]Worker, error) {
+			return []Worker{
+				{Slug: "old-open", Status: "running", CreatedAt: longAgo, UpdatedAt: longAgo},
+				{Slug: "old-done", Status: "done", CreatedAt: longAgo, UpdatedAt: longAgo},
+			}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rotateTwice(t, s)
+		want := "review_failed:old-open,review_failed:recent-dismissed,review_dismissed:recent-dismissed"
+		if got := historyOf(t, s); got != want {
+			t.Fatalf("history = %s, want %s", got, want)
+		}
+	})
+
+	t.Run("워커 기록을 읽지 못하면 지우지 않음", func(t *testing.T) {
+		s := Open(t.TempDir())
+		if err := s.writeAtomic(gateHistoryFile, doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(s.Dir(), workersFile), []byte(`{"version":99,"workers":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rotateTwice(t, s)
+		if got := historyOf(t, s); strings.Count(got, ",")+1 != len(doc.Events) {
+			t.Fatalf("history = %s, want 모든 %d건", got, len(doc.Events))
+		}
+	})
+}
