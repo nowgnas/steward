@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -235,8 +236,9 @@ func TestGateHistoryDroppedEventsAreCorrupt(t *testing.T) {
 	}
 }
 
-// TestGateHistoryPrunesOldClosed는 회전 때 review-gates.json에서 닫힌 지 GateHistoryRetention이 지난 판정만 지우고,
-// 아무리 오래된 판정이라도 열려 있으면(활성 워커) 남기는지 본다. 워커 기록을 읽지 못하면 닫혔는지 모르므로 지우지 않는다.
+// TestGateHistoryPrunesOldClosed는 회전 때 review-gates.json에서 다시 열리지 않게 닫힌(dismissed·worker_removed·
+// superseded) 지 GateHistoryRetention이 지난 판정만 지우는지 본다. 열린 판정과, 워커 상태가 바뀌면 다시 열리는
+// worker_done·expired는 아무리 오래돼도 남긴다. 워커 기록을 읽지 못하면 워커와 상관없는 dismissed만 지운다.
 func TestGateHistoryPrunesOldClosed(t *testing.T) {
 	old := maxEventsBytes
 	maxEventsBytes = 300
@@ -253,6 +255,12 @@ func TestGateHistoryPrunesOldClosed(t *testing.T) {
 		ev(longAgo, EventReviewUnknown, "old-done", "", ""),
 		ev(longAgo, EventWorkerUpdated, "old-done", "done", "Running → Done"),
 		ev(longAgo, EventReviewFailed, "old-expired", "", ""),
+		ev(longAgo, EventReviewFailed, "old-removed", "", ""),
+		ev(longAgo, EventWorkerRemoved, "old-removed", "", ""),
+		ev(longAgo, EventReviewFailed, "old-superseded", "", ""),
+		ev(longAgo, EventWorkerRemoved, "old-superseded", "", ""),
+		ev(longAgo, EventReviewFailed, "removed-older-worker", "", ""),
+		ev(longAgo, EventWorkerRemoved, "removed-older-worker", "", ""),
 		ev(longAgo, EventReviewFailed, "recent-dismissed", "", ""),
 		ev(recent, EventReviewDismissed, "recent-dismissed", "", "보류"),
 	}}
@@ -274,10 +282,21 @@ func TestGateHistoryPrunesOldClosed(t *testing.T) {
 		for _, e := range history {
 			got = append(got, e.Type+":"+e.Slug)
 		}
+		slices.Sort(got)
+		return strings.Join(got, ",")
+	}
+	keptExcept := func(dropped ...string) string {
+		var got []string
+		for _, e := range doc.Events {
+			if !slices.Contains(dropped, e.Slug) {
+				got = append(got, e.Type+":"+e.Slug)
+			}
+		}
+		slices.Sort(got)
 		return strings.Join(got, ",")
 	}
 
-	t.Run("닫힌 지 오래된 판정만 지움", func(t *testing.T) {
+	t.Run("다시 열리지 않게 닫힌 지 오래된 판정만 지움", func(t *testing.T) {
 		s := Open(t.TempDir())
 		if err := s.writeAtomic(gateHistoryFile, doc); err != nil {
 			t.Fatal(err)
@@ -286,19 +305,22 @@ func TestGateHistoryPrunesOldClosed(t *testing.T) {
 			return []Worker{
 				{Slug: "old-open", Status: "running", CreatedAt: longAgo, UpdatedAt: longAgo},
 				{Slug: "old-done", Status: "done", CreatedAt: longAgo, UpdatedAt: longAgo},
+				// remove 뒤 같은 slug로 새로 만든 기록(superseded). 닫힌 시각은 이 생성 시각이다.
+				{Slug: "old-superseded", Status: "running", CreatedAt: longAgo.Add(time.Hour), UpdatedAt: recent},
+				// remove 이벤트보다 먼저 만든 기록이 남아 있으면 reviewGates는 열린 것으로 본다.
+				{Slug: "removed-older-worker", Status: "running", CreatedAt: longAgo.Add(-time.Hour), UpdatedAt: longAgo},
 			}, nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		rotateTwice(t, s)
-		want := "review_failed:old-open,review_failed:recent-dismissed,review_dismissed:recent-dismissed"
-		if got := historyOf(t, s); got != want {
+		if got, want := historyOf(t, s), keptExcept("old-dismissed", "old-removed", "old-superseded"); got != want {
 			t.Fatalf("history = %s, want %s", got, want)
 		}
 	})
 
-	t.Run("워커 기록을 읽지 못하면 지우지 않음", func(t *testing.T) {
+	t.Run("워커 기록을 읽지 못하면 dismissed만 지움", func(t *testing.T) {
 		s := Open(t.TempDir())
 		if err := s.writeAtomic(gateHistoryFile, doc); err != nil {
 			t.Fatal(err)
@@ -307,8 +329,26 @@ func TestGateHistoryPrunesOldClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		rotateTwice(t, s)
-		if got := historyOf(t, s); strings.Count(got, ",")+1 != len(doc.Events) {
-			t.Fatalf("history = %s, want 모든 %d건", got, len(doc.Events))
+		if got, want := historyOf(t, s), keptExcept("old-dismissed"); got != want {
+			t.Fatalf("history = %s, want %s", got, want)
 		}
 	})
+}
+
+// TestPruneGateEventsKeepsReopenable는 회전이 잠금 없이 읽은 워커 기록이 done이어도(동시에 worker update가 done을
+// 되돌리는 중일 수 있음) worker_done 판정을 지우지 않는지 본다. 지우면 되돌린 뒤 다시 열려야 할 게이트를 잃는다.
+func TestPruneGateEventsKeepsReopenable(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	longAgo := now.Add(-GateHistoryRetention - 48*time.Hour)
+	events := []Event{
+		{Version: schemaVersion, At: longAgo, Type: EventReviewFailed, Slug: "a"},
+		{Version: schemaVersion, At: longAgo, Type: EventWorkerUpdated, Slug: "a", Status: "done", Detail: "Running → Done"},
+		{Version: schemaVersion, At: longAgo, Type: EventReviewUnknown, Slug: "b"},
+	}
+	stale := []Worker{{Slug: "a", Status: "done", CreatedAt: longAgo, UpdatedAt: longAgo}}
+	for _, ws := range [][]Worker{stale, nil} {
+		if got := PruneGateEvents(events, ws, true, now); len(got) != len(events) {
+			t.Fatalf("workers %v: %d → %d건, 모두 남아야 함", ws, len(events), len(got))
+		}
+	}
 }
