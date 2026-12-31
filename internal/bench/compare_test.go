@@ -772,6 +772,65 @@ func TestCompareUsageScopeUnrecorded(t *testing.T) {
 	}
 }
 
+// TestCompareUsageScopeCommon은 전체 범위가 같아도 공통 과제 기준 집계의 범위가 다르면 그 기준임을 밝혀 경고하고,
+// 과제 집합이 같으면 공통 기준 경고를 따로 내지 않는지 본다.
+func TestCompareUsageScopeCommon(t *testing.T) {
+	// 공통 과제는 bug-a뿐이다. 전체 범위는 양쪽 다 manager,session이지만 공통 과제끼리는 session 대 manager다.
+	b := []Result{usageRes("bug-a", 1, 0.1, 10, 0, "session"), usageRes("bug-b", 1, 0.1, 10, 0, "manager")}
+	a := []Result{usageRes("bug-a", 1, 0.1, 10, 0, "manager"), usageRes("bug-c", 1, 0.1, 10, 0, "session")}
+	c, err := Compare(b, a, "B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc := c.Configs[0]
+	if cc.Before.UsageScope != cc.After.UsageScope {
+		t.Fatalf("전제: 전체 범위가 같아야 함: %q %q", cc.Before.UsageScope, cc.After.UsageScope)
+	}
+	var overall, common int
+	for _, w := range cc.Warnings {
+		switch {
+		case strings.HasPrefix(w, "공통 과제 기준 비용·토큰 범위가 다릅니다"):
+			common++
+		case strings.HasPrefix(w, "비용·토큰 범위"):
+			overall++
+		}
+	}
+	if overall != 0 || common != 1 {
+		t.Fatalf("경고: %v", cc.Warnings)
+	}
+
+	// 공통 과제 쪽에서만 한쪽에 범위가 없는 경우도 잡는다.
+	b = []Result{usageRes("bug-a", 1, 0.1, 10, 0, ""), usageRes("bug-b", 1, 0.1, 10, 0, "manager")}
+	a = []Result{usageRes("bug-a", 1, 0.1, 10, 0, "manager"), usageRes("bug-c", 1, 0.1, 10, 0, "")}
+	c, _ = Compare(b, a, "B")
+	var oneSide bool
+	for _, w := range c.Configs[0].Warnings {
+		if strings.HasPrefix(w, "공통 과제 기준 비용·토큰 범위가 한쪽에만 기록돼") {
+			oneSide = true
+		}
+	}
+	if !oneSide {
+		t.Fatalf("경고: %v", c.Configs[0].Warnings)
+	}
+
+	// 과제 집합이 같으면 공통 기준 경고는 없고 전체 경고만 한 번 나온다.
+	b = []Result{usageRes("bug-a", 1, 0.1, 10, 0, "session")}
+	a = []Result{usageRes("bug-a", 1, 0.1, 10, 0, "manager")}
+	c, _ = Compare(b, a, "B")
+	var n int
+	for _, w := range c.Configs[0].Warnings {
+		if strings.Contains(w, "비용·토큰 범위가 다릅니다") {
+			n++
+			if strings.HasPrefix(w, "공통 과제 기준") {
+				t.Fatalf("과제 집합이 같으면 공통 기준 경고가 없어야 함: %v", c.Configs[0].Warnings)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("경고: %v", c.Configs[0].Warnings)
+	}
+}
+
 func lineWith(s, prefix string) string {
 	for _, l := range strings.Split(s, "\n") {
 		if strings.HasPrefix(l, prefix) {

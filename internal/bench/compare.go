@@ -331,12 +331,14 @@ func compareConfig(name string, before, after []Result) ConfigComparison {
 	if uneven := unevenRuns(common, bt, at); len(uneven) > 0 {
 		cc.Warnings = append(cc.Warnings, "과제별 실행 수 분포가 다릅니다(공통 과제 기준 집계에서 과제마다 비중이 달라집니다): "+shortList(uneven, unevenListLimit))
 	}
-	if bs, as := cc.Before.UsageScope, cc.After.UsageScope; cc.Before.CostRuns > 0 && cc.After.CostRuns > 0 {
-		switch {
-		case bs != "" && as != "" && bs != as:
-			cc.Warnings = append(cc.Warnings, fmt.Sprintf("비용·토큰 범위가 다릅니다(이전 %s, 이후 %s): 같은 범위끼리 비교해야 의미가 있습니다", scopeLabel(bs), scopeLabel(as)))
-		case (bs == "") != (as == ""):
-			cc.Warnings = append(cc.Warnings, "비용·토큰 범위가 한쪽에만 기록돼 있어 같은 범위끼리 비교한 것인지 알 수 없습니다")
+	if w := scopeWarning("", cc.Before, cc.After); w != "" {
+		cc.Warnings = append(cc.Warnings, w)
+	}
+	// 과제 집합이 다르면 공통 과제 기준 표도 따로 나오므로 그 집계의 범위도 따로 본다. 전체 범위가 같아도 공통
+	// 과제끼리는 범위가 다를 수 있다(집합이 같으면 두 집계가 같아 중복 경고를 내지 않는다).
+	if !cc.TaskSet.Same && cc.TaskSet.Common > 0 {
+		if w := scopeWarning("공통 과제 기준 ", cc.CommonBefore, cc.CommonAfter); w != "" {
+			cc.Warnings = append(cc.Warnings, w)
 		}
 	}
 	if strings.Contains(cc.BeforeCommits, ",") || strings.Contains(cc.AfterCommits, ",") {
@@ -763,6 +765,22 @@ func scopeLabel(scopes string) string {
 		}
 	}
 	return strings.Join(out, "·")
+}
+
+// scopeWarning은 두 집계의 비용·토큰 범위가 달라 비교가 의미 없을 수 있으면 경고 문구를 돌려준다. 어느 집계의 경고인지
+// prefix로 앞에 적는다(전체 집계는 빈 문자열). 한쪽이라도 비용 정보가 없으면 판정하지 않으므로 경고하지 않는다.
+func scopeWarning(prefix string, b, a Metrics) string {
+	if b.CostRuns == 0 || a.CostRuns == 0 {
+		return ""
+	}
+	bs, as := b.UsageScope, a.UsageScope
+	switch {
+	case bs != "" && as != "" && bs != as:
+		return fmt.Sprintf("%s비용·토큰 범위가 다릅니다(이전 %s, 이후 %s): 같은 범위끼리 비교해야 의미가 있습니다", prefix, scopeLabel(bs), scopeLabel(as))
+	case (bs == "") != (as == ""):
+		return prefix + "비용·토큰 범위가 한쪽에만 기록돼 있어 같은 범위끼리 비교한 것인지 알 수 없습니다"
+	}
+	return ""
 }
 
 // scopeNote는 표 아래에 붙일 비용·토큰 범위 주석이다. 범위가 기록되지 않았으면 쓰지 않는다.
