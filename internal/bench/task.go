@@ -60,8 +60,9 @@ func (d Defect) Found(text string) bool {
 //	repo          "self"(과제 폴더가 든 저장소, 보통 steward) 또는 로컬 저장소의 절대 경로(~ 허용). 네트워크는 쓰지 않는다
 //	base          시작점 커밋(PR의 부모, 전체 SHA)
 //	solution      기준 해답 커밋(PR 머지 결과, 전체 SHA)
-//	acceptance    채점 때 Solution 시점 내용으로 덮어쓸 테스트 파일(저장소 루트 기준 경로, _test.go)
-//	acceptTests   수용 테스트로 볼 테스트 함수 이름(PR이 더한 테스트). 모두 통과해야 통과
+//	acceptance    채점 때 Solution 시점 내용으로 덮어쓸 테스트 파일(저장소 루트 기준 경로, _test.go).
+//	              과제 폴더에 acceptance/(동작만 보는 수용 테스트)를 두면 비우고, 그 폴더를 덮어쓴다
+//	acceptTests   수용 테스트로 볼 테스트 함수 이름(PR이 더한 테스트나 acceptance/의 TestAccept…). 모두 통과해야 통과
 //	testPackages  채점 때 go test에 넘길 패키지(기본 ./...). 오래 걸리거나 환경을 타는 패키지를 뺄 때 쓴다
 type Source struct {
 	Repo         string   `json:"repo"`
@@ -83,12 +84,18 @@ var (
 )
 
 // checkSource는 replay 과제의 source 형식을 확인하고 저장소 경로를 푼다. tasksDir는 "self"를 풀 때 쓴다.
-func checkSource(s *Source, tasksDir string) error {
+// acceptanceDir는 과제 폴더에 acceptance/가 있는지다. 있으면 source.acceptance 대신 그 폴더로 채점한다.
+func checkSource(s *Source, tasksDir string, acceptanceDir bool) error {
 	if !shaPattern.MatchString(s.Base) || !shaPattern.MatchString(s.Solution) {
 		return errors.New("source.base·source.solution은 40자리 커밋 SHA여야 합니다")
 	}
-	if len(s.Acceptance) == 0 || len(s.AcceptTests) == 0 {
-		return errors.New("source.acceptance와 source.acceptTests가 필요합니다")
+	switch {
+	case len(s.AcceptTests) == 0:
+		return errors.New("source.acceptTests가 필요합니다")
+	case acceptanceDir && len(s.Acceptance) > 0:
+		return errors.New("acceptance/를 둔 replay 과제는 source.acceptance를 비웁니다(둘 중 하나로 채점)")
+	case !acceptanceDir && len(s.Acceptance) == 0:
+		return errors.New("source.acceptance나 과제 폴더의 acceptance/가 필요합니다")
 	}
 	for _, p := range s.Acceptance {
 		if !cleanRelPath(p) || !strings.HasSuffix(p, "_test.go") {
@@ -151,8 +158,9 @@ func cleanRelPath(p string) bool {
 //	hidden/       (코드 과제) 채점 때 덮어쓸 숨긴 테스트. 수용 테스트 밖 결함을 본다. 이름은 TestHidden으로 시작
 //	solution/     기준 해답. 코드 과제는 덮어쓸 파일, 리뷰·모호 과제는 output.md(기대 답변 예시)
 //
-// replay 과제(task.json에 source)는 예제 저장소 대신 source의 저장소·커밋에서 시작하고, acceptance/·solution/
-// 폴더 없이 source가 가리키는 커밋에서 수용 테스트와 기준 해답을 꺼낸다. hidden/은 선택이다.
+// replay 과제(task.json에 source)는 예제 저장소 대신 source의 저장소·커밋에서 시작하고, solution/ 폴더 없이
+// source가 가리키는 커밋에서 기준 해답을 꺼낸다. 수용 테스트도 보통 그 커밋에서 꺼내지만(source.acceptance),
+// PR 테스트가 구현 세부에 묶여 있으면 acceptance/에 동작만 보는 테스트를 두고 그것으로 채점한다. hidden/은 선택이다.
 type Task struct {
 	ID      string   `json:"-"`
 	Kind    string   `json:"kind"`
@@ -226,15 +234,20 @@ func loadTask(dir string) (Task, error) {
 		if t.Kind != KindBug && t.Kind != KindFeature {
 			return Task{}, errors.New("source(replay 과제)는 bug·feature 과제에만 씁니다")
 		}
-		if has("acceptance") || has("solution") || has("setup") || len(t.Defects) > 0 {
-			return Task{}, errors.New("replay 과제는 acceptance/·solution/·setup/·defects 없이 source로 채점합니다")
+		if has("solution") || has("setup") || len(t.Defects) > 0 {
+			return Task{}, errors.New("replay 과제는 solution/·setup/·defects 없이 source로 채점합니다")
+		}
+		if has("acceptance") {
+			if err := checkTestNames(t.OverlayDir("acceptance"), "TestAccept"); err != nil {
+				return Task{}, err
+			}
 		}
 		if has("hidden") {
 			if err := checkTestNames(t.OverlayDir("hidden"), "TestHidden"); err != nil {
 				return Task{}, err
 			}
 		}
-		if err := checkSource(t.Source, filepath.Dir(dir)); err != nil {
+		if err := checkSource(t.Source, filepath.Dir(dir), has("acceptance")); err != nil {
 			return Task{}, err
 		}
 	case CodeKind(t.Kind):
