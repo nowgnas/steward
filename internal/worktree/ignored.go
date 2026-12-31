@@ -231,6 +231,12 @@ func humanBytes(n int64) string {
 // 지우지 않으면 skip 사유를 돌려준다.
 func (m *Manager) ignoredGate(slug string, s ignoredScan, scanErr error, opts CleanOptions) (note string, skip string) {
 	if scanErr != nil {
+		// 열 수 없는 폴더는 안을 확인할 수 없고 git worktree remove도 비우지 못해 실패하므로 옵션과 관계없이 남긴다.
+		// 권한을 대신 바꿔 지우지 않는다: 그 안에 무엇이(산출물·비밀 후보) 있는지 모른 채 지우게 된다.
+		var unreadable *UnreadableDirsError
+		if errors.As(scanErr, &unreadable) {
+			return "", "skipped: cannot check artifacts safely: " + unreadable.Error()
+		}
 		if opts.DiscardIgnored {
 			return " — could not list ignored files; deleting them anyway (--discard-ignored)", ""
 		}

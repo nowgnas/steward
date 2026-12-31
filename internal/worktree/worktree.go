@@ -894,19 +894,66 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // 서브모듈은 보지 않는다(--ignore-submodules=all). 서브모듈을 보면 git이 서브모듈마다 자식 `git status`를
 // 띄우는데, 그 자식은 서브모듈 자신의 설정·.gitattributes를 읽으므로 상위 저장소 설정만 덮는 safegit으로는
 // 서브모듈의 filter를 막지 못한다. 서브모듈 상태는 submoduleState가 자식 git 없이 따로 판단한다.
+//
+// git은 열 수 없는 폴더(권한 없음 등)를 만나면 경고만 남기고 그 폴더를 결과에서 빼고 성공(0)으로 끝난다.
+// 그러면 그 안의 변경·ignored 항목이 없는 것처럼 보이므로 이 경고는 UnreadableDirsError로 돌려준다.
 func gitStatus(ctx context.Context, dir string, args ...string) (string, error) {
-	return safeGitAt(ctx, dir, dir, append([]string{"status", "--ignore-submodules=all"}, args...)...)
+	out, stderr, err := safeGitAtCapture(ctx, dir, dir, append([]string{"status", "--ignore-submodules=all"}, args...)...)
+	if err != nil {
+		return "", err
+	}
+	if dirs := unreadableDirs(stderr); len(dirs) > 0 {
+		return "", &UnreadableDirsError{Dirs: dirs}
+	}
+	return out, nil
+}
+
+// UnreadableDirsError는 git status가 열지 못해 건너뛴 폴더들이다(worktree 기준 상대 경로).
+type UnreadableDirsError struct {
+	Dirs []string
+}
+
+func (e *UnreadableDirsError) Error() string {
+	// 폴더가 읽기만 되고(0400) 들어갈 수 없으면 git은 그 폴더가 아니라 자식 폴더를 지목하므로 상위 폴더도 보게 한다.
+	return "cannot open directories " + listNames(e.Dirs) +
+		" — check read and execute permission (chmod u+rx) on these paths and their parent folders, then rerun"
+}
+
+// unreadableDirs는 git status stderr에서 "warning: could not open directory '<경로>': <이유>" 줄의 경로를 모은다
+// (isolatedEnv가 LC_ALL=C라 문구가 고정됨).
+func unreadableDirs(stderr string) []string {
+	const prefix = "warning: could not open directory '"
+	var dirs []string
+	for _, line := range strings.Split(stderr, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), prefix)
+		if !ok {
+			continue
+		}
+		if i := strings.LastIndex(rest, "': "); i >= 0 {
+			rest = rest[:i]
+		} else {
+			rest = strings.TrimSuffix(rest, "'")
+		}
+		dirs = append(dirs, rest)
+	}
+	return dirs
 }
 
 // safeGitAt은 dir에서 safegit 환경·설정으로 git을 실행한다. 덮을 filter·diff 드라이버는 cfgDir에서 git이
 // 읽는 설정(worktree별 설정 포함)에서 찾는다.
 func safeGitAt(ctx context.Context, dir, cfgDir string, args ...string) (string, error) {
+	out, _, err := safeGitAtCapture(ctx, dir, cfgDir, args...)
+	return out, err
+}
+
+// safeGitAtCapture는 safeGitAt과 같되 성공했을 때의 stderr(경고)도 돌려준다.
+func safeGitAtCapture(ctx context.Context, dir, cfgDir string, args ...string) (string, string, error) {
 	env := safegit.Env(isolatedEnv())
 	global, err := safegit.GlobalArgs(ctx, "git", []string{cfgDir}, env)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return runGit(ctx, dir, env, append(global, args...)...)
+	return runGitCapture(ctx, dir, env, append(global, args...)...)
 }
 
 // submoduleState는 worktree의 서브모듈(HEAD와 index의 gitlink 합집합)을 자식 git 없이 살펴, steward가 깨끗하다고 확인할 수
@@ -1161,6 +1208,12 @@ func emptyDir(path string) (bool, error) {
 }
 
 func runGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	out, _, err := runGitCapture(ctx, dir, env, args...)
+	return out, err
+}
+
+// runGitCapture는 runGit과 같되 성공했을 때의 stderr(경고)도 돌려준다.
+func runGitCapture(ctx context.Context, dir string, env []string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	// 자식이 출력 파이프를 잡고 있어도 종료 후 무한히 기다리지 않는다.
 	cmd.WaitDelay = 2 * time.Second
@@ -1171,9 +1224,9 @@ func runGit(ctx context.Context, dir string, env []string, args ...string) (stri
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
-			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+			return "", "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 		}
-		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+		return "", "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return strings.TrimSpace(stdout.String()), stderr.String(), nil
 }

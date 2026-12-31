@@ -808,6 +808,17 @@ func TestRemoveRechecksBeforeDelete(t *testing.T) {
 		"새 커밋":      func(t *testing.T, path string) { commitIn(t, path, "late.txt", "late\n") },
 		"추적 안 된 파일": func(t *testing.T, path string) { writeFile(t, filepath.Join(path, "late.txt"), "late\n") },
 		"브랜치 전환":    func(t *testing.T, path string) { run(t, path, "switch", "-q", "-c", "steward/other") },
+		"열 수 없는 폴더": func(t *testing.T, path string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root는 권한 검사를 받지 않음")
+			}
+			dir := filepath.Join(path, "notes")
+			writeFile(t, filepath.Join(dir, "draft.md"), "draft\n")
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1512,5 +1523,19 @@ func TestRunGitWaitDelay(t *testing.T) {
 	_, err := runGit(ctx, dir, isolatedEnv(), "version")
 	if !errors.Is(err, exec.ErrWaitDelay) || ctx.Err() != nil {
 		t.Fatalf("파이프 대기는 WaitDelay로 끝나야 함: %v (context: %v)", err, ctx.Err())
+	}
+}
+
+// TestUnreadableDirs는 git status 경고에서 열 수 없는 폴더 경로만 모으는지 본다(다른 경고는 무시).
+func TestUnreadableDirs(t *testing.T) {
+	stderr := "warning: could not open directory 'reports/inner/': Permission denied\n" +
+		"warning: something else\n" +
+		"warning: could not open directory 'a b/it's/': Permission denied\n"
+	got := unreadableDirs(stderr)
+	if len(got) != 2 || got[0] != "reports/inner/" || got[1] != "a b/it's/" {
+		t.Fatalf("got %q", got)
+	}
+	if got := unreadableDirs(""); got != nil {
+		t.Fatalf("got %q", got)
 	}
 }
