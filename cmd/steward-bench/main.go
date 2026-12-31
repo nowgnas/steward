@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,9 @@ const usageText = `steward-bench — steward 평가 벤치마크 (bench/README.m
         과제마다 구성의 명령을 N번 실행·채점해 결과를 JSONL로 남김(기본 bench/results/<UTC날짜>-<커밋>-<구성>.jsonl)
   steward-bench summary [--json] <결과 파일...>
         구성별 지표와 과제별 통과 표(Markdown)
+  steward-bench compare --before <이전.jsonl> --after <이후.jsonl> [--config <이름>] [--json] [--output <경로>]
+        저장된 두 결과 파일을 구성별로 전후 비교(실제 CLI 없음). 기본은 PR 본문용 Markdown, --json은 기계용,
+        --output은 화면 대신 파일로 저장(소유자만 읽기, 0600)
 
 --tasks-dir를 주면 <bench>/tasks 대신 그 폴더에서 과제를 읽습니다(~/ 허용). 저장소 밖에 둔 비공개 과제용이고,
 고른 과제가 모두 replay 과제면 <bench>/fixture 없이도 check·run을 할 수 있습니다.
@@ -72,6 +76,8 @@ func (a app) run(args []string) int {
 		return a.runBench(args[1:])
 	case "summary":
 		return a.summary(args[1:])
+	case "compare":
+		return a.compare(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(a.stdout, usageText)
 		return exitOK
@@ -342,4 +348,124 @@ func (a app) writeJSON(v any) int {
 		return a.fail(err)
 	}
 	return exitOK
+}
+
+const compareUsage = "사용법: steward-bench compare --before <이전.jsonl> --after <이후.jsonl> [--config <이름>] [--json] [--output <경로>]"
+
+// compare는 이미 저장된 두 결과 파일을 비교한다. 벤치를 다시 돌리지 않으므로 CLI 비용이 들지 않는다.
+func (a app) compare(args []string) int {
+	fs := newFlags("compare")
+	before := fs.String("before", "", "")
+	after := fs.String("after", "", "")
+	name := fs.String("config", "", "")
+	asJSON := fs.Bool("json", false, "")
+	output := fs.String("output", "", "")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return a.usage("%s", compareUsage)
+	}
+	if *before == "" || *after == "" {
+		return a.usage("--before와 --after가 모두 필요합니다\n%s", compareUsage)
+	}
+	if *name != "" && !bench.ValidConfigName(*name) {
+		return a.usage("구성 이름 %q는 영문·숫자·_-만 씁니다", *name)
+	}
+	if *output != "" {
+		if err := checkCompareOutput(*output, *before, *after); err != nil {
+			return a.usage("%v", err)
+		}
+	}
+	bs, err := readSide("--before", *before)
+	if err != nil {
+		return a.fail(err)
+	}
+	as, err := readSide("--after", *after)
+	if err != nil {
+		return a.fail(err)
+	}
+	c, err := bench.Compare(bs, as, *name)
+	if err != nil {
+		return a.fail(err)
+	}
+	var buf bytes.Buffer
+	if *asJSON {
+		enc := json.NewEncoder(&buf)
+		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(c); err != nil {
+			return a.fail(err)
+		}
+	} else {
+		c.WriteMarkdown(&buf)
+	}
+	if *output == "" {
+		if _, err := a.stdout.Write(buf.Bytes()); err != nil {
+			return a.fail(err)
+		}
+		return exitOK
+	}
+	if err := writePrivateFile(*output, buf.Bytes()); err != nil {
+		return a.fail(fmt.Errorf("비교 결과를 저장하지 못했습니다: %w", err))
+	}
+	fmt.Fprintf(a.stderr, "steward-bench: 저장했습니다: %s\n", *output)
+	return exitOK
+}
+
+// readSide는 결과 파일 하나를 읽는다. 결과가 하나도 없으면(빈 파일) 어느 쪽인지 들어 오류다.
+func readSide(flagName, path string) ([]bench.Result, error) {
+	rs, err := bench.ReadResults([]string{path})
+	if err != nil {
+		return nil, fmt.Errorf("%s 결과를 읽을 수 없습니다: %w", flagName, err)
+	}
+	if len(rs) == 0 {
+		return nil, fmt.Errorf("%s 결과 파일에 결과가 없습니다: %s", flagName, path)
+	}
+	return rs, nil
+}
+
+// checkCompareOutput은 --output이 폴더이거나 비교할 입력 파일 자체면 거부한다(입력 결과를 덮어쓰지 않게).
+func checkCompareOutput(output string, inputs ...string) error {
+	fi, err := os.Stat(output)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("--output %s: %w", output, err)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("--output %s는 폴더입니다", output)
+	}
+	for _, in := range inputs {
+		if ii, err := os.Stat(in); err == nil && os.SameFile(fi, ii) {
+			return fmt.Errorf("--output이 입력 결과 파일(%s)과 같습니다", in)
+		}
+	}
+	return nil
+}
+
+// writePrivateFile은 data를 path에 소유자만 읽을 수 있게(0600) 쓴다(steward retro --output과 같은 규칙). 같은 폴더의
+// 0600 임시 파일에 쓴 뒤 rename하므로 기존 파일이 0644였어도 결과는 0600이고, 쓰는 도중 다른 사용자가 읽을 수 있는
+// 순간이 없으며, 경로가 심볼릭 링크여도 링크 대상이 아니라 링크 자리를 바꾼다.
+func writePrivateFile(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // rename에 성공하면 이미 없음
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

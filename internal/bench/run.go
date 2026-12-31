@@ -51,6 +51,9 @@ type ConfigFile struct {
 
 var configNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
 
+// ValidConfigName은 구성 이름이 영문·숫자로 시작하고 영문·숫자·_-만 쓴 32자 이하인지 본다.
+func ValidConfigName(name string) bool { return configNamePattern.MatchString(name) }
+
 // LoadConfigs는 구성 파일을 읽고 형식을 확인한다.
 func LoadConfigs(path string) (ConfigFile, error) {
 	data, err := os.ReadFile(path)
@@ -70,7 +73,7 @@ func LoadConfigs(path string) (ConfigFile, error) {
 		return ConfigFile{}, errors.New("구성이 없습니다")
 	}
 	for name, c := range cf.Configs {
-		if !configNamePattern.MatchString(name) {
+		if !ValidConfigName(name) {
 			return ConfigFile{}, fmt.Errorf("구성 이름 %q는 영문·숫자·_-만 씁니다", name)
 		}
 		if len(c.Command) == 0 || c.Command[0] == "" || strings.Contains(c.Command[0], "{") {
