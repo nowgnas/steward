@@ -898,12 +898,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // git은 열 수 없는 폴더(권한 없음 등)를 만나면 경고만 남기고 그 폴더를 결과에서 빼고 성공(0)으로 끝난다.
 // 그러면 그 안의 변경·ignored 항목이 없는 것처럼 보이므로 이 경고는 UnreadableDirsError로 돌려준다.
 func gitStatus(ctx context.Context, dir string, args ...string) (string, error) {
-	env := safegit.Env(isolatedEnv())
-	global, err := safegit.GlobalArgs(ctx, "git", []string{dir}, env)
-	if err != nil {
-		return "", err
-	}
-	out, stderr, err := runGitCapture(ctx, dir, env, append(global, append([]string{"status", "--ignore-submodules=all"}, args...)...)...)
+	out, stderr, err := safeGitAtCapture(ctx, dir, dir, append([]string{"status", "--ignore-submodules=all"}, args...)...)
 	if err != nil {
 		return "", err
 	}
@@ -945,12 +940,18 @@ func unreadableDirs(stderr string) []string {
 // safeGitAt은 dir에서 safegit 환경·설정으로 git을 실행한다. 덮을 filter·diff 드라이버는 cfgDir에서 git이
 // 읽는 설정(worktree별 설정 포함)에서 찾는다.
 func safeGitAt(ctx context.Context, dir, cfgDir string, args ...string) (string, error) {
+	out, _, err := safeGitAtCapture(ctx, dir, cfgDir, args...)
+	return out, err
+}
+
+// safeGitAtCapture는 safeGitAt과 같되 성공했을 때의 stderr(경고)도 돌려준다.
+func safeGitAtCapture(ctx context.Context, dir, cfgDir string, args ...string) (string, string, error) {
 	env := safegit.Env(isolatedEnv())
 	global, err := safegit.GlobalArgs(ctx, "git", []string{cfgDir}, env)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return runGit(ctx, dir, env, append(global, args...)...)
+	return runGitCapture(ctx, dir, env, append(global, args...)...)
 }
 
 // submoduleState는 worktree의 서브모듈(HEAD와 index의 gitlink 합집합)을 자식 git 없이 살펴, steward가 깨끗하다고 확인할 수
