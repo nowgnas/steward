@@ -404,6 +404,71 @@ func TestRetroPatchUsage(t *testing.T) {
 	}
 }
 
+// transcriptSecrets는 세션 기록에만 있고 어떤 출력에도 나오면 안 되는 값이다(발화 원문·비밀값·세션 ID·브랜치).
+var transcriptSecrets = []string{"ghp_SECRETTOKEN1234567890", "utterance-secret-xyz", "session-id-secret", "branch-secret-slug", "assistant-secret"}
+
+// transcriptEnv는 HOME 기준 기본 세션 기록 루트에 세 세션을 둔다: 대상 저장소(repo, Claude) 세션은 redo 1·reject 1·wrong 1,
+// 다른 허용 저장소(github.com/me/other, Codex) 세션은 reject 1, git 저장소가 아닌 폴더의 세션은 wrong 1(제외 대상).
+// 돌려주는 값은 제외되어야 할 세션의 cwd다.
+func transcriptEnv(t *testing.T, repo string) string {
+	t.Helper()
+	other := filepath.Join(t.TempDir(), "other")
+	for _, args := range [][]string{{"init", "-q", other}, {"-C", other, "remote", "add", "origin", "https://github.com/me/other.git"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	plain := filepath.Join(t.TempDir(), "plain-dir-secret")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	at := retroNow.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+	line := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n"
+	}
+	claude := func(cwd, typ, role string, content any) string {
+		return line(map[string]any{"type": typ, "sessionId": "session-id-secret", "cwd": cwd, "gitBranch": "branch-secret-slug", "timestamp": at,
+			"message": map[string]any{"role": role, "content": content}})
+	}
+	home := os.Getenv("HOME")
+	write := func(rel, data string) {
+		path := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mt := retroNow.Add(-time.Hour)
+		if err := os.Chtimes(path, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".claude/projects/-proj/session-id-secret.jsonl",
+		claude(repo, "user", "user", "다시 해줘 ghp_SECRETTOKEN1234567890 utterance-secret-xyz")+
+			claude(repo, "user", "user", []any{map[string]any{"type": "text", "text": "테스트가 깨졌어"}})+
+			claude(repo, "user", "user", "그 파일은 손대지 마, 되돌려")+
+			claude(repo, "assistant", "assistant", []any{map[string]any{"type": "text", "text": "wrong assistant-secret"}}))
+	write(".claude/projects/-plain/s.jsonl", claude(plain, "user", "user", "wrong utterance-secret-xyz"))
+	write(".codex/sessions/2026/12/30/rollout-session-id-secret.jsonl",
+		line(map[string]any{"timestamp": at, "type": "session_meta", "payload": map[string]any{"id": "session-id-secret", "cwd": other}})+
+			line(map[string]any{"timestamp": at, "type": "event_msg", "payload": map[string]any{"type": "user_message", "message": "revert that utterance-secret-xyz"}}))
+	return plain
+}
+
+func assertNoTranscriptLeak(t *testing.T, name, out string, extra ...string) {
+	t.Helper()
+	for _, bad := range append(append([]string{}, transcriptSecrets...), extra...) {
+		if strings.Contains(out, bad) {
+			t.Errorf("%s에 %q:\n%s", name, bad, out)
+		}
+	}
+}
+
 // TestRetroPatchDryRun은 --patch --dry-run이 로컬 CLI·원격 없이 후보·허용 범위·브랜치·프롬프트만 보이는지 본다.
 func TestRetroPatchDryRun(t *testing.T) {
 	repo := retroEnv(t, 3)
@@ -565,5 +630,116 @@ func TestRetroPatchMissingTargets(t *testing.T) {
 	code, out, _ = runRetroPatchApp(s, p.patch, noVet, "--patch", "--create-pr", "--repo", repo)
 	if code != exitOK || !strings.Contains(out, "일반 파일로 없습니다") || p.called {
 		t.Fatalf("대상 없음 = %d %s", code, out)
+	}
+}
+
+// TestRetroIncludeTranscripts는 --include-transcripts가 허용 저장소로 귀속된 세션만 transcript 보조 분류로 세고
+// (확인하지 못한 세션은 제외 수로만), 신호 합계·minCount에 넣지 않으며, 로컬 리포트에는 저장소별 표를, 미리보기(외부
+// 산출물)에는 대상 저장소 개수만 내는지 본다. 어떤 출력에도 발화 원문·비밀값·세션 ID·로컬 경로가 없어야 한다.
+func TestRetroIncludeTranscripts(t *testing.T) {
+	repo := retroEnv(t, 3)
+	writeRetroConfig(t, true, "github.com/me/proj", "github.com/me/other")
+	plain := transcriptEnv(t, repo)
+
+	code, out, stderr := runRetroApp(nil, "--json")
+	if code != exitOK || strings.Contains(out, `"transcript"`) {
+		t.Fatalf("플래그 없이 transcript가 나옴 = %d %s %s", code, out, stderr)
+	}
+
+	code, out, stderr = runRetroApp(nil, "--json", "--include-transcripts")
+	if code != exitOK {
+		t.Fatalf("--json --include-transcripts: %d %s", code, stderr)
+	}
+	var r retro.Report
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatal(err)
+	}
+	ts := r.Summary.Transcript
+	if r.Summary.Total != 6 || ts == nil || ts.Confidence != retro.Transcript || ts.SessionsScanned != 3 || ts.SessionsMatched != 2 || ts.SessionsExcluded != 1 ||
+		ts.Messages != 4 || ts.Kinds != (retro.KindCounts{Redo: 1, Reject: 2, Wrong: 1}) || ts.ByCategory["verify"] != 1 || ts.ByCategory["scope"] != 1 {
+		t.Fatalf("로컬 집계 = total %d %+v", r.Summary.Total, ts)
+	}
+	if p, o := ts.ByRepo["github.com/me/proj"], ts.ByRepo["github.com/me/other"]; len(ts.ByRepo) != 2 || p.Sessions != 1 || p.Kinds != (retro.KindCounts{Redo: 1, Reject: 1, Wrong: 1}) || o.Kinds != (retro.KindCounts{Reject: 1}) {
+		t.Fatalf("저장소별 = %+v", ts.ByRepo)
+	}
+	assertNoTranscriptLeak(t, "로컬 JSON", out, plain)
+
+	code, out, _ = runRetroApp(nil, "--include-transcripts")
+	if code != exitOK || !strings.Contains(out, "## 대화 로그 보조 분류 (transcript)") || !strings.Contains(out, "세션 3개 중 허용 저장소로 귀속 2개, 제외 1개") ||
+		!strings.Contains(out, "| github.com/me/proj | 1 | 3 | 1/1/1 |") || !strings.Contains(out, "| github.com/me/other | 1 | 1 | 0/1/0 |") {
+		t.Fatalf("로컬 리포트 = %d %s", code, out)
+	}
+	assertNoTranscriptLeak(t, "로컬 리포트", out, plain)
+
+	code, out, stderr = runRetroApp(&stubRunner{}, "--dry-run", "--repo", repo, "--json", "--include-transcripts")
+	if code != exitOK {
+		t.Fatalf("dry-run: %d %s", code, stderr)
+	}
+	var p retroPreview
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		t.Fatal(err)
+	}
+	pt := p.Summary.Transcript
+	if p.Signals != 4 || p.Summary.Total != 4 || pt == nil || pt.Omitted || pt.Kinds != (retro.KindCounts{Redo: 1, Reject: 1, Wrong: 1}) || pt.ByCategory["scope"] != 1 ||
+		pt.SessionsMatched != 0 || pt.Messages != 0 || pt.SessionsScanned != 0 || pt.SessionsExcluded != 0 || pt.ByRepo != nil {
+		t.Fatalf("미리보기 집계 = signals %d %+v", p.Signals, pt)
+	}
+	if !strings.Contains(p.Body, "## 대화 로그 보조 분류 (transcript)") || !strings.Contains(p.Body, "| 1 | 1 | 1 | 3 |") || strings.Contains(p.Body, "세션:") {
+		t.Fatalf("본문 transcript 절:\n%s", p.Body)
+	}
+	assertNoTranscriptLeak(t, "미리보기 JSON", out, plain, repo, "me/other", "byRepo", "sessionsScanned", "sessionsExcluded", "sessionsMatched", `"messages"`)
+
+	code, out, _ = runRetroApp(&stubRunner{}, "--dry-run", "--repo", repo, "--include-transcripts")
+	if code != exitOK || !strings.Contains(out, "신호: 4건") ||
+		!strings.Contains(out, "대화 로그 보조 분류(transcript): redo 1 · reject 1 · wrong 1 (minCount에 넣지 않음)") {
+		t.Fatalf("미리보기 = %d %s", code, out)
+	}
+	assertNoTranscriptLeak(t, "미리보기", out, plain, "me/other", "제외 1", "세션 1개", "세션:")
+
+	// 대상 저장소의 transcript 합계(3)가 유효 minCount(4) 미만이면 외부 산출물에 개수를 싣지 않는다.
+	code, out, stderr = runRetroApp(&stubRunner{}, "--dry-run", "--repo", repo, "--json", "--include-transcripts", "--min-count", "4")
+	if code != exitOK {
+		t.Fatalf("dry-run --min-count 4: %d %s", code, stderr)
+	}
+	p = retroPreview{}
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		t.Fatal(err)
+	}
+	if pt := p.Summary.Transcript; pt == nil || !pt.Omitted || pt.Kinds.Total() != 0 || !strings.Contains(out, `"transcript":{"confidence":"transcript","omitted":true}`) {
+		t.Fatalf("minCount 미만 미리보기 JSON = %s", out)
+	}
+	if !strings.Contains(p.Body, "minCount 미만으로 생략") || strings.Contains(p.Body, "| 1 | 1 | 1 | 3 |") {
+		t.Fatalf("minCount 미만 본문:\n%s", p.Body)
+	}
+	code, out, _ = runRetroApp(&stubRunner{}, "--dry-run", "--repo", repo, "--include-transcripts", "--min-count", "4")
+	if code != exitOK || !strings.Contains(out, "대화 로그 보조 분류(transcript): minCount 미만으로 생략") || strings.Contains(out, "redo 1 · reject 1") {
+		t.Fatalf("minCount 미만 미리보기 = %d %s", code, out)
+	}
+
+	// 허용 목록이 비면 모든 세션을 뺀다(fail-closed).
+	writeRetroConfig(t, true)
+	code, out, _ = runRetroApp(nil, "--json", "--include-transcripts")
+	r = retro.Report{}
+	if err := json.Unmarshal([]byte(out), &r); code != exitOK || err != nil || r.Summary.Transcript == nil ||
+		r.Summary.Transcript.SessionsScanned != 0 || r.Summary.Transcript.SessionsMatched != 0 || r.Summary.Transcript.SessionsExcluded != 0 || r.Summary.Transcript.Kinds.Total() != 0 {
+		t.Fatalf("허용 목록 없음 = %d %s", code, out)
+	}
+}
+
+// TestTranscriptScanError는 스캔 실패 문구가 원인(시간 제한·취소·그 밖)에 맞고 원래 오류 문자열(경로)을 싣지 않는지 본다.
+func TestTranscriptScanError(t *testing.T) {
+	cases := map[string]struct {
+		err        error
+		want, deny string
+	}{
+		"시간 제한": {fmt.Errorf("walk /home/u/.codex: %w", context.DeadlineExceeded), "시간 제한", "취소"},
+		"취소":    {fmt.Errorf("walk /home/u/.codex: %w", context.Canceled), "취소됨", "시간"},
+		"그 밖":   {fmt.Errorf("open /home/u/.codex/x.jsonl: denied"), "끝내지 못했습니다", "시간"},
+	}
+	for name, c := range cases {
+		msg := transcriptScanError(c.err).Error()
+		if !strings.Contains(msg, c.want) || strings.Contains(msg, c.deny) || strings.Contains(msg, "/home/u") {
+			t.Errorf("%s: %q", name, msg)
+		}
 	}
 }

@@ -45,11 +45,15 @@ func Document(r Report, day time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# steward 회고 개선안 (%s)\n\n", day.In(KST).Format("2006-01-02"))
 	b.WriteString(aggregate(r))
+	b.WriteString(transcriptSection(r.Summary.Transcript, false))
 	b.WriteString(causes(r.Causes))
 	b.WriteString("## 만든 방법\n\n")
 	b.WriteString("- `steward retro`가 로컬 이벤트 로그를 결정론적 규칙으로 집계했습니다. 명시(explicit)는 `steward worker feedback` 기록이고, 관측 후보(inferred)는 자동 이벤트에서 읽은 것이라 원인이 확정된 것이 아닙니다.\n")
 	b.WriteString("- 이 저장소로 귀속된 신호만 셌습니다. 개별 작업 이름·경로·대화 원문은 담지 않습니다.\n")
 	b.WriteString("- 원인 후보는 관측 근거와 반증 조건을 함께 적었습니다. 근거가 모자란 신호는 귀속 불가로 남겼습니다.\n")
+	if r.Summary.Transcript != nil {
+		b.WriteString("- 대화 로그 보조 분류(transcript)는 이 저장소로 귀속된 로컬 세션의 사용자 발화를 결정론적 패턴으로 센 개수입니다. 대화 원문·세션 정보는 담지 않고, 신호 합계·minCount·원인 후보에 넣지 않습니다.\n")
+	}
 	return b.String()
 }
 
@@ -71,6 +75,7 @@ func Local(r Report) string {
 		fmt.Fprintf(&b, "대상 저장소: %s (이 저장소로 귀속된 이벤트만 셈)\n\n", r.Repo)
 	}
 	b.WriteString(aggregate(r))
+	b.WriteString(transcriptSection(r.Summary.Transcript, true))
 	b.WriteString(causes(r.Causes))
 	b.WriteString("## 작업별 신호 (로컬 전용)\n\n")
 	if len(r.Signals) == 0 {
@@ -146,6 +151,46 @@ func aggregate(r Report) string {
 	fmt.Fprintf(&b, "| hook 거부 | %d |\n", s.Operational.HookDenied)
 	fmt.Fprintf(&b, "| hook 거부 사유 | %s |\n", countList(s.Operational.HookDeniedByReason, nil))
 	fmt.Fprintf(&b, "| 워커 결과 줄 누락·깨짐 | %d |\n\n", s.Operational.RunResultIssues)
+	return b.String()
+}
+
+// transcriptSection은 대화 로그 보조 분류 집계 절이다(t가 nil이면 빈 문자열). 카테고리·개수만 쓴다.
+// local이 아니면(외부 산출물) 세션·발화 수와 저장소별 표 없이 종류별·카테고리별 개수만 쓰고, minCount 미만으로
+// 생략된 집계(Omitted)는 생략 표시만 쓴다.
+func transcriptSection(t *TranscriptSummary, local bool) string {
+	if t == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## 대화 로그 보조 분류 (transcript)\n\n")
+	b.WriteString("> 보조 신호입니다. 로컬 세션 기록의 사용자 발화를 결정론적 패턴으로 분류한 개수이며, 위 집계의 합계·minCount·원인 후보에 넣지 않습니다.\n\n")
+	if local {
+		fmt.Fprintf(&b, "세션: 기간 안 발화가 있는 세션 %d개 중 허용 저장소로 귀속 %d개, 제외 %d개 (사용자 발화 %d건)\n\n", t.SessionsScanned, t.SessionsMatched, t.SessionsExcluded, t.Messages)
+	} else if t.Omitted {
+		b.WriteString("minCount 미만으로 생략했습니다(소량 집계로 개별 작업을 유추하지 않게 개수를 싣지 않음).\n\n")
+		return b.String()
+	}
+	b.WriteString("| 재지시(redo) | 불수용(reject) | 오작업(wrong) | 합계 |\n| --- | --- | --- | --- |\n")
+	fmt.Fprintf(&b, "| %d | %d | %d | %d |\n\n", t.Kinds.Redo, t.Kinds.Reject, t.Kinds.Wrong, t.Kinds.Total())
+	b.WriteString("| 카테고리 | 건수 |\n| --- | --- |\n")
+	for _, c := range Categories() {
+		fmt.Fprintf(&b, "| %s | %d |\n", categoryLabels[c], t.ByCategory[c])
+	}
+	b.WriteString("\n")
+	if !local || len(t.ByRepo) == 0 {
+		return b.String()
+	}
+	repos := make([]string, 0, len(t.ByRepo))
+	for repo := range t.ByRepo {
+		repos = append(repos, repo)
+	}
+	sort.Strings(repos)
+	b.WriteString("| 저장소 (로컬 전용) | 세션 | 발화 | redo/reject/wrong |\n| --- | --- | --- | --- |\n")
+	for _, repo := range repos {
+		c := t.ByRepo[repo]
+		fmt.Fprintf(&b, "| %s | %d | %d | %d/%d/%d |\n", cell(repo), c.Sessions, c.Messages, c.Kinds.Redo, c.Kinds.Reject, c.Kinds.Wrong)
+	}
+	b.WriteString("\n")
 	return b.String()
 }
 

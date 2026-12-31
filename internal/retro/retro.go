@@ -6,6 +6,7 @@
 package retro
 
 import (
+	"encoding/json"
 	"slices"
 	"sort"
 	"strconv"
@@ -24,6 +25,9 @@ const Version = 1
 const (
 	Explicit = "explicit"
 	Inferred = "inferred"
+	// Transcript는 로컬 대화 로그(Claude Code·Codex 세션 기록)의 사용자 발화를 결정론적 패턴으로 분류한 보조 신호다.
+	// explicit·inferred와 따로 세고 Summary.Total·minCount에 넣지 않는다.
+	Transcript = "transcript"
 )
 
 // 신호 종류(steward worker feedback --kind와 같음).
@@ -134,6 +138,84 @@ type Summary struct {
 	ReworkAfterMustFix  int         `json:"reworkAfterMustFix"`
 	MustFixBeforeRework int         `json:"mustFixBeforeRework"`
 	Operational         Operational `json:"operational"`
+	// Transcript는 --include-transcripts일 때만 채우는 대화 로그 보조 분류 집계다(카테고리·개수만). Total에 넣지 않는다.
+	Transcript *TranscriptSummary `json:"transcript,omitempty"`
+}
+
+// TranscriptCounts는 대화 로그 보조 분류의 개수다. Sessions는 기간 안 사용자 발화가 있던 세션 수, Messages는 그 발화 수다.
+// ByCategory는 신호(종류별 1건) 단위라 합이 Kinds.Total()과 같다.
+type TranscriptCounts struct {
+	Sessions   int            `json:"sessions"`
+	Messages   int            `json:"messages"`
+	Kinds      KindCounts     `json:"kinds"`
+	ByCategory map[string]int `json:"byCategory"`
+}
+
+// TranscriptSummary는 대화 로그 보조 분류 집계다. 대화 원문·로컬 경로·세션 ID·slug는 담지 않는다.
+// 허용 저장소(retro.allowedRepos)로 귀속된 세션만 Kinds·ByCategory·ByRepo에 넣고 나머지는 제외 수로만 센다.
+// 외부 산출물용(ForRepo)에는 대상 저장소의 종류별·카테고리별 개수만 남긴다(세션·발화 수 없음, minCount 미만이면 생략).
+type TranscriptSummary struct {
+	Confidence       string         `json:"confidence"`
+	SessionsScanned  int            `json:"sessionsScanned,omitempty"`
+	SessionsMatched  int            `json:"sessionsMatched"`
+	SessionsExcluded int            `json:"sessionsExcluded,omitempty"`
+	Messages         int            `json:"messages"`
+	Kinds            KindCounts     `json:"kinds"`
+	ByCategory       map[string]int `json:"byCategory"`
+	// ByRepo는 허용 저장소별 집계다(로컬 전용).
+	ByRepo map[string]TranscriptCounts `json:"byRepo,omitempty"`
+	// Omitted는 외부 산출물에서 합계가 minCount 미만이라 개수를 생략했다는 뜻이다(Kinds·ByCategory는 0).
+	Omitted bool `json:"omitted,omitempty"`
+	// external은 ForRepo가 만든 외부 산출물용 집계다. JSON에 종류별·카테고리별 개수(생략이면 그것도 없이)만 쓴다.
+	external bool
+}
+
+// MarshalJSON은 외부 산출물용 집계(ForRepo)면 세션·발화 수 없이 종류별·카테고리별 개수만, minCount 미만으로
+// 생략했으면 생략 표시만 쓴다. 로컬 집계는 필드 그대로다.
+func (t TranscriptSummary) MarshalJSON() ([]byte, error) {
+	type plain TranscriptSummary
+	if !t.external {
+		return json.Marshal(plain(t))
+	}
+	out := struct {
+		Confidence string         `json:"confidence"`
+		Omitted    bool           `json:"omitted,omitempty"`
+		Kinds      *KindCounts    `json:"kinds,omitempty"`
+		ByCategory map[string]int `json:"byCategory,omitempty"`
+	}{Confidence: t.Confidence, Omitted: t.Omitted}
+	if !t.Omitted {
+		out.Kinds, out.ByCategory = &t.Kinds, t.ByCategory
+	}
+	return json.Marshal(out)
+}
+
+// NewTranscriptSummary는 빈 집계다.
+func NewTranscriptSummary() TranscriptSummary {
+	return TranscriptSummary{Confidence: Transcript, ByCategory: map[string]int{}}
+}
+
+// ForRepo는 외부 산출물용 집계다. repo와 정확히 같은 저장소의 종류별·카테고리별 개수만 남기고(세션·발화 수는 활동량을
+// 드러내므로 넣지 않음), repo가 비었거나 집계에 없으면 0이다(fail-closed). 합계가 minCount 미만이면 소량 집계로 개별
+// 작업을 유추하지 않게 개수를 비우고 Omitted로 표시한다. ByCategory에는 Categories()의 키가 모두 있다.
+func (t TranscriptSummary) ForRepo(repo string, minCount int) *TranscriptSummary {
+	out := NewTranscriptSummary()
+	out.external = true
+	for _, c := range Categories() {
+		out.ByCategory[c] = 0
+	}
+	if c, ok := t.ByRepo[repoid.Canonical(repo)]; ok && repo != "" {
+		out.Kinds = c.Kinds
+		for k, v := range c.ByCategory {
+			out.ByCategory[k] = v
+		}
+	}
+	if out.Kinds.Total() < minCount {
+		out.Kinds, out.Omitted = KindCounts{}, true
+		for k := range out.ByCategory {
+			out.ByCategory[k] = 0
+		}
+	}
+	return &out
 }
 
 // Report는 retro 분석 결과다.

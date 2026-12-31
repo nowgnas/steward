@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -13,10 +14,11 @@ import (
 
 	"github.com/nowgnas/steward/internal/config"
 	"github.com/nowgnas/steward/internal/retro"
+	"github.com/nowgnas/steward/internal/retro/transcript"
 	"github.com/nowgnas/steward/internal/state"
 )
 
-const retroUsage = "사용법: steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--dry-run] [--create-pr --repo <경로>] [--patch]"
+const retroUsage = "사용법: steward retro [--since <기간>|--from <날짜> --to <날짜>] [--min-count <N>] [--output <경로>] [--json] [--include-transcripts] [--dry-run] [--create-pr --repo <경로>] [--patch]"
 
 // retroTimeout은 --create-pr 한 번(정책 검사·fetch·push·PR 생성)에 쓰는 최대 시간이다.
 const retroTimeout = 5 * time.Minute
@@ -92,6 +94,7 @@ func (a app) runRetro(args []string) int {
 	createPR := fs.Bool("create-pr", false, "")
 	repoPath := fs.String("repo", "", "")
 	patch := fs.Bool("patch", false, "")
+	includeTranscripts := fs.Bool("include-transcripts", false, "")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
 		return a.usage("%s\n%s", flagError(err), retroUsage)
@@ -127,6 +130,14 @@ func (a app) runRetro(args []string) int {
 		return a.fail(err)
 	}
 	local := retro.Build(events, from, to, retro.Options{})
+	var transcripts retro.TranscriptSummary
+	if *includeTranscripts {
+		transcripts, err = a.scanTranscripts(cfg, from, to)
+		if err != nil {
+			return a.fail(err)
+		}
+		local.Summary.Transcript = &transcripts
+	}
 	if *output != "" {
 		if code := a.writeRetroOutput(*output, local, *asJSON); code != exitOK {
 			return code
@@ -156,6 +167,10 @@ func (a app) runRetro(args []string) int {
 	}
 	day := a.clock()
 	ext := retro.Build(events, from, to, retro.Options{External: true, Repo: pol.Repo})
+	if *includeTranscripts {
+		// 보조 신호는 대상 저장소의 개수만 넣고(합계가 need 미만이면 생략) Summary.Total(minCount 비교 값)에는 더하지 않는다.
+		ext.Summary.Transcript = transcripts.ForRepo(pol.Repo, need)
+	}
 	if *patch {
 		return a.runRetroPatch(ctx, run, pol, ext, need, *dryRun, *asJSON)
 	}
@@ -331,6 +346,41 @@ func (a app) printRetroPatchPreview(p retroPatchPreview) {
 	fmt.Fprintf(a.stdout, "--- CLI 프롬프트 ---\n%s", p.Prompt)
 }
 
+// transcriptTimeout은 --include-transcripts의 세션 기록 스캔(저장소 확인 git 호출 포함)에 쓰는 최대 시간이다.
+const transcriptTimeout = 5 * time.Minute
+
+// scanTranscripts는 로컬 세션 기록의 사용자 발화를 보조 분류한다. retro.allowedRepos로 귀속된 세션만 센다.
+func (a app) scanTranscripts(cfg config.Config, from, to time.Time) (retro.TranscriptSummary, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), transcriptTimeout)
+	defer cancel()
+	sum, err := transcript.Scan(ctx, transcript.Options{
+		Roots: map[string]string{
+			config.CLIClaude: cfg.SessionLogRoot(config.CLIClaude),
+			config.CLICodex:  cfg.SessionLogRoot(config.CLICodex),
+		},
+		AllowedRepos: cfg.Retro.AllowedRepos,
+		From:         from,
+		To:           to,
+		Resolve:      a.transcriptResolver,
+	})
+	if err != nil {
+		return sum, transcriptScanError(err)
+	}
+	return sum, nil
+}
+
+// transcriptScanError는 스캔 실패를 원인별 문구로 바꾼다. 원래 오류 문자열(로컬 경로가 들어갈 수 있음)은 싣지 않는다.
+func transcriptScanError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("대화 로그 보조 분류를 끝내지 못했습니다(시간 제한 %v 초과)", transcriptTimeout)
+	case errors.Is(err, context.Canceled):
+		return errors.New("대화 로그 보조 분류를 끝내지 못했습니다(취소됨)")
+	default:
+		return errors.New("대화 로그 보조 분류를 끝내지 못했습니다")
+	}
+}
+
 // effectiveMinCount는 PR(미리보기 포함)에 쓰는 최소 신호 수다. 설정 retro.minCount(0이면 기본값)가 프라이버시
 // 하한이라 --min-count는 그보다 높일 수만 있고 낮출 수 없다(flagMin이 0이면 지정하지 않은 것).
 func effectiveMinCount(cfgMin, flagMin int) int {
@@ -403,6 +453,12 @@ func (a app) printRetroPreview(p retroPreview) {
 		need = "미달 → PR 건너뜀"
 	}
 	fmt.Fprintf(a.stdout, "신호: %d건 (minCount %d %s)\n", p.Signals, p.MinCount, need)
+	if t := p.Summary.Transcript; t != nil && t.Omitted {
+		fmt.Fprintln(a.stdout, "대화 로그 보조 분류(transcript): minCount 미만으로 생략")
+	} else if t != nil {
+		fmt.Fprintf(a.stdout, "대화 로그 보조 분류(transcript): redo %d · reject %d · wrong %d (minCount에 넣지 않음)\n",
+			t.Kinds.Redo, t.Kinds.Reject, t.Kinds.Wrong)
+	}
 	fmt.Fprintf(a.stdout, "브랜치: %s\n파일: %s\n", p.Branch, p.File)
 	fmt.Fprintln(a.stdout, "중복 검사(원격 브랜치·열린 retro PR)는 --create-pr 때 합니다.")
 	fmt.Fprintf(a.stdout, "PR 제목: %s\n--- PR 본문 ---\n%s", p.Title, p.Body)
