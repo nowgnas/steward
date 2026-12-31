@@ -16,7 +16,8 @@ import (
 
 const eventsFile = "events.jsonl"
 
-// maxEventsBytes를 넘으면 events.jsonl을 events.jsonl.1로 돌린다(한 세대만 남김).
+// maxEventsBytes를 넘으면 events.jsonl을 events.jsonl.1로 돌린다(한 세대만 남김). 지워지는 세대의 리뷰 게이트
+// 판정은 review-gates.json으로 옮긴다(gate_history.go).
 // 상태 뷰가 갱신마다 파일 전체를 읽으므로 크기를 묶어 둔다(변수: 테스트에서 줄임).
 var maxEventsBytes int64 = 1 << 20
 
@@ -96,6 +97,10 @@ func (s *Store) appendEvent(e Event, how int) error {
 	return s.withLock(eventsFile, how, func() error {
 		path := filepath.Join(s.dir, eventsFile)
 		if fi, err := os.Stat(path); err == nil && fi.Size()+int64(len(line)) > maxEventsBytes {
+			// 지워질 events.jsonl.1의 리뷰 게이트 판정을 먼저 옮긴다. 옮기지 못하면 돌리지 않는다(열린 게이트가 사라짐).
+			if err := s.carryGateHistory(); err != nil {
+				return fmt.Errorf("이벤트 로그를 돌리지 못했습니다: %w", err)
+			}
 			if err := os.Rename(path, path+".1"); err != nil {
 				return fmt.Errorf("이벤트 로그를 돌리지 못했습니다: %w", err)
 			}
