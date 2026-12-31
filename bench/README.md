@@ -31,7 +31,7 @@ internal/bench/     과제 읽기·작업 폴더·실행·채점·요약
 
 - `prompt.md`: 에이전트에게 주는 요청
 - `setup/`: (리뷰 과제) 예제 저장소에 덮어쓰고 "리뷰 대상 변경"으로 커밋할 파일
-- `acceptance/`: 채점 때 덮어쓸 수용 테스트(이름은 `TestAccept…`)
+- `acceptance/`: 채점 때 덮어쓸 수용 테스트(이름은 `TestAccept…`). replay 과제는 선택(아래 "replay 과제")
 - `hidden/`: 채점 때 덮어쓸 숨긴 테스트(이름은 `TestHidden…`). 수용 테스트 밖 결함을 봅니다
 - `solution/`: 기준 해답. 코드 과제는 덮어쓸 파일, 리뷰·모호 과제는 기대 답변 예시 `output.md`
 - `task.json`: `kind`, `title`, 리뷰 과제의 `defects`(결함 이름과 찾았다고 볼 표현의 정규식, 대소문자 무시)
@@ -40,7 +40,7 @@ internal/bench/     과제 읽기·작업 폴더·실행·채점·요약
 
 예제 저장소 과제는 쉬워서 구성 차이가 잘 드러나지 않습니다(2026-12-23 벤치에서 12개 중 11개가 세 구성 모두 3/3). 그래서 실제 저장소의 지난 작업(머지된 PR 하나)을 다시 풀게 하는 과제를 둡니다(SWE-bench 방식, #45). 지금은 steward 자신의 PR 세 개입니다.
 
-`task.json`에 `source`가 있으면 replay 과제이고, `acceptance/`·`solution/`·`setup/` 폴더 없이 source가 가리키는 커밋에서 꺼냅니다.
+`task.json`에 `source`가 있으면 replay 과제이고, `solution/`·`setup/` 폴더 없이 source가 가리키는 커밋에서 꺼냅니다. 수용 테스트도 보통 그 커밋에서 꺼내지만, 과제 폴더에 `acceptance/`를 두고 그것으로 채점할 수도 있습니다(아래 "동작만 보는 수용 테스트").
 
 ```json
 {
@@ -60,12 +60,25 @@ internal/bench/     과제 읽기·작업 폴더·실행·채점·요약
 - **`repo`:** `self`(과제 폴더가 든 git 저장소, 기본 `bench/tasks`면 steward)나 로컬 저장소의 절대 경로(`~/` 허용)입니다. git 저장소 밖의 `--tasks-dir`에서 `self`를 쓰면 원인을 알리는 오류로 거부하니 절대 경로를 적으세요. 네트워크를 쓰지 않으므로 URL은 받지 않고, 미리 클론해 둔 경로를 씁니다. 두 커밋이 저장소에 있어야 합니다(얕은 클론이면 전체 이력을 받아 두세요).
 - **시작점:** 작업 폴더에는 `base` 커밋의 파일만 풉니다(`git archive`). 원본 이력을 옮기지 않으므로 에이전트가 해답 커밋을 볼 수 없습니다. 작업 폴더는 예제 저장소 과제처럼 커밋 하나짜리 새 저장소입니다.
 - **수용 테스트:** 채점 때 `acceptance`의 테스트 파일을 `solution` 시점 내용으로 덮어쓰고, `testPackages`(기본 `./...`)로 `go test`를 돌립니다. 전체가 통과하고 `acceptTests`(PR이 더한 테스트 함수)가 모두 통과해야 통과입니다. 돌지 않은 이름(빌드 실패 등)은 실패로 셉니다.
-- **기준 해답:** `base..solution` 변경 중 `acceptance` 파일을 뺀 나머지(수정·추가·삭제·실행 권한)입니다. `make bench-check`가 "해답은 통과, 시작점은 실패"를 확인합니다.
+- **기준 해답:** `base..solution` 변경 중 `acceptance` 파일을 뺀 나머지(수정·추가·삭제·실행 권한)입니다. `acceptance/`를 둔 과제는 PR의 테스트까지 포함한 변경 전체입니다. `make bench-check`가 "해답은 통과, 시작점은 실패"를 확인합니다.
 - **숨긴 테스트:** 선택입니다. `hidden/`이 있으면 예제 저장소 과제처럼 `TestHidden…`을 덮어써 한 번 더 돌리고, 없으면 따로 돌리지 않습니다.
 - **`testPackages`:** steward 자신을 과제로 쓰면 전체 테스트가 오래 걸리고 환경을 타는 테스트(e2e 등)도 있어, PR이 건드린 패키지로 좁혔습니다.
 - **steward를 과제로 쓸 때:** 작업 폴더의 테스트는 각자 임시 HOME·상태 폴더를 만들어 쓰므로, 실행 중인 steward의 설정·상태와 섞이지 않습니다.
 - replay 과제의 자체 검사는 steward 테스트를 과제마다 네 번 돌려 몇 분 걸립니다. 그래서 `go test ./...`(CI)는 replay 채점을 작은 저장소로만 확인하고, 실제 replay 과제는 `make bench-check`로 확인합니다.
-- 수용 테스트는 PR의 테스트를 그대로 쓰므로 PR이 정한 함수 이름·메시지에 묶일 수 있습니다. 실제 CLI로 돌린 결과를 보고 지시문을 다듬습니다.
+- 수용 테스트는 PR의 테스트를 그대로 쓰므로 PR이 정한 함수 이름·메시지에 묶일 수 있습니다. 실제 CLI로 돌린 결과를 보고 지시문을 다듬습니다. 사용자가 보는 계약(오류 문구, 표시 형식, 경계 사례)이면 `prompt.md`에 적고, 내부 API·인자·출력 칸처럼 구현 세부에 묶였으면 아래처럼 동작만 보는 수용 테스트로 바꿉니다.
+
+#### 동작만 보는 수용 테스트 (`acceptance/`)
+
+PR의 테스트가 내부 함수·타입 이름, 외부 명령 인자, JSON 키, 출력 칸 맞춤 같은 구현 세부에 묶여 있으면, 지시문을 제대로 따른 구현도 떨어집니다. 이때는 과제 폴더에 `acceptance/`를 두고 `source.acceptance`를 비웁니다(둘을 함께 두면 형식 오류).
+
+- **채점:** `source.acceptance` 대신 `acceptance/`를 저장소 루트 기준으로 덮어쓰고, 나머지(`testPackages` 전체 통과, `acceptTests`가 모두 통과)는 같습니다. PR의 테스트 파일은 덮어쓰지 않으므로 에이전트가 쓴 테스트가 그대로 돕니다.
+- **이름:** `acceptance/`의 테스트 함수는 `TestAccept…`로 시작하고, `acceptTests`에 그 이름을 적습니다. 파일 이름은 에이전트가 만들 법한 이름과 겹치지 않게 짓습니다.
+- **기대 동작:** 기준 해답의 실제 동작(CLI 출력, 종료 코드, 저장소·상태 파일)에서 뽑고, 지시문(`prompt.md`)에 그 계약을 적습니다. `make bench-check`로 해답은 통과, 시작점은 실패를 확인하고, 기능을 하나씩 뺀 변형이 떨어지는지도 손으로 확인합니다.
+- **예:** `replay-worktree-remote-base`는 `cmd/steward/accept_remote_base_test.go`(`package main_test`)가 작업 폴더의 steward를 빌드해 임시 HOME·상태 폴더·bare 원격으로 `wt create`·`worker start`·`worker run`을 실행하고, 출력 JSON의 `baseRef`·`fetched`·`baseCommit`, 만든 worktree의 HEAD, 로컬 `main`, 종료 코드만 봅니다. 끝나지 않는 fetch는 PATH 앞의 가짜 `git`으로 흉내 내므로 이 테스트 하나가 30초쯤 걸립니다.
+
+#### 과제를 바꾸면 이전 결과와 비교할 수 없습니다
+
+`prompt.md`·수용 테스트·`task.json`을 바꾸면 같은 과제 ID라도 다른 과제입니다. 바꾼 커밋 전후의 결과 파일은 `compare`로 맞대지 말고, 바꾼 뒤 구성마다 새로 돌린 결과끼리 비교하세요(`compare`는 과제 내용이 같은지 확인하지 않습니다). 2027-01-01(#101)에 세 replay 과제를 바꿨습니다: `replay-worker-run-stdin`·`replay-prompt-file-relative`는 수용 테스트가 보는 계약(오류 문구, `찾은 경로:` 표시, 경계 사례)을 지시문에 적었고, `replay-worktree-remote-base`는 PR 테스트 대신 동작만 보는 수용 테스트로 채점합니다. 그 전의 replay 결과(예: main 615bf61의 세 구성 0/3)는 지금 과제와 비교하지 않습니다.
 
 ## 실행
 
