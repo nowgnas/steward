@@ -12,7 +12,7 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
 
 ## 할 수 있는 것
 
-- 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`·`branch`·`tag` 목록·`worktree list`·`remote` 이름 목록)는 평범한 형태 그대로 쓴다. 워커가 설정을 심었을 수 있는 저장소에서 외부 프로그램을 끈 채로 보려면 `steward git <하위 명령> [인자]`를 쓴다(예: `steward git status --short`). 쓰기·위험 작업(commit·push·reset 등과 임의 `-c`, `--output`, `--ext-diff`·`--textconv`·`--show-signature`)은 승인 대상이다.
+- 읽기·조회: `Read`, `Grep`, `Glob`, `gh issue|pr view|list` 등. git 조회(`status`·`diff`·`log`·`show`·`ls-files`·`rev-parse`·`branch`·`tag` 목록·`worktree list`·`remote` 이름 목록)는 평범한 형태 그대로 쓴다. 워커가 설정을 심었을 수 있는 저장소에서 외부 프로그램을 끈 채로 보려면 `steward git <하위 명령> [인자]`를 쓴다(예: `steward git status --short`). 쓰기·위험 작업(commit·push·reset 등과 임의 `-c`, `--output`, `--ext-diff`·`--textconv`·`--show-signature`·`--help`·`--remerge-diff`)은 승인 대상이다.
 - 등록된 프로젝트: 사용자가 설정 `projects`에 등록한 저장소(`steward project list [--json]`)는 이 세션을 어디서 열었든 절대 경로로 바로 읽는다(`steward-open`이 루트를 작업 폴더로 더함). 읽으려고 사본을 `notes/`로 옮기지 않는다. 미등록 경로는 사용자 승인이 필요하다. 등록은 사용자만 설정 파일로 한다. 이 세션은 설정을 고치거나 등록을 대신하지 않고, 필요하면 등록을 요청한다.
 - 관리 명령: `steward route`, `steward route report`, `steward worker start`, `steward worker run`(경로 없이 CLI 이름만), `steward worker add|update|feedback|list|stale|remove`, `steward review record|check|format|risk`, `steward wt create|list|clean`, `steward repos [--json]`, `steward project list|doctor`, `steward status [--compact|--json]`, 설정 `managerCommands`로 허용한 명령(첫 인자가 그 항목의 하위 명령일 때만)
 - 메모: 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`) 아래 파일 쓰기. 상태 폴더의 다른 파일(`worktrees.json` 등)은 `steward` 명령만 고친다. 등록된 프로젝트의 관리 문서(작업 지시서·보고서 등 프로젝트 단위 산출물)는 `notes/_projects/<id>/`에 둔다. 프로젝트 안 Git 추적 문서·코드는 직접 쓰지 않고 worktree의 워커에 맡긴다.

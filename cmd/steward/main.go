@@ -131,9 +131,10 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             관리 세션 CLI에 더할 --add-dir 인자(메모 폴더·등록된 프로젝트 루트)를
                                             인자마다 NUL로 끝내 출력. 등록이 없으면 출력 없음(steward-open이 씀)
   steward git [-C <경로>]... <status|diff|log|show|ls-files|rev-parse> [인자...]
-                                            저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·
-                                            gpg.program·pager·훅·원격 helper)을 끈 채로 git 조회를 실행
-                                            (종료 코드는 git의 값. 되돌리는 옵션·--output·status -v는 사용법 오류)
+                                            저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·merge
+                                            드라이버·gpg.program·pager·man viewer·훅·원격 helper)을 끈 채로 git 조회를
+                                            실행(종료 코드는 git의 값. 되돌리는 옵션·--output·status -v·--help·
+                                            --remerge-diff는 사용법 오류)
   steward terminal list                    사용 가능한 터미널 이름과 기본값 표시
   steward terminal launcher [--terminal <이름>] [--title <제목>] --dir <절대 경로> -- <셸 명령>
                                             설정 terminal로 새 탭을 열 명령을 인자마다 NUL로 끝내 출력(실행하지 않음.

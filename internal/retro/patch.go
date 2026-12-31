@@ -173,7 +173,7 @@ func claudeSettings(allowed []string) string {
 
 // claudeGitConfig는 CLI 안에서 실행되는 git이 저장소 설정의 프로그램(훅·fsmonitor·ssh·자격 증명 helper·서명·외부
 // diff·pager)을 실행하지 않게 하는 설정이다. GIT_CONFIG_COUNT 환경으로 넣으면 명령줄 -c처럼 저장소 설정보다 우선한다.
-// filter·diff 드라이버는 이름이 저장소마다 달라 ClaudePatcher가 safegit.DriverOverrides로 찾아 덧붙인다.
+// filter·diff·merge 드라이버는 이름이 저장소마다 달라 ClaudePatcher가 safegit.DriverOverrides로 찾아 덧붙인다.
 var claudeGitConfig = []string{
 	"core.hooksPath=/dev/null",
 	"core.fsmonitor=false",
