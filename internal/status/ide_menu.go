@@ -150,7 +150,7 @@ func (m *ideMenu) lines(height, width int) []string {
 			items = append(items, head+path)
 		}
 	} else {
-		title = fmt.Sprintf("Open %s (%s) — choose an app", StripControl(m.wt.Slug), StripControl(displayPath(m.wt.Path)))
+		title = appTitle(StripControl(m.wt.Slug), StripControl(displayPath(m.wt.Path)), width)
 		for _, ide := range m.ides {
 			items = append(items, ide.Name)
 		}
@@ -234,6 +234,29 @@ func truncateEnd(s string, w int) string {
 		rs = rs[:len(rs)-1]
 	}
 	return string(rs) + "…"
+}
+
+// appTitle은 앱 단계 제목이다. 뒤를 자르면 앱을 고르는 단계라는 것이 사라지므로, 폭이 모자라면
+// 경로 앞쪽을 줄이고, 경로에 8칸도 남지 않으면 경로를 빼고, 그래도 넘치면 slug 뒤를 줄인다.
+// width가 0보다 크면 돌려주는 제목은 항상 width 칸 안에 든다.
+func appTitle(slug, path string, width int) string {
+	const tail = " — choose an app"
+	full := "Open " + slug + " (" + path + ")" + tail
+	if width <= 0 || DisplayWidth(full) <= width {
+		return full
+	}
+	if room := width - DisplayWidth("Open "+slug+" ()"+tail); room >= 8 {
+		return "Open " + slug + " (" + shortenLeft(path, room) + ")" + tail
+	}
+	if DisplayWidth("Open "+slug+tail) <= width {
+		return "Open " + slug + tail
+	}
+	// slug도 3칸("x…" 이상)이 남지 않을 만큼 좁으면 앱을 고르라는 말만 남긴다.
+	if room := width - DisplayWidth("Open "+tail); room >= 3 {
+		return "Open " + truncateEnd(slug, room) + tail
+	}
+	// 이보다 좁으면(13칸 미만) 이 문구도 폭에 맞게 자른다. 호출자가 아니라 여기서도 폭을 넘지 않게 해 둔다.
+	return truncateEnd("Choose an app", width)
 }
 
 // shortenLeft는 s가 표시 폭 w를 넘으면 앞을 잘라 "…"을 붙인다(경로 끝을 남김). w가 너무 작으면 그대로 둔다.

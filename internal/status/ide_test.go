@@ -256,6 +256,44 @@ func TestIDEMenu(t *testing.T) {
 	if got[2] != "> job  …worktrees/repo/job-folder" && !strings.HasSuffix(got[2], "job-folder") {
 		t.Fatalf("경로 끝을 남겨야 함: %q", got[2])
 	}
+	// 앱 단계 제목도 경로 앞쪽을 줄여, 폭이 모자라도 무엇을 고르는지("choose an app")를 남긴다(이슈 #98).
+	m.handle(keyEnter)
+	for _, w := range []int{40, 60} {
+		title := m.lines(0, w)[0]
+		if DisplayWidth(title) > w || !strings.HasPrefix(title, "Open job (…") || !strings.HasSuffix(title, "job-folder) — choose an app") {
+			t.Fatalf("폭 %d 앱 제목 = %q", w, title)
+		}
+	}
+	if title := m.lines(0, 80)[0]; title != "Open job (/very/long/path/to/the/worktrees/repo/job-folder) — choose an app" {
+		t.Fatalf("폭이 넉넉하면 경로를 그대로 보여야 함: %q", title)
+	}
+	// 경로에 8칸도 남지 않을 만큼 좁거나 slug가 길어도 앱 단계임을 남긴다. 경계: 폭 35부터 경로, 24부터 slug.
+	for w := 13; w <= 80; w++ {
+		title := m.lines(0, w)[0]
+		if DisplayWidth(title) > w || !strings.Contains(strings.ToLower(title), "choose an app") {
+			t.Fatalf("폭 %d 앱 제목 = %q", w, title)
+		}
+	}
+	for w, want := range map[int]string{
+		35: "Open job (…-folder) — choose an app",
+		34: "Open job — choose an app",
+		24: "Open job — choose an app",
+		23: "Choose an app",
+	} {
+		if title := m.lines(0, w)[0]; title != want {
+			t.Fatalf("폭 %d 앱 제목 = %q, 기대 %q", w, title, want)
+		}
+	}
+	// appTitle 자체도 13칸보다 좁은 폭에서 폭을 넘는 문자열을 돌려주지 않는다(다른 호출자가 생겨도 잘리지 않게).
+	for w := 1; w < 13; w++ {
+		if title := appTitle("job", "/very/long/path", w); DisplayWidth(title) > w || title == "" {
+			t.Fatalf("폭 %d appTitle = %q", w, title)
+		}
+	}
+	long := &ideMenu{wt: &OpenTarget{Slug: "a-very-long-worktree-slug-name", Path: "/wt/x"}, ides: IDEs}
+	if title := long.lines(0, 40)[0]; title != "Open a-very-long-worktr… — choose an app" {
+		t.Fatalf("slug가 길면 slug 뒤를 줄여야 함: %q", title)
+	}
 	// 제어 문자는 지운다.
 	m = &ideMenu{targets: []OpenTarget{{Slug: "x\x1b[2Jy", Path: "/wt/x"}}, ides: IDEs}
 	if strings.Contains(strings.Join(m.lines(0, 0), "\n"), "\x1b") {
