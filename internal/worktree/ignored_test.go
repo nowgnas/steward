@@ -211,9 +211,41 @@ func TestCleanArtifactEdgeCases(t *testing.T) {
 		if err := os.Chmod(dir, 0); err != nil {
 			t.Fatal(err)
 		}
+		// 권한을 되돌려야 t.TempDir가 지울 수 있다.
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-		it := cleanOne(t, m, CleanOptions{Apply: true, KeepArtifacts: true})
-		if it.Action != ActionSkip || !strings.Contains(it.Reason, "cannot check artifacts safely") {
+		// git status는 열 수 없는 폴더를 경고만 하고 목록에서 빼므로, 이를 놓치면 ignored 항목이 없는 것으로
+		// 보고 지우려다 git worktree remove가 'Directory not empty'로 실패했다(#99). --discard-ignored여도 남긴다.
+		for _, opts := range []CleanOptions{
+			{Apply: true, KeepArtifacts: true},
+			{Apply: true, DiscardIgnored: true},
+			{Apply: true, KeepArtifacts: true, DiscardIgnored: true},
+		} {
+			it := cleanOne(t, m, opts)
+			if it.Action != ActionSkip || !strings.Contains(it.Reason, "cannot check artifacts safely") ||
+				!strings.Contains(it.Reason, "reports/inner/") || !strings.Contains(it.Reason, "chmod u+rx") {
+				t.Fatalf("%+v: %+v", opts, it)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(wt, "reports")); err != nil {
+			t.Fatal("worktree가 지워짐:", err)
+		}
+		if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0 {
+			t.Fatalf("권한을 바꾸면 안 됨: %v %v", fi, err)
+		}
+	})
+	t.Run("읽을 수 없는 추적 밖 폴더", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root는 권한 검사를 받지 않음")
+		}
+		m, _, wt := mergedWithIgnored(t, "lockedut", map[string]string{"reports/a.txt": "a"})
+		dir := filepath.Join(wt, "notes")
+		writeFile(t, filepath.Join(dir, "draft.md"), "draft\n")
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		it := cleanOne(t, m, CleanOptions{Apply: true, DiscardIgnored: true})
+		if it.Action != ActionSkip || !strings.Contains(it.Reason, "change check failed") || !strings.Contains(it.Reason, "notes/") {
 			t.Fatalf("%+v", it)
 		}
 	})

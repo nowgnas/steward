@@ -1514,3 +1514,17 @@ func TestRunGitWaitDelay(t *testing.T) {
 		t.Fatalf("파이프 대기는 WaitDelay로 끝나야 함: %v (context: %v)", err, ctx.Err())
 	}
 }
+
+// TestUnreadableDirs는 git status 경고에서 열 수 없는 폴더 경로만 모으는지 본다(다른 경고는 무시).
+func TestUnreadableDirs(t *testing.T) {
+	stderr := "warning: could not open directory 'reports/inner/': Permission denied\n" +
+		"warning: something else\n" +
+		"warning: could not open directory 'a b/it's/': Permission denied\n"
+	got := unreadableDirs(stderr)
+	if len(got) != 2 || got[0] != "reports/inner/" || got[1] != "a b/it's/" {
+		t.Fatalf("got %q", got)
+	}
+	if got := unreadableDirs(""); got != nil {
+		t.Fatalf("got %q", got)
+	}
+}
