@@ -236,7 +236,7 @@ func Collect(ctx context.Context, in Input) Snapshot {
 		s.CLIs = append(s.CLIs, c)
 	}
 
-	events, err := store.ListEvents(0)
+	gateHistory, events, err := store.ListEventsWithGateHistory()
 	if err != nil {
 		s.addError("event log", err)
 	}
@@ -277,7 +277,8 @@ func Collect(ctx context.Context, in Input) Snapshot {
 	}
 
 	s.collectWorktrees(ctx, in)
-	s.buildAttention(events, now, hintInput{
+	// 게이트 판정은 회전으로 지워진 세대에서 옮겨 둔 이벤트까지 읽는다(최근 이벤트 목록에는 넣지 않음).
+	s.buildAttention(append(gateHistory, events...), now, hintInput{
 		stateDir: in.StateDir, reviews: activeReviews(reviews), table: review.NewTable(grades),
 	})
 	s.attachRisk(ctx, in, store)

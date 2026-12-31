@@ -248,6 +248,8 @@ Attention은 지금 조치할 일만 보여 줍니다. slug별 마지막 `review
 | 사람이 `steward review dismiss --slug <slug> --reason <사유>`로 재리뷰하지 않기로 정함 | 빠짐 | `dismissed`(사유는 `reason`) |
 | 워커 기록도 정리 이벤트도 없음(등록 없이 `review check`만 쓴 경우·예전 데이터) | 판정 뒤 24시간 동안만 올림 | `""`, 지나면 `expired` |
 
+판정과 그 뒤 정리 이벤트는 이벤트 로그가 돌아가도 `review-gates.json`에 남아 위 판단에 그대로 쓰입니다(아래 [이벤트 로그](#이벤트-로그-eventsjsonl)). 이 기능 전에 이미 지워진 판정은 되살리지 않습니다.
+
 - done 전환은 상태가 실제로 바뀐 `worker_updated` 이벤트로 봅니다. 이미 done인 워커를 같은 상태로 갱신(메모 등)해 갱신 시각만 바뀐 것은 done 전환이 아닙니다.
 - 판정 뒤 같은 slug에 새 불통과·판단 불가가 나오면 그 판정을 새로 봅니다(그 전의 dismiss·done은 적용하지 않음). done 뒤에 다시 한 `review check`가 불통과면 다시 올립니다.
 - 워커 기록 생성 시각만으로는 slug 재사용으로 보지 않습니다(워커 등록 전에 `review check`를 했을 수 있어 활성 경고를 숨기게 되므로). 재사용은 판정 뒤 `worker remove` 이벤트와 그 뒤에 만든 기록으로만 봅니다.
@@ -341,6 +343,7 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 - 워커 관련 이벤트에는 워커 저장소 `origin`을 정규화한 `repo`(`host/owner/repo`, 예: `github.com/owner/repo`)를 붙입니다(github.com이면 owner·repo를 소문자로). 원격이 없으면 비우고, 로컬 경로로 대신하지 않습니다. 선택 필드라 이전 로그와 호환됩니다. `steward retro`가 저장소별 집계에 씁니다.
 - 이벤트 기록에 실패해도 경고만 내고 명령 결과는 바꾸지 않습니다.
 - 읽을 때 해석할 수 없는 줄은 건너뜁니다. 1MB를 넘으면 `events.jsonl.1`로 돌리고(한 세대만 남김) 새로 씁니다.
+- 돌릴 때 지워지는 세대에서 리뷰 게이트 판정에 필요한 이벤트(slug별 마지막 불통과·판단 불가 판정과 그 뒤의 `review_dismissed`·`worker_removed`·done 전환 `worker_updated`)만 상태 폴더 `review-gates.json`(같은 잠금, 원자적 쓰기, 권한 600)으로 옮깁니다. 그래서 판정 뒤 로그가 여러 번 돌아가도 리뷰 게이트와 `review dismiss`는 같은 결과를 냅니다(최근 이벤트·`report`·`retro`는 이 파일을 읽지 않음). 통과한 slug는 옮기지 않습니다. 이 파일을 옮기지 못하면(모르는 버전 등) 로그를 돌리지 않고 이벤트 기록이 실패합니다.
 
 ### Slack 알림 (선택)
 

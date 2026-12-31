@@ -331,10 +331,12 @@ func (a app) reviewDismiss(args []string) int {
 		return a.fail(err)
 	}
 	store := state.Open(cfg.StateDir)
-	events, err := store.ListEvents(0)
+	// status와 같이 회전으로 지워진 세대에서 옮겨 둔 판정까지 본다.
+	history, events, err := store.ListEventsWithGateHistory()
 	if err != nil {
 		return a.fail(err)
 	}
+	events = append(history, events...)
 	workers, err := store.ListWorkers()
 	if err != nil {
 		return a.fail(err)

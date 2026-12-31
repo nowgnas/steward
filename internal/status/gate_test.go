@@ -55,6 +55,13 @@ func TestReviewGates(t *testing.T) {
 			closed: GateWorkerDone, result: GateFailed,
 		},
 		{
+			name: "done 전환 뒤 done인 채 다시 갱신해도 worker_done",
+			events: []state.Event{ev(3*time.Hour, state.EventReviewFailed), toDone(2 * time.Hour),
+				{At: ago(time.Hour), Type: state.EventWorkerUpdated, Slug: slug, Status: "done"}},
+			worker: &Worker{Slug: slug, Status: "done", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(time.Hour)},
+			closed: GateWorkerDone, result: GateFailed,
+		},
+		{
 			name:   "done 뒤에 다시 한 review check가 불통과면 열림",
 			events: []state.Event{toDone(3 * time.Hour), ev(time.Hour, state.EventReviewFailed)},
 			worker: &Worker{Slug: slug, Status: "done", CreatedAt: ago(5 * time.Hour), UpdatedAt: ago(3 * time.Hour)},
@@ -154,7 +161,33 @@ func TestReviewGates(t *testing.T) {
 				t.Fatalf("closedAt = %v (closed %q)", g.ClosedAt, g.Closed)
 			}
 		})
+		// 이슈 #111: 로그 회전으로 앞부분이 review-gates.json으로 옮겨져도(state.KeepGateEvents) 판정이 같아야 한다.
+		// 앞부분을 다시 합친 경우(옮긴 뒤 회전 전에 멈춤)도 본다.
+		t.Run(c.name+"/회전 뒤", func(t *testing.T) {
+			var ws []Worker
+			if c.worker != nil {
+				ws = []Worker{*c.worker}
+			}
+			want := gateKey(reviewGates(c.events, ws, now))
+			for cut := 0; cut <= len(c.events); cut++ {
+				head, tail := c.events[:cut], c.events[cut:]
+				kept := state.KeepGateEvents(append([]state.Event(nil), head...))
+				for _, in := range [][]state.Event{
+					append(append([]state.Event(nil), kept...), tail...),
+					append(state.KeepGateEvents(append(append([]state.Event(nil), kept...), head...)), tail...),
+				} {
+					if got := gateKey(reviewGates(in, ws, now)); got != want {
+						t.Fatalf("cut %d: %s, want %s", cut, got, want)
+					}
+				}
+			}
+		})
 	}
+}
+
+func gateKey(gates []ReviewGate) string {
+	b, _ := json.Marshal(gates)
+	return string(b)
 }
 
 // TestReviewGateAttentionViews는 Attention·compact·JSON·화면이 같은 판정을 쓰는지 본다. 닫힌 판정은 Attention
