@@ -222,7 +222,8 @@ func TestCleanArtifactEdgeCases(t *testing.T) {
 		} {
 			it := cleanOne(t, m, opts)
 			if it.Action != ActionSkip || !strings.Contains(it.Reason, "cannot check artifacts safely") ||
-				!strings.Contains(it.Reason, "reports/inner/") || !strings.Contains(it.Reason, "chmod u+rx") {
+				!strings.Contains(it.Reason, "reports/inner/") || !strings.Contains(it.Reason, "chmod u+rx") ||
+				!strings.Contains(it.Reason, "parent folders") {
 				t.Fatalf("%+v: %+v", opts, it)
 			}
 		}

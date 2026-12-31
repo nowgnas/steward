@@ -914,7 +914,9 @@ type UnreadableDirsError struct {
 }
 
 func (e *UnreadableDirsError) Error() string {
-	return "cannot open directories " + listNames(e.Dirs) + " — restore read and execute permission (chmod u+rx), then rerun"
+	// 폴더가 읽기만 되고(0400) 들어갈 수 없으면 git은 그 폴더가 아니라 자식 폴더를 지목하므로 상위 폴더도 보게 한다.
+	return "cannot open directories " + listNames(e.Dirs) +
+		" — check read and execute permission (chmod u+rx) on these paths and their parent folders, then rerun"
 }
 
 // unreadableDirs는 git status stderr에서 "warning: could not open directory '<경로>': <이유>" 줄의 경로를 모은다
