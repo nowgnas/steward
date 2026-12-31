@@ -484,24 +484,9 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 	if err != nil {
 		return res, err
 	}
-	topUnchanged := func() error {
-		// 취소·시간 초과 뒤에도 밖 변경을 알릴 수 있게 원래 ctx가 끝났어도 짧은 상한 안에서 다시 본다.
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRecheckTimeout)
-		defer cancel()
-		cgit := func(dir string, args ...string) (string, error) { return run.Run(cctx, dir, "git", args...) }
-		after, err := takeRepoSnapshot(cctx, cgit, req.Toplevel)
-		if err != nil {
-			return err
-		}
-		return topBefore.compare(after)
-	}
-	// withOutside는 실패로 끝나는 경로에서도 원래 저장소가 바뀌었는지 함께 알린다(바뀌었으면 두 오류를 묶는다).
-	withOutside := func(err error) error {
-		if terr := topUnchanged(); terr != nil {
-			return errors.Join(err, fmt.Errorf("또한 %w", terr))
-		}
-		return err
-	}
+	topUnchanged := func() error { return recheckOutside(ctx, run, req.Toplevel, topBefore) }
+	// withOutside는 실패로 끝나는 경로에서도 원래 저장소가 바뀌었는지 함께 알린다.
+	withOutside := func(err error) error { return joinOutside(err, topUnchanged()) }
 	wt, cleanup, err := addTempWorktree(ctx, run, req.Toplevel, req.TempDir, baseRef)
 	if err != nil {
 		return res, err
@@ -713,13 +698,7 @@ func vetCommit(ctx context.Context, run Runner, req PatchRequest, rev string, fi
 		return err
 	}
 	defer cleanup()
-	topUnchanged := func() error {
-		after, err := takeRepoSnapshot(ctx, git, req.Toplevel)
-		if err != nil {
-			return err
-		}
-		return topBefore.compare(after)
-	}
+	topUnchanged := func() error { return recheckOutside(ctx, run, req.Toplevel, topBefore) }
 	before, err := readWtState(git, wt, files)
 	if err != nil {
 		return err
@@ -728,10 +707,7 @@ func vetCommit(ctx context.Context, run Runner, req PatchRequest, rev string, fi
 		return errors.New("새 검사용 worktree에 예상 밖 변경이 있어 중단합니다")
 	}
 	if err := req.Verifier(ctx, wt); err != nil {
-		if terr := topUnchanged(); terr != nil {
-			return errors.Join(vetRejected(err), fmt.Errorf("또한 %w", terr))
-		}
-		return vetRejected(err)
+		return joinOutside(vetRejected(err), topUnchanged())
 	}
 	after, err := readWtState(git, wt, files)
 	if err != nil {
@@ -766,6 +742,35 @@ func readWtState(git gitFunc, wt string, files []string) (wtState, error) {
 	}
 	st.digests = strings.Join(digests, "\x00")
 	return st, nil
+}
+
+// recheckOutside는 원래 저장소를 다시 스냅샷해 before와 비교한다. 취소·시간 초과로 끝나는 경로에서도 밖 변경을
+// 알릴 수 있게 원래 ctx가 끝났어도 짧은 상한 안에서 본다. 스냅샷을 다시 뜨지 못하면 errOutsideUnknown으로 감싼다.
+func recheckOutside(ctx context.Context, run Runner, toplevel string, before repoSnapshot) error {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRecheckTimeout)
+	defer cancel()
+	git := func(dir string, args ...string) (string, error) { return run.Run(cctx, dir, "git", args...) }
+	after, err := takeRepoSnapshot(cctx, git, toplevel)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errOutsideUnknown, err)
+	}
+	return before.compare(after)
+}
+
+// errOutsideUnknown은 원래 저장소를 다시 확인하지 못해 바뀌었는지 알 수 없는 경우다.
+var errOutsideUnknown = errors.New("원래 저장소를 다시 확인하지 못해 바뀌었는지 알 수 없습니다")
+
+// joinOutside는 실패 err에 원래 저장소 재확인 결과 terr를 붙인다. 바뀌었으면 "또한"으로, 확인하지 못했으면 그렇다고
+// 구분해 묶고, 그대로면 err만 돌려준다.
+func joinOutside(err, terr error) error {
+	switch {
+	case terr == nil:
+		return err
+	case errors.Is(terr, errOutsideUnknown):
+		return errors.Join(err, fmt.Errorf("그리고 %w", terr))
+	default:
+		return errors.Join(err, fmt.Errorf("또한 %w", terr))
+	}
 }
 
 // vetRejected는 go vet 실패를 ErrPatchRejected로 감싼다. GoVet의 *VetError는 이미 추출한 진단을 쓰고, 다른 Verifier

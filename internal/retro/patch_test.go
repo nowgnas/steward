@@ -1260,3 +1260,34 @@ func TestCreatePatchPRFailureReportsOutside(t *testing.T) {
 		t.Fatalf("밖 변경 없음 = %v", err)
 	}
 }
+
+// TestJoinOutside는 실패에 원래 저장소 재확인 결과를 붙일 때, 바뀐 경우와 확인하지 못한 경우를 문구로 구분하는지 본다.
+func TestJoinOutside(t *testing.T) {
+	base := errors.New("cli failed")
+	if got := joinOutside(base, nil); got != base {
+		t.Fatalf("변경 없음 = %v", got)
+	}
+	changed := joinOutside(base, rejected("원래 저장소의 HEAD(커밋·브랜치)가 바뀌었습니다"))
+	if !strings.Contains(changed.Error(), "또한") || !errors.Is(changed, ErrPatchRejected) || errors.Is(changed, errOutsideUnknown) {
+		t.Fatalf("바뀜 = %v", changed)
+	}
+	unknown := joinOutside(base, fmt.Errorf("%w: %w", errOutsideUnknown, errors.New("read denied")))
+	if strings.Contains(unknown.Error(), "또한") || !strings.Contains(unknown.Error(), "알 수 없습니다") || !errors.Is(unknown, errOutsideUnknown) {
+		t.Fatalf("확인 못 함 = %v", unknown)
+	}
+}
+
+// TestConfiguredHooksPaths는 설정 파일의 core.hooksPath만 쓰고(명령줄 -c 값 제외), 상대 경로는 작업 트리 루트 기준으로
+// 푸는지 본다.
+func TestConfiguredHooksPaths(t *testing.T) {
+	list := strings.Join([]string{
+		"file:.git/config", "core.hookspath\n.githooks",
+		"file:/home/u/.gitconfig", "core.hooksPath\n/abs/hooks",
+		"command line:", "core.hookspath\n/dev/null",
+		"file:.git/config", "user.name\nt",
+	}, "\x00") + "\x00"
+	got := configuredHooksPaths(list, "/repo")
+	if !slices.Equal(got, []string{"/repo/.githooks", "/abs/hooks"}) {
+		t.Fatalf("hooksPath = %v", got)
+	}
+}
