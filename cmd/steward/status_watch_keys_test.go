@@ -156,7 +156,9 @@ func TestStatusWatchOpenIDE(t *testing.T) {
 	isolate(t)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	repo := filepath.Join(t.TempDir(), "repo")
+	// worktree는 <repo의 부모>/repo-wt/job에 생긴다. 임시 폴더 길이와 상관없이 폭 120에서 앱 단계 제목
+	// "Open job (<경로>) — choose an app"이 넘치도록 긴 폴더를 끼워, 경로를 줄이는 처리를 늘 거치게 한다(이슈 #98).
+	repo := filepath.Join(t.TempDir(), strings.Repeat("long-parent-folder-", 6), "repo")
 	for _, args := range [][]string{
 		{"init", "-q", "-b", "main", repo},
 		{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"},
@@ -174,6 +176,9 @@ func TestStatusWatchOpenIDE(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(out), &wt); err != nil {
 		t.Fatal(err)
+	}
+	if title := "Open job (" + wt.Path + ") — choose an app"; status.DisplayWidth(title) <= 120 {
+		t.Fatalf("앱 단계 제목이 폭 120을 넘어야 함: %d %q", status.DisplayWidth(title), title)
 	}
 
 	keysR, keysW := io.Pipe()
