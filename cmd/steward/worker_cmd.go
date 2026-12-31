@@ -234,9 +234,10 @@ func (a app) workerUpdate(args []string) int {
 	store := state.Open(cfg.StateDir)
 	var done *doneGate
 	if ch.Status != nil && *ch.Status == worker.StatusDone {
-		done = loadDoneGate(store)
+		done = &doneGate{}
 	}
-	err = store.UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
+	var log *state.EventLog // done 전환일 때만 쓴다(WithEventLog 안)
+	apply := func(cur []state.Worker) ([]state.Worker, error) {
 		for _, w := range cur {
 			if w.Slug == rest[0] {
 				from = w.Status
@@ -247,7 +248,7 @@ func (a app) workerUpdate(args []string) int {
 			return nil, err
 		}
 		if done != nil {
-			if err := done.check(cur, rest[0], *force, a.clock()); err != nil {
+			if err := done.check(log, cur, rest[0], *force, a.clock()); err != nil {
 				return nil, err
 			}
 		}
@@ -264,11 +265,32 @@ func (a app) workerUpdate(args []string) int {
 		}
 		updated = w
 		return next, nil
-	})
+	}
+	ev := a.fillEvent(cfg, state.Event{Type: state.EventWorkerUpdated, Slug: rest[0]})
+	updatedEvent := func() state.Event {
+		ev.CLI, ev.Status, ev.Detail = updated.CLI, updated.Status, done.eventDetail(statusEventDetail(from, updated.Status))
+		return ev
+	}
+	var eventErr error
+	if done == nil {
+		if err = store.UpdateWorkers(apply); err == nil {
+			eventErr = store.AppendEvent(updatedEvent())
+		}
+	} else {
+		// done 전환은 판정 확인부터 worker_updated 기록까지 events.jsonl 배타 잠금을 쥔다(doneGate.check 참고).
+		err = store.WithEventLog(func(l *state.EventLog) error {
+			log = l
+			if err := store.UpdateWorkers(apply); err != nil {
+				return err
+			}
+			eventErr = l.Append(updatedEvent())
+			return nil
+		})
+	}
 	if err != nil {
 		return a.workerFail(err)
 	}
-	a.recordEvent(cfg, state.Event{Type: state.EventWorkerUpdated, Slug: updated.Slug, CLI: updated.CLI, Status: updated.Status, Detail: done.eventDetail(statusEventDetail(from, updated.Status))})
+	a.warnEventErr(ev, eventErr)
 	done.warn(a, updated.Slug)
 	if from != updated.Status {
 		a.notifyTransition(cfg, updated)

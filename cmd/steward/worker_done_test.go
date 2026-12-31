@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +71,7 @@ func TestWorkerDoneOpenGateNeedsForce(t *testing.T) {
 			}
 
 			code, _, stderr = runAt(t1.Add(time.Minute), "worker", "update", "job", "--status", "done", "--force")
-			if code != exitOK || !strings.Contains(stderr, "--force로 완료") || strings.Contains(stderr, "리뷰 기록(review check 판정)이 없습니다") {
+			if code != exitOK || !strings.Contains(stderr, "--force로 완료") || strings.Contains(stderr, "리뷰 판정(review check)을 확인할 수 없습니다") {
 				t.Fatalf("--force done: code=%d stderr=%q", code, stderr)
 			}
 			if d := doneEvents(t, "job"); len(d) != 1 || d[0] != "Running → Done · forced past open review gate ("+tc.result+")" {
@@ -111,7 +112,7 @@ func TestWorkerDoneAfterDismissOrPass(t *testing.T) {
 	}
 }
 
-// TestWorkerDoneWarnings는 근거 대조 불일치와 리뷰 기록 0건은 막지 않고 stderr 경고만 내며 종료 코드 0인지,
+// TestWorkerDoneWarnings는 근거 대조 불일치와 보존된 기록에 리뷰 판정이 없는 경우는 막지 않고 stderr 경고만 내며 종료 코드 0인지,
 // "확인 못 함" 항목·이미 확인한 실행 결과는 경고하지 않는지 본다.
 func TestWorkerDoneWarnings(t *testing.T) {
 	setRun := func(t *testing.T, checked bool, findings ...string) {
@@ -127,7 +128,7 @@ func TestWorkerDoneWarnings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const noReview = "리뷰 기록(review check 판정)이 없습니다"
+	const noReview = "보존된 기록(이벤트 로그·review-gates.json)에서 job의 리뷰 판정(review check)을 확인할 수 없습니다"
 	cases := []struct {
 		name     string
 		reviewed bool
@@ -192,5 +193,58 @@ func TestWorkerDoneAgainSkipsGate(t *testing.T) {
 	}
 	if att, _ := statusGates(t, fixedNow.Add(3*time.Minute)); strings.Join(att, ",") != "job" {
 		t.Fatalf("다시 done은 게이트를 닫지 않음: %v", att)
+	}
+}
+
+// TestWorkerDoneVerdictRace는 done 전환이 판정을 읽은 뒤 기록하기 전에 들어온 불통과 판정을 놓치지 않는지 본다.
+// 워커 잠금을 쥔 채 done을 시작해(판정을 읽고 워커 잠금에서 기다리는 지점) 그 사이 불통과 판정을 쓰려 한다.
+// done이 판정 확인부터 done 이벤트 기록까지 이벤트 잠금을 쥐므로 그 판정은 done 뒤로 밀려 게이트를 다시 열어야 한다.
+// 예전처럼 잠금 밖에서 읽으면 판정이 done 이벤트 앞에 끼어 그 done이 보지 못한 불통과를 worker_done으로 닫았다.
+func TestWorkerDoneVerdictRace(t *testing.T) {
+	workerEnv(t)
+	runAt(fixedNow, "worker", "add", "job", "--cli", "claude")
+	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus")
+	runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol")
+	store := state.Open(os.Getenv("STEWARD_STATE_DIR"))
+
+	holding, release := make(chan struct{}), make(chan struct{})
+	held := make(chan error, 1)
+	go func() {
+		held <- store.UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
+			close(holding)
+			<-release
+			return cur, nil
+		})
+	}()
+	<-holding
+	type result struct {
+		code   int
+		stderr string
+	}
+	doneRes := make(chan result, 1)
+	go func() {
+		code, _, stderr := runAt(fixedNow.Add(time.Minute), "worker", "update", "job", "--status", "done")
+		doneRes <- result{code, stderr}
+	}()
+	time.Sleep(300 * time.Millisecond) // done이 판정 확인 지점(워커 잠금 대기)까지 가도록 기다린다
+	failed := state.Event{Type: state.EventReviewFailed, Slug: "job", CLI: "claude", Detail: "review model sonnet", At: fixedNow.Add(30 * time.Second)}
+	slipped := store.TryAppendEvent(failed) == nil
+	close(release)
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	res := <-doneRes
+	if !slipped {
+		if err := store.AppendEvent(failed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	att, closed := statusGates(t, fixedNow.Add(2*time.Minute))
+	status := workerStatusOf(t, "job")
+	if status == worker.StatusDone && !slices.Contains(att, "job") {
+		t.Fatalf("done이 보지 못한 불통과 판정을 닫음: slipped=%v done=%+v attention=%v closed=%v", slipped, res, att, closed)
+	}
+	if !slipped && (res.code != exitOK || status != worker.StatusDone) {
+		t.Fatalf("이벤트 잠금 중 done: %+v status=%q", res, status)
 	}
 }

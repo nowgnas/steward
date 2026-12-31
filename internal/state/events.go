@@ -80,8 +80,17 @@ func (s *Store) TryAppendEvent(e Event) error {
 }
 
 func (s *Store) appendEvent(e Event, how int) error {
+	line, err := eventLine(e)
+	if err != nil {
+		return err
+	}
+	return s.withLock(eventsFile, how, func() error { return s.appendLineLocked(line) })
+}
+
+// eventLine은 e를 events.jsonl 한 줄(줄바꿈 포함)로 만든다. At이 비면 지금(UTC, 초 단위)을 쓴다.
+func eventLine(e Event) ([]byte, error) {
 	if strings.TrimSpace(e.Type) == "" {
-		return errors.New("이벤트 종류가 비어 있습니다")
+		return nil, errors.New("이벤트 종류가 비어 있습니다")
 	}
 	e.Version = schemaVersion
 	if e.At.IsZero() {
@@ -91,37 +100,39 @@ func (s *Store) appendEvent(e Event, how int) error {
 	e.Detail = oneLine(e.Detail, maxEventDetail)
 	line, err := json.Marshal(e)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	line = append(line, '\n')
-	return s.withLock(eventsFile, how, func() error {
-		path := filepath.Join(s.dir, eventsFile)
-		if fi, err := os.Stat(path); err == nil && fi.Size()+int64(len(line)) > maxEventsBytes {
-			// 지워질 events.jsonl.1의 리뷰 게이트 판정을 먼저 옮긴다. 옮기지 못하면 돌리지 않는다(열린 게이트가 사라짐).
-			if err := s.carryGateHistory(); err != nil {
-				return fmt.Errorf("이벤트 로그를 돌리지 못했습니다: %w", err)
-			}
-			if err := os.Rename(path, path+".1"); err != nil {
-				return fmt.Errorf("이벤트 로그를 돌리지 못했습니다: %w", err)
-			}
+	return append(line, '\n'), nil
+}
+
+// appendLineLocked는 events.jsonl 배타 잠금 안에서 한 줄을 더한다(필요하면 먼저 회전).
+func (s *Store) appendLineLocked(line []byte) error {
+	path := filepath.Join(s.dir, eventsFile)
+	if fi, err := os.Stat(path); err == nil && fi.Size()+int64(len(line)) > maxEventsBytes {
+		// 지워질 events.jsonl.1의 리뷰 게이트 판정을 먼저 옮긴다. 옮기지 못하면 돌리지 않는다(열린 게이트가 사라짐).
+		if err := s.carryGateHistory(); err != nil {
+			return fmt.Errorf("이벤트 로그를 돌리지 못했습니다: %w", err)
 		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
-		if err != nil {
-			return fmt.Errorf("이벤트 로그를 열 수 없습니다: %w", err)
+		if err := os.Rename(path, path+".1"); err != nil {
+			return fmt.Errorf("이벤트 로그를 돌리지 못했습니다: %w", err)
 		}
-		// 이전 쓰기가 줄 중간에서 끊겼으면 줄을 바꾼 뒤 쓴다. 깨진 줄에 이어 붙어 이 이벤트까지 못 읽게 되지 않게 한다.
-		if unterminated, err := lastByteNotNewline(f); err != nil {
-			f.Close()
-			return fmt.Errorf("이벤트 로그를 읽을 수 없습니다: %w", err)
-		} else if unterminated {
-			line = append([]byte{'\n'}, line...)
-		}
-		if _, err := f.Write(line); err != nil {
-			f.Close()
-			return fmt.Errorf("이벤트 로그 쓰기 실패: %w", err)
-		}
-		return f.Close()
-	})
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("이벤트 로그를 열 수 없습니다: %w", err)
+	}
+	// 이전 쓰기가 줄 중간에서 끊겼으면 줄을 바꾼 뒤 쓴다. 깨진 줄에 이어 붙어 이 이벤트까지 못 읽게 되지 않게 한다.
+	if unterminated, err := lastByteNotNewline(f); err != nil {
+		f.Close()
+		return fmt.Errorf("이벤트 로그를 읽을 수 없습니다: %w", err)
+	} else if unterminated {
+		line = append([]byte{'\n'}, line...)
+	}
+	if _, err := f.Write(line); err != nil {
+		f.Close()
+		return fmt.Errorf("이벤트 로그 쓰기 실패: %w", err)
+	}
+	return f.Close()
 }
 
 // lastByteNotNewline은 파일이 비어 있지 않고 마지막 바이트가 줄바꿈이 아닌지 본다.

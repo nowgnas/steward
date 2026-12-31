@@ -25,18 +25,17 @@ type doneGate struct {
 	hasGate    bool
 	forced     bool     // 열린 게이트를 --force로 넘김
 	mismatch   []string // 확인하지 않은 근거 대조 불일치 항목
-	noVerdict  bool     // 이 slug의 review check 판정 기록이 없음
-}
-
-// loadDoneGate는 게이트 판정에 쓸 이벤트를 읽는다. 워커 잠금 밖에서 부른다(이벤트 잠금과 겹쳐 잡지 않음).
-func loadDoneGate(store *state.Store) *doneGate {
-	history, events, err := store.ListEventsWithGateHistory()
-	return &doneGate{events: append(history, events...), eventsErr: err}
+	noVerdict  bool     // 보존된 기록(이벤트 로그·review-gates.json)에 이 slug의 review check 판정이 없음
 }
 
 // check는 UpdateWorkers 잠금 안에서 바뀌기 전 기록(cur)으로 done 전환을 판단한다. 이미 done인 워커를 다시 done으로
 // 정하는 것은 전환이 아니므로(게이트를 닫지 않음) 보지 않는다. 열린 게이트가 있고 force가 아니면 오류를 돌려준다.
-func (d *doneGate) check(cur []state.Worker, slug string, force bool, now time.Time) error {
+//
+// 판정은 log(events.jsonl 배타 잠금)로 여기서 읽고, 호출하는 쪽은 같은 잠금 안에서 worker_updated를 기록한다.
+// 잠금 밖에서 읽거나 읽은 뒤 잠금을 풀면 그 사이 review check가 기록한 불통과 판정을 놓친 채 done을 허용하고,
+// 그 판정 뒤에 쓰인 done 이벤트가 게이트를 worker_done으로 닫아 버린다. 잠금 순서는 events.jsonl → workers.json이다
+// (state.WithEventLog).
+func (d *doneGate) check(log *state.EventLog, cur []state.Worker, slug string, force bool, now time.Time) error {
 	var prev state.Worker
 	for _, w := range cur {
 		if w.Slug == slug {
@@ -47,6 +46,8 @@ func (d *doneGate) check(cur []state.Worker, slug string, force bool, now time.T
 		return nil
 	}
 	d.transition = true
+	history, events, err := log.ListWithGateHistory()
+	d.events, d.eventsErr = append(history, events...), err
 	d.gate, d.hasGate = status.GateFor(d.events, cur, slug, now)
 	if d.hasGate && d.gate.Open() {
 		if !force {
@@ -95,7 +96,8 @@ func (d *doneGate) warn(a app, slug string) {
 		fmt.Fprintf(a.stderr, "steward: 경고: %s의 마지막 실행 근거 대조에 확인하지 않은 불일치가 있습니다(%s). worktree 변경·검증을 확인했는지 보세요\n", slug, strings.Join(d.mismatch, ", "))
 	}
 	if d.noVerdict && (d.eventsErr == nil || len(d.events) > 0) {
-		fmt.Fprintf(a.stderr, "steward: 경고: %s의 리뷰 기록(review check 판정)이 없습니다. 리뷰 없이 완료했습니다\n", slug)
+		// 통과 판정은 회전 때 review-gates.json에 남기지 않으므로 "리뷰 없이 완료"라고 단정하지 않는다.
+		fmt.Fprintf(a.stderr, "steward: 경고: 보존된 기록(이벤트 로그·review-gates.json)에서 %s의 리뷰 판정(review check)을 확인할 수 없습니다. 리뷰했는지 확인하세요\n", slug)
 	}
 }
 
