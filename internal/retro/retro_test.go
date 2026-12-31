@@ -516,3 +516,133 @@ func TestExternalRepoCaseInsensitive(t *testing.T) {
 		t.Fatalf("신호 = %+v", r.Signals)
 	}
 }
+
+func sampleTranscript() TranscriptSummary {
+	t := NewTranscriptSummary()
+	t.SessionsScanned, t.SessionsMatched, t.SessionsExcluded, t.Messages = 9, 3, 6, 12
+	t.Kinds = KindCounts{Redo: 2, Reject: 1, Wrong: 4}
+	t.ByCategory = map[string]int{"spec": 3, "verify": 4}
+	t.ByRepo = map[string]TranscriptCounts{
+		repoA:                     {Sessions: 2, Messages: 8, Kinds: KindCounts{Redo: 2, Wrong: 3}, ByCategory: map[string]int{"spec": 2, "verify": 3}},
+		"github.com/me/other-xyz": {Sessions: 1, Messages: 4, Kinds: KindCounts{Reject: 1, Wrong: 1}, ByCategory: map[string]int{"spec": 1, "verify": 1}},
+	}
+	return t
+}
+
+// TestTranscriptForRepo는 외부용 집계가 대상 저장소의 종류별·카테고리별 개수만 남기고(세션·발화 수, 스캔·제외 수,
+// 저장소별 표 없음) 카테고리 키를 모두 채우는지, 대상이 비었거나 없거나 합계가 minCount 미만이면 생략(Omitted)인지 본다.
+func TestTranscriptForRepo(t *testing.T) {
+	ts := sampleTranscript()
+	got := ts.ForRepo("github.com/Me/Proj", 5)
+	if got.Omitted || got.Kinds != (KindCounts{Redo: 2, Wrong: 3}) || got.ByCategory["verify"] != 3 || got.SessionsMatched != 0 || got.Messages != 0 ||
+		got.SessionsScanned != 0 || got.SessionsExcluded != 0 || got.ByRepo != nil || got.Confidence != Transcript {
+		t.Fatalf("ForRepo = %+v", got)
+	}
+	for _, c := range Categories() {
+		if _, ok := got.ByCategory[c]; !ok {
+			t.Fatalf("카테고리 %q 키 없음: %v", c, got.ByCategory)
+		}
+	}
+	got.ByCategory["verify"] = 99
+	if ts.ByRepo[repoA].ByCategory["verify"] != 3 {
+		t.Fatal("ForRepo는 원본 맵을 공유하지 않아야 함")
+	}
+	for _, tc := range []struct {
+		repo string
+		min  int
+	}{{"", 1}, {"github.com/me/none", 1}, {repoA, 6}} {
+		z := ts.ForRepo(tc.repo, tc.min)
+		if !z.Omitted || z.Kinds.Total() != 0 || len(z.ByCategory) != len(Categories()) {
+			t.Fatalf("ForRepo(%q, %d) = %+v", tc.repo, tc.min, z)
+		}
+		for c, n := range z.ByCategory {
+			if n != 0 {
+				t.Fatalf("생략인데 %s = %d", c, n)
+			}
+		}
+	}
+}
+
+// TestTranscriptRender는 transcript 집계가 합계·minCount 값(Total)·원인 후보에 들어가지 않고, 외부 문서에는 대상 저장소
+// 개수만(저장소 식별자·스캔·제외 수 없이) 나오며 로컬 리포트에는 저장소별 표가 나오는지 본다. transcript가 없으면 절도 없다.
+func TestTranscriptRender(t *testing.T) {
+	events := []state.Event{ev(1, state.EventUserFeedback, "job", withKind("redo"))}
+	r := Build(events, t0, at(60), Options{External: true, Repo: repoA})
+	plain := Document(r, at(60))
+	if strings.Contains(plain, "transcript") || strings.Contains(Local(r), "transcript") {
+		t.Fatal("transcript가 없으면 절이 없어야 함")
+	}
+	before := r.Summary.Total
+	r.Summary.Transcript = sampleTranscript().ForRepo(repoA, 3)
+	if r.Summary.Total != before || len(mapCauses(r.Summary)) != len(r.Causes) {
+		t.Fatal("transcript는 Total·원인 후보에 영향이 없어야 함")
+	}
+	doc := Document(r, at(60))
+	for _, want := range []string{"## 대화 로그 보조 분류 (transcript)", "| 2 | 0 | 3 | 5 |", "| verify(검증) | 3 |", "| scope(범위) | 0 |", "minCount·원인 후보에 넣지 않습니다"} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("문서에 %q 없음:\n%s", want, doc)
+		}
+	}
+	for _, bad := range []string{repoA, "other-xyz", "제외 6", "9개", "귀속 3"} {
+		if strings.Contains(doc, bad) || strings.Contains(PRBody(r, at(60)), bad) {
+			t.Errorf("외부 문서에 %q", bad)
+		}
+	}
+	for _, bad := range []string{"세션:", "발화 8건"} {
+		if sec := transcriptPart(doc); strings.Contains(sec, bad) {
+			t.Errorf("외부 transcript 절에 %q:\n%s", bad, sec)
+		}
+	}
+	b, _ := json.Marshal(r.Summary)
+	if !strings.Contains(string(b), `"transcript":{"confidence":"transcript","kinds":{"redo":2,"reject":0,"wrong":3},"byCategory":{`) {
+		t.Fatalf("외부 JSON = %s", b)
+	}
+	for _, bad := range []string{"byRepo", "sessions", "messages", "omitted"} {
+		if strings.Contains(strings.ToLower(string(b)), strings.ToLower(bad)) {
+			t.Fatalf("외부 JSON에 %q: %s", bad, b)
+		}
+	}
+
+	local := Build(events, t0, at(60), Options{})
+	full := sampleTranscript()
+	local.Summary.Transcript = &full
+	out := Local(local)
+	for _, want := range []string{"세션 9개 중 허용 저장소로 귀속 3개, 제외 6개", "| " + repoA + " | 2 | 8 | 2/0/3 |", "| github.com/me/other-xyz | 1 | 4 | 0/1/1 |"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("로컬 리포트에 %q 없음:\n%s", want, out)
+		}
+	}
+}
+
+// TestTranscriptRenderBelowMinCount는 외부 산출물(문서·PR 본문·JSON)에서 대상 저장소의 transcript 합계가 minCount
+// 미만이면 개수를 싣지 않고 생략 표시만 하는지 본다.
+func TestTranscriptRenderBelowMinCount(t *testing.T) {
+	events := []state.Event{ev(1, state.EventUserFeedback, "job", withKind("redo"))}
+	r := Build(events, t0, at(60), Options{External: true, Repo: repoA})
+	r.Summary.Transcript = sampleTranscript().ForRepo(repoA, 6) // 대상 저장소 합계 5 < 6
+	for name, out := range map[string]string{"문서": Document(r, at(60)), "PR 본문": PRBody(r, at(60))} {
+		sec := transcriptPart(out)
+		if !strings.Contains(sec, "minCount 미만으로 생략") {
+			t.Errorf("%s에 생략 표시 없음:\n%s", name, out)
+		}
+		for _, bad := range []string{"|", "세션:", "발화 8건"} {
+			if strings.Contains(sec, bad) {
+				t.Errorf("%s transcript 절에 %q:\n%s", name, bad, sec)
+			}
+		}
+	}
+	b, _ := json.Marshal(r.Summary)
+	if !strings.Contains(string(b), `"transcript":{"confidence":"transcript","omitted":true}`) {
+		t.Fatalf("외부 JSON = %s", b)
+	}
+}
+
+// transcriptPart는 문서의 대화 로그 보조 분류 절(제목부터 다음 절 앞까지)이다. 절이 없으면 빈 문자열이다.
+func transcriptPart(doc string) string {
+	_, sec, ok := strings.Cut(doc, "## 대화 로그 보조 분류 (transcript)\n")
+	if !ok {
+		return ""
+	}
+	sec, _, _ = strings.Cut(sec, "\n## ")
+	return sec
+}
