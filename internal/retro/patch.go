@@ -480,16 +480,27 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 	}
 
 	// CLI가 worktree 밖(원래 저장소 작업 트리·공유 git 설정·훅)을 바꾸지 않았는지 보려고 먼저 상태를 적어 둔다.
-	topBefore, err := takeRepoSnapshot(git, req.Toplevel)
+	topBefore, err := takeRepoSnapshot(ctx, git, req.Toplevel)
 	if err != nil {
 		return res, err
 	}
 	topUnchanged := func() error {
-		after, err := takeRepoSnapshot(git, req.Toplevel)
+		// 취소·시간 초과 뒤에도 밖 변경을 알릴 수 있게 원래 ctx가 끝났어도 짧은 상한 안에서 다시 본다.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRecheckTimeout)
+		defer cancel()
+		cgit := func(dir string, args ...string) (string, error) { return run.Run(cctx, dir, "git", args...) }
+		after, err := takeRepoSnapshot(cctx, cgit, req.Toplevel)
 		if err != nil {
 			return err
 		}
 		return topBefore.compare(after)
+	}
+	// withOutside는 실패로 끝나는 경로에서도 원래 저장소가 바뀌었는지 함께 알린다(바뀌었으면 두 오류를 묶는다).
+	withOutside := func(err error) error {
+		if terr := topUnchanged(); terr != nil {
+			return errors.Join(err, fmt.Errorf("또한 %w", terr))
+		}
+		return err
 	}
 	wt, cleanup, err := addTempWorktree(ctx, run, req.Toplevel, req.TempDir, baseRef)
 	if err != nil {
@@ -506,17 +517,21 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 			return res, fmt.Errorf("임시 worktree의 대상 파일 %s가 기본 브랜치 트리와 달라 중단합니다", t)
 		}
 	}
+	// 파생 _test.go를 포함한 허용 경로 전체가, 있으면 일반 파일이고 상위 폴더에 심볼릭 링크가 없는지도 CLI 전에 본다.
+	if err := checkNoSymlinks(wt, plan.Allowed); err != nil {
+		return res, err
+	}
 	gitLink, err := readGitLink(wt)
 	if err != nil {
 		return res, err
 	}
 
 	if err := req.Patcher(ctx, wt, plan); err != nil {
-		return res, fmt.Errorf("패치 CLI 실행 실패: %w", err)
+		return res, withOutside(fmt.Errorf("패치 CLI 실행 실패: %w", err))
 	}
 
 	if after, err := readGitLink(wt); err != nil || after != gitLink {
-		return res, rejected(".git이 바뀌었습니다")
+		return res, withOutside(rejected(".git이 바뀌었습니다"))
 	}
 	if err := topUnchanged(); err != nil {
 		return res, err
@@ -554,7 +569,10 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 	}
 	if slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, ".go") }) {
 		if err := req.Verifier(ctx, wt); err != nil {
-			return res, vetRejected(err)
+			return res, withOutside(vetRejected(err))
+		}
+		if after, err := readGitLink(wt); err != nil || after != gitLink {
+			return res, withOutside(rejected("go vet 뒤에 .git이 바뀌었습니다"))
 		}
 		if again, err := worktreeChanges(git, wt, true); err != nil {
 			return res, err
@@ -580,7 +598,14 @@ func CreatePatchPR(ctx context.Context, run Runner, req PatchRequest) (res Patch
 		return res, err
 	}
 	if _, err := git(wt, "commit", "-q", "-m", PatchCommitMessage(req.Day, plan)); err != nil {
-		return res, fmt.Errorf("커밋하지 못했습니다: %w", err)
+		return res, withOutside(fmt.Errorf("커밋하지 못했습니다: %w", err))
+	}
+	// 커밋(훅 등)이 원래 저장소나 worktree의 .git 링크를 바꾸지 않았는지 push 전에 마지막으로 본다.
+	if after, err := readGitLink(wt); err != nil || after != gitLink {
+		return res, withOutside(rejected("커밋 뒤에 .git이 바뀌었습니다"))
+	}
+	if err := topUnchanged(); err != nil {
+		return res, err
 	}
 	// 커밋 뒤 worktree가 커밋과 같고(변경 없음) 그 내용이 검사한 내용과 같으면, 커밋한 내용도 검사한 내용이다.
 	if left, err := worktreeChanges(git, wt, true); err != nil {
@@ -677,12 +702,24 @@ func recoverPatchPR(ctx context.Context, run Runner, req PatchRequest, res Patch
 // vetCommit은 rev를 임시 worktree로 받아 Verifier(go vet)를 실행한다. 실패하거나, 검사 전후로 worktree의 HEAD·변경
 // 목록·커밋이 바꾼 파일(files)의 내용 해시가 다르면 ErrPatchRejected다.
 func vetCommit(ctx context.Context, run Runner, req PatchRequest, rev string, files []string) error {
+	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
+	// 생성 경로와 같게, 검사 중 원래 저장소가 바뀌지 않았는지도 본다.
+	topBefore, err := takeRepoSnapshot(ctx, git, req.Toplevel)
+	if err != nil {
+		return err
+	}
 	wt, cleanup, err := addTempWorktree(ctx, run, req.Toplevel, req.TempDir, rev)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	git := func(dir string, args ...string) (string, error) { return run.Run(ctx, dir, "git", args...) }
+	topUnchanged := func() error {
+		after, err := takeRepoSnapshot(ctx, git, req.Toplevel)
+		if err != nil {
+			return err
+		}
+		return topBefore.compare(after)
+	}
 	before, err := readWtState(git, wt, files)
 	if err != nil {
 		return err
@@ -691,6 +728,9 @@ func vetCommit(ctx context.Context, run Runner, req PatchRequest, rev string, fi
 		return errors.New("새 검사용 worktree에 예상 밖 변경이 있어 중단합니다")
 	}
 	if err := req.Verifier(ctx, wt); err != nil {
+		if terr := topUnchanged(); terr != nil {
+			return errors.Join(vetRejected(err), fmt.Errorf("또한 %w", terr))
+		}
 		return vetRejected(err)
 	}
 	after, err := readWtState(git, wt, files)
@@ -700,7 +740,7 @@ func vetCommit(ctx context.Context, run Runner, req PatchRequest, rev string, fi
 	if after != before {
 		return rejected("검사 중에 검사용 worktree가 바뀌었습니다")
 	}
-	return nil
+	return topUnchanged()
 }
 
 // wtState는 검사용 worktree의 HEAD, 변경 목록(무시 파일 포함), 커밋이 바꾼 파일들의 내용 해시다.
@@ -1118,7 +1158,31 @@ func planExistingTargets(git gitFunc, dir, ref string, plan PatchPlan) (PatchPla
 		causes = append(causes, cc)
 	}
 	slices.Sort(missing)
-	return PlanPatch(causes), slices.Compact(missing), nil
+	p := PlanPatch(causes)
+	// .go 대상에서 파생된 _test.go 허용 경로도 ref 트리에 있으면 일반 파일이어야 한다. 심볼릭 링크면 CLI 편집이 링크를
+	// 따라 worktree 밖을 고칠 수 있고, 실행 파일·폴더면 커밋 검사에서 거부되므로 허용 범위에서 뺀다. 없는 경로는 새
+	// 테스트 파일을 만들 수 있게 남긴다.
+	var derived []string
+	for _, a := range p.Allowed {
+		if !slices.Contains(p.Targets, a) {
+			derived = append(derived, a)
+		}
+	}
+	if len(derived) > 0 {
+		out, err := git(dir, append([]string{"ls-tree", "-z", ref, "--"}, derived...)...)
+		if err != nil {
+			return plan, nil, fmt.Errorf("파생 테스트 파일이 기본 브랜치에 있는지 확인하지 못했습니다: %w", err)
+		}
+		bad := map[string]bool{}
+		for _, entry := range strings.Split(out, "\x00") {
+			meta, rel, ok := strings.Cut(entry, "\t")
+			if ok && slices.Contains(derived, rel) && !strings.HasPrefix(meta, "100644 blob ") {
+				bad[rel] = true
+			}
+		}
+		p.Allowed = slices.DeleteFunc(p.Allowed, func(a string) bool { return bad[a] })
+	}
+	return p, slices.Compact(missing), nil
 }
 
 // LocalPatchTargets는 미리보기용으로, 원격에 닿지 않고 로컬의 origin/HEAD(없으면 HEAD) 트리에 일반 파일로 있는 대상만
@@ -1147,20 +1211,26 @@ const (
 	maxSnapshotEntries = 200_000
 )
 
+// snapshotRecheckTimeout은 실패·취소로 끝나는 경로에서 원래 저장소를 다시 볼 때의 상한이다.
+const snapshotRecheckTimeout = 2 * time.Minute
+
 // repoSnapshot은 CLI 실행 전후로 비교하는 원래 저장소 상태다: HEAD(커밋과 브랜치 참조), 인덱스(`git ls-files -s`)
-// 해시, 작업 트리의 변경·미추적 경로(무시 파일 제외)와 그 내용 요약, 공유 git 설정(--git-common-dir의 config),
-// 공유 훅 폴더(hooks)의 항목·내용 요약.
+// 해시, 추적 파일 내용 요약(하위 모듈 gitlink는 내용 대신 표시만), 작업 트리의 변경·미추적 경로(무시 파일 제외)와
+// 그 내용 요약, 공유 git 설정(--git-common-dir의 config, 링크면 대상 내용까지)과 include까지 펼친 유효 설정
+// (`git config --list --show-origin`), 실제 훅 폴더(`git rev-parse --git-path hooks`, core.hooksPath 반영, 링크는
+// 대상 내용까지)의 항목·내용 요약.
 type repoSnapshot struct {
-	head    string
-	index   string
-	tracked []string
-	status  []fileChange
-	files   []string
-	config  string
-	hooks   string
+	head      string
+	index     string
+	tracked   []string
+	status    []fileChange
+	files     []string
+	config    string
+	configSet string
+	hooks     string
 }
 
-func takeRepoSnapshot(git gitFunc, toplevel string) (repoSnapshot, error) {
+func takeRepoSnapshot(ctx context.Context, git gitFunc, toplevel string) (repoSnapshot, error) {
 	var s repoSnapshot
 	var err error
 	if s.head, err = git(toplevel, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"); err != nil {
@@ -1178,12 +1248,20 @@ func takeRepoSnapshot(git gitFunc, toplevel string) (repoSnapshot, error) {
 	sum := sha256.Sum256([]byte(index + "\x00" + flags))
 	s.index = hex.EncodeToString(sum[:])
 	// assume-unchanged·skip-worktree로 status에서 숨은 추적 파일의 변경도 잡도록 추적 파일 내용을 모두 요약한다.
-	tracked, err := git(toplevel, "ls-files", "-z")
-	if err != nil {
-		return s, errors.New("원래 저장소의 추적 파일 목록을 확인하지 못했습니다")
-	}
-	for _, rel := range strings.Split(tracked, "\x00") {
-		if rel == "" {
+	// 하위 모듈(gitlink, 160000)은 폴더 안 .git 오브젝트·빌드 산출물까지 읽지 않게 표시만 남긴다(하위 모듈 작업 트리
+	// 변경은 git status의 변경 목록에 드러난다).
+	seen := map[string]bool{}
+	for _, entry := range strings.Split(index, "\x00") {
+		meta, rel, ok := strings.Cut(entry, "\t")
+		if !ok || rel == "" || seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		if err := ctx.Err(); err != nil {
+			return s, err
+		}
+		if strings.HasPrefix(meta, "160000 ") {
+			s.tracked = append(s.tracked, rel+"=gitlink")
 			continue
 		}
 		d, err := entryDigest(filepath.Join(toplevel, filepath.FromSlash(rel)))
@@ -1206,13 +1284,57 @@ func takeRepoSnapshot(git gitFunc, toplevel string) (repoSnapshot, error) {
 	if err != nil {
 		return s, err
 	}
-	if s.config, err = entryDigest(configPath); err != nil {
+	// dotfiles처럼 config·훅이 심볼릭 링크인 구성에서도 실제 내용이 바뀌면 잡도록 링크를 따라간다.
+	if s.config, err = followDigest(configPath); err != nil {
 		return s, err
 	}
-	if s.hooks, err = entryDigest(filepath.Join(filepath.Dir(configPath), "hooks")); err != nil {
-		return s, err
+	// include.path·includeIf로 포함된 설정 파일의 변경은 펼친 유효 설정으로 잡는다.
+	list, err := git(toplevel, "config", "--list", "--show-origin", "-z")
+	if err != nil {
+		return s, errors.New("원래 저장소의 git 설정을 확인하지 못했습니다")
 	}
+	sum = sha256.Sum256([]byte(list))
+	s.configSet = hex.EncodeToString(sum[:])
+	// 훅은 공유 hooks 폴더와, 설정 파일에 core.hooksPath가 있으면 그 폴더도 본다(명령줄 -c 값은 이 도구가 훅을 끄려고
+	// 넣은 것이라 뺀다). 링크면 대상 내용까지 본다.
+	hooks := []string{filepath.Join(filepath.Dir(configPath), "hooks")}
+	hooks = append(hooks, configuredHooksPaths(list, toplevel)...)
+	var hd []string
+	for _, h := range hooks {
+		d, err := followDigest(h)
+		if err != nil {
+			return s, err
+		}
+		hd = append(hd, h+"="+d)
+	}
+	s.hooks = strings.Join(hd, "\x00")
 	return s, nil
+}
+
+// configuredHooksPaths는 `git config --list --show-origin -z` 출력에서 설정 파일(명령줄 아님)의 core.hooksPath 값을
+// 절대 경로로 돌려준다. 상대 경로는 작업 트리 루트 기준, `~/`는 홈 기준이다.
+func configuredHooksPaths(list, toplevel string) []string {
+	var out []string
+	fields := strings.Split(list, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		origin, kv := fields[i], fields[i+1]
+		key, val, _ := strings.Cut(kv, "\n")
+		if !strings.EqualFold(key, "core.hooksPath") || strings.HasPrefix(origin, "command line:") || val == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(val, "~/"):
+			home, err := os.UserHomeDir()
+			if err != nil {
+				continue
+			}
+			val = filepath.Join(home, val[2:])
+		case !filepath.IsAbs(val):
+			val = filepath.Join(toplevel, val)
+		}
+		out = append(out, filepath.Clean(val))
+	}
+	return out
 }
 
 // compare는 CLI 실행 뒤 스냅샷 after가 s와 다르면 무엇이 바뀌었는지 담아 거부한다.
@@ -1228,8 +1350,10 @@ func (s repoSnapshot) compare(after repoSnapshot) error {
 		return rejected("임시 worktree 밖(원래 저장소)의 파일이 바뀌었습니다")
 	case s.config != after.config:
 		return rejected("원래 저장소의 .git/config가 바뀌었습니다")
+	case s.configSet != after.configSet:
+		return rejected("원래 저장소의 git 설정(포함된 설정 파일 포함)이 바뀌었습니다")
 	case s.hooks != after.hooks:
-		return rejected("원래 저장소의 .git/hooks가 바뀌었습니다")
+		return rejected("원래 저장소의 git 훅 폴더가 바뀌었습니다")
 	}
 	return nil
 }
@@ -1239,10 +1363,17 @@ func (s repoSnapshot) compare(after repoSnapshot) error {
 // 폴더 깊이·항목 수가 상한을 넘으면 확인할 수 없으므로 ErrPatchRejected다.
 func entryDigest(p string) (string, error) {
 	n := 0
-	return walkDigest(p, 0, &n)
+	return walkDigest(p, 0, &n, false)
 }
 
-func walkDigest(p string, depth int, entries *int) (string, error) {
+// followDigest는 entryDigest와 같되 심볼릭 링크를 만나면 대상 문자열과 함께 링크가 가리키는 실제 항목의 요약까지 묶는다.
+// 공유 config·훅처럼 링크로 두는 경우가 흔한 곳에 쓴다. 가리키는 대상이 없으면 "dangling"으로 둔다.
+func followDigest(p string) (string, error) {
+	n := 0
+	return walkDigest(p, 0, &n, true)
+}
+
+func walkDigest(p string, depth int, entries *int, follow bool) (string, error) {
 	if *entries++; *entries > maxSnapshotEntries {
 		return "", rejected("%s 안의 항목이 %d개를 넘어 변경 여부를 확인할 수 없습니다", filepath.Base(p), maxSnapshotEntries)
 	}
@@ -1258,7 +1389,21 @@ func walkDigest(p string, depth int, entries *int) (string, error) {
 			return "", fmt.Errorf("%s를 확인하지 못했습니다: %w", filepath.Base(p), err)
 		}
 		sum := sha256.Sum256([]byte(target))
-		return "link:" + hex.EncodeToString(sum[:]), nil
+		if !follow {
+			return "link:" + hex.EncodeToString(sum[:]), nil
+		}
+		if depth >= maxSnapshotDepth {
+			return "", rejected("%s의 링크 깊이가 %d를 넘어 변경 여부를 확인할 수 없습니다", filepath.Base(p), maxSnapshotDepth)
+		}
+		resolved, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return "link:" + hex.EncodeToString(sum[:]) + ":dangling", nil
+		}
+		d, err := walkDigest(resolved, depth+1, entries, follow)
+		if err != nil {
+			return "", err
+		}
+		return "link:" + hex.EncodeToString(sum[:]) + ":" + d, nil
 	case fi.IsDir():
 		if depth >= maxSnapshotDepth {
 			return "", rejected("%s 안의 폴더 깊이가 %d를 넘어 변경 여부를 확인할 수 없습니다", filepath.Base(p), maxSnapshotDepth)
@@ -1269,7 +1414,7 @@ func walkDigest(p string, depth int, entries *int) (string, error) {
 		}
 		h := sha256.New()
 		for _, de := range des {
-			d, err := walkDigest(filepath.Join(p, de.Name()), depth+1, entries)
+			d, err := walkDigest(filepath.Join(p, de.Name()), depth+1, entries, follow)
 			if err != nil {
 				return "", err
 			}

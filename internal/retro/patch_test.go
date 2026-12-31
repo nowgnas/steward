@@ -1109,3 +1109,154 @@ func TestCreatePatchPRRecoverVetChanges(t *testing.T) {
 		})
 	}
 }
+
+// TestCreatePatchPRDerivedTestFile은 .go 대상에서 파생된 _test.go가 기본 브랜치에 심볼릭 링크로 있으면 허용 범위에서
+// 빼고(CLI가 링크를 따라 밖을 고치지 않게), 없으면 새로 만들 수 있게 남기는지 본다.
+func TestCreatePatchPRDerivedTestFile(t *testing.T) {
+	repo := patchRepo(t)
+	if err := os.Symlink("../../README.md", filepath.Join(repo, "internal", "worker", "task_check_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-q", "-m", "link test")
+	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	var got PatchPlan
+	p := &fakePatcher{t: t, edit: func(t *testing.T, dir string) { write(t, dir, "skills/cos/SKILL.md", "x\n") }}
+	req := patchReq(repo, specReport(3), p, okVet, t.TempDir())
+	req.Patcher = func(ctx context.Context, dir string, plan PatchPlan) error {
+		got = plan
+		return p.patch(ctx, dir, plan)
+	}
+	res, err := CreatePatchPR(context.Background(), &patchRunner{}, req)
+	if err != nil || res.Status != PRCreated {
+		t.Fatalf("결과 = %+v %v", res, err)
+	}
+	if slices.Contains(got.Allowed, "internal/worker/task_check_test.go") || !slices.Contains(got.Allowed, "internal/worker/task_check.go") ||
+		strings.Contains(PatchPrompt(got), "task_check_test.go") {
+		t.Fatalf("링크인 파생 테스트 파일이 허용 범위에 남음: %+v", got.Allowed)
+	}
+
+	// 파생 테스트 파일이 없으면 새로 만들 수 있게 남는다.
+	plan, _, _, err := LocalPatchTargets(context.Background(), ExecRunner{}, patchRepo(t), PlanPatch(specReport(3).Causes))
+	if err != nil || !slices.Contains(plan.Allowed, "internal/worker/task_check_test.go") {
+		t.Fatalf("없는 파생 테스트 파일은 허용돼야 함: %+v %v", plan.Allowed, err)
+	}
+}
+
+// TestCreatePatchPRLinkedConfigHooks는 .git/config가 링크이거나 include로 다른 파일을 포함하거나 core.hooksPath가 다른
+// 폴더를 가리킬 때, CLI 실행 중 그 실제 내용이 바뀌면 거부하는지 본다.
+func TestCreatePatchPRLinkedConfigHooks(t *testing.T) {
+	cases := map[string]struct {
+		setup  func(t *testing.T, repo, ext string)
+		change func(t *testing.T, ext string)
+		want   string
+	}{
+		"링크된 config 내용": {
+			setup: func(t *testing.T, repo, ext string) {
+				cfg := filepath.Join(repo, ".git", "config")
+				data, err := os.ReadFile(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(t, ext, "gitconfig", string(data))
+				os.Remove(cfg)
+				if err := os.Symlink(filepath.Join(ext, "gitconfig"), cfg); err != nil {
+					t.Fatal(err)
+				}
+			},
+			change: func(t *testing.T, ext string) {
+				f, err := os.OpenFile(filepath.Join(ext, "gitconfig"), os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.WriteString("[alias]\n\tx = status\n")
+				f.Close()
+			},
+			want: "config",
+		},
+		"include로 포함한 설정": {
+			setup: func(t *testing.T, repo, ext string) {
+				write(t, ext, "inc", "[user]\n\tname = t\n")
+				gitIn(t, repo, "config", "include.path", filepath.Join(ext, "inc"))
+			},
+			change: func(t *testing.T, ext string) { write(t, ext, "inc", "[user]\n\tname = changed\n") },
+			want:   "git 설정",
+		},
+		"core.hooksPath 폴더": {
+			setup: func(t *testing.T, repo, ext string) {
+				write(t, ext, "hooks/.keep", "")
+				gitIn(t, repo, "config", "core.hooksPath", filepath.Join(ext, "hooks"))
+			},
+			change: func(t *testing.T, ext string) { write(t, ext, "hooks/pre-push", "#!/bin/sh\n") },
+			want:   "훅",
+		},
+		"링크된 훅 파일 내용": {
+			setup: func(t *testing.T, repo, ext string) {
+				write(t, ext, "pre-push", "#!/bin/sh\n")
+				if err := os.Symlink(filepath.Join(ext, "pre-push"), filepath.Join(repo, ".git", "hooks", "pre-push")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			change: func(t *testing.T, ext string) { write(t, ext, "pre-push", "#!/bin/sh\necho changed\n") },
+			want:   "훅",
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo, ext := patchRepo(t), t.TempDir()
+			if err := os.MkdirAll(filepath.Join(repo, ".git", "hooks"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c.setup(t, repo, ext)
+			run := &patchRunner{}
+			p := &fakePatcher{t: t, edit: func(t *testing.T, dir string) {
+				write(t, dir, "skills/cos/SKILL.md", "x\n")
+				c.change(t, ext)
+			}}
+			_, err := CreatePatchPR(context.Background(), run, patchReq(repo, specReport(3), p, okVet, t.TempDir()))
+			if !errors.Is(err, ErrPatchRejected) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v", err)
+			}
+			if run.called("git commit") || run.called("git push") || run.called("gh pr create") {
+				t.Fatalf("중단 뒤 커밋·push·PR: %v", run.calls)
+			}
+		})
+	}
+}
+
+// TestCreatePatchPRFailureReportsOutside는 CLI 실패·go vet 실패로 끝나는 경로에서도 원래 저장소가 바뀌었으면 함께 알리고,
+// 바뀌지 않았으면 원래 실패만 알리는지 본다.
+func TestCreatePatchPRFailureReportsOutside(t *testing.T) {
+	repo := patchRepo(t)
+	req := patchReq(repo, specReport(3), &fakePatcher{t: t}, okVet, t.TempDir())
+	req.Patcher = func(context.Context, string, PatchPlan) error {
+		write(t, repo, "README.md", "# changed\n")
+		return errors.New("cli failed")
+	}
+	_, err := CreatePatchPR(context.Background(), &patchRunner{}, req)
+	if err == nil || !strings.Contains(err.Error(), "패치 CLI 실행 실패") || !strings.Contains(err.Error(), "원래 저장소") || !errors.Is(err, ErrPatchRejected) {
+		t.Fatalf("CLI 실패 = %v", err)
+	}
+
+	repo = patchRepo(t)
+	p := &fakePatcher{t: t, edit: func(t *testing.T, dir string) {
+		write(t, dir, "internal/worker/task_check.go", "package worker\n\nvar X = 1\n")
+	}}
+	vet := func(context.Context, string) error {
+		write(t, repo, "notes.txt", "outside\n")
+		return errors.New("vet failed")
+	}
+	_, err = CreatePatchPR(context.Background(), &patchRunner{}, patchReq(repo, specReport(3), p, vet, t.TempDir()))
+	if err == nil || !strings.Contains(err.Error(), "go vet") || !strings.Contains(err.Error(), "원래 저장소") {
+		t.Fatalf("vet 실패 = %v", err)
+	}
+
+	// 원래 저장소가 그대로면 원래 실패만 알린다.
+	repo = patchRepo(t)
+	req = patchReq(repo, specReport(3), &fakePatcher{t: t}, okVet, t.TempDir())
+	req.Patcher = func(context.Context, string, PatchPlan) error { return errors.New("cli failed") }
+	_, err = CreatePatchPR(context.Background(), &patchRunner{}, req)
+	if err == nil || strings.Contains(err.Error(), "원래 저장소") {
+		t.Fatalf("밖 변경 없음 = %v", err)
+	}
+}
