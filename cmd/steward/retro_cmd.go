@@ -198,6 +198,14 @@ func (a app) runRetro(args []string) int {
 	res := retro.PRResult{Status: retro.PRSkippedMinimum, Branch: retro.Branch(day), File: retro.DocPath(day)}
 	if enough {
 		res, err = retro.CreatePR(ctx, run, retro.PRRequest{Toplevel: pol.Toplevel, Repo: pol.Repo, Day: day, Document: doc, Title: title, Body: body})
+		if errors.Is(err, retro.ErrRepoRemoteConfig) {
+			fmt.Fprintf(a.stderr, "steward: retro 정책 차단(PR을 만들지 않음): %v\n", err)
+			if *asJSON {
+				res.Status = "blocked"
+				a.writeJSON(retroPROutput{Version: retro.Version, Policy: pol, Signals: ext.Summary.Total, MinCount: need, PRResult: res})
+			}
+			return exitPolicy
+		}
 		if err != nil {
 			return a.fail(fmt.Errorf("개선안 PR: %w", err))
 		}
@@ -263,6 +271,15 @@ func (a app) runRetroPatch(ctx context.Context, run retro.Runner, pol retro.Poli
 	} else {
 		res, err := retro.CreatePatchPR(ctx, run, retro.PatchRequest{Toplevel: pol.Toplevel, Repo: pol.Repo, Day: day, Report: ext,
 			Patcher: a.patcher(), Verifier: a.verifier()})
+		if errors.Is(err, retro.ErrRepoRemoteConfig) {
+			fmt.Fprintf(a.stderr, "steward: retro 정책 차단(패치·PR을 만들지 않음): %v\n", err)
+			if asJSON {
+				out.PatchResult = res
+				out.Status = "blocked"
+				a.writeJSON(out)
+			}
+			return exitPolicy
+		}
 		if err != nil {
 			return a.fail(fmt.Errorf("자동 패치 PR: %w", err))
 		}
