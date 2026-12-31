@@ -351,19 +351,10 @@ func lastRunLine(w Worker) string {
 		result = "done (worker-reported)"
 	}
 	line := fmt.Sprintf("last run %s: exit %d · result %s", StripControl(w.Slug), r.ExitCode, result)
-	if r.Reason != "" {
-		line += " — " + StripControl(r.Reason)
-	}
-	if r.Remaining != "" {
-		line += " · remaining: " + StripControl(r.Remaining)
-	}
-	if r.Evidence != "" {
-		line += " · evidence: " + StripControl(r.Evidence)
-	}
 	if c := evidenceCheckSummary(r.EvidenceCheck); c != "" {
 		line += " · check: " + StripControl(c)
 	}
-	return line
+	return line + workerTextSuffix(*r, StripControl)
 }
 
 func statusColor(status string) string {

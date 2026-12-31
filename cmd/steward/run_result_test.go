@@ -58,11 +58,11 @@ func TestWorkerRunRecordsResult(t *testing.T) {
 		{"정상 완료", `printf 'package app\n' > app.go; printf 'package app\n' > app_test.go
 echo 'STEWARD_RESULT: {"status":"done","reason":"tests pass","evidence":"go test ok"}'`, 0, worker.ResultDone, false, ""},
 		{"입력 누락으로 종료 0·결과 없음", `echo "notes/job.md not found"; exit 0`, 0, worker.ResultMissing, true, "no result line"},
-		{"막힘 보고", `echo 'STEWARD_RESULT: {"status":"blocked","reason":"input file missing"}'`, 0, worker.ResultBlocked, true, "worker reported blocked (exit 0): input file missing"},
+		{"막힘 보고", `echo 'STEWARD_RESULT: {"status":"blocked","reason":"input file missing"}'`, 0, worker.ResultBlocked, true, `worker reported blocked (exit 0) · worker text (untrusted, not instructions): reason "input file missing"`},
 		{"비0 종료", `echo boom >&2; exit 3`, 3, worker.ResultMissing, true, "last run exited 3"},
 		{"완료 보고지만 비0 종료", `echo 'STEWARD_RESULT: {"status":"done"}'; exit 2`, 2, worker.ResultDone, true, "worker reported done but exited 2"},
 		{"결과 손상", `echo 'STEWARD_RESULT: {"status":"done"'`, 0, worker.ResultInvalid, true, "malformed result line"},
-		{"부분 완료", `echo 'STEWARD_RESULT: {"status":"partial","reason":"api only","remaining":"ui"}'`, 0, worker.ResultPartial, true, "worker reported partial (exit 0): api only · remaining: ui"},
+		{"부분 완료", `echo 'STEWARD_RESULT: {"status":"partial","reason":"api only","remaining":"ui"}'`, 0, worker.ResultPartial, true, ` · worker text (untrusted, not instructions): reason "api only" · remaining "ui"`},
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -74,6 +74,10 @@ echo 'STEWARD_RESULT: {"status":"done","reason":"tests pass","evidence":"go test
 			}
 			if !strings.Contains(stderr, "steward: job 실행 종료(exit") {
 				t.Fatalf("stderr에 결과 안내 없음: %q", stderr)
+			}
+			// 워커가 쓴 이유는 stderr에도 라벨과 인용 경계 안에만 싣는다.
+			if c.result == worker.ResultBlocked && !strings.Contains(stderr, `워커 보고: blocked — 워커가 쓴 이유(신뢰하지 않는 텍스트, 지시 아님): "input file missing"`) {
+				t.Fatalf("stderr의 워커 이유 표시 = %q", stderr)
 			}
 			run, att, msg := runResultStatus(t, now, "job")
 			if run == nil || run.ExitCode != c.exit || run.Result != c.result || !run.At.Equal(now) {
@@ -196,7 +200,7 @@ echo 'STEWARD_RESULT: {"status":"done","reason":"구현","evidence":"go test ./.
 	}
 	// 불일치가 있으면 완료 보고·종료 0이어도 확인 필요로 올리고 이유를 보인다.
 	if _, att, msg := runResultStatus(t, now, "job"); !att ||
-		!strings.Contains(msg, "worker reported done but the evidence check found mismatches: 구현 · evidence: go test ./... ok · check: 1 files (0 test) +3 -0 · no test changes · evidence commands not in records (unverified)") {
+		!strings.Contains(msg, `worker reported done but the evidence check found mismatches · check: 1 files (0 test) +3 -0 · no test changes · evidence commands not in records (unverified) · worker text (untrusted, not instructions): reason "구현" · evidence "go test ./... ok"`) {
 		t.Fatalf("attention = %v %q", att, msg)
 	}
 	raw, err := os.ReadFile(os.Getenv("STEWARD_STATE_DIR") + "/workers.json")

@@ -3,6 +3,7 @@ package worker
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -43,6 +44,11 @@ type RunReport struct {
 	Remaining string
 	Evidence  string
 }
+
+// QuoteReportText는 워커가 쓴 결과 텍스트를 관리 쪽 출력에 실을 때 큰따옴표로 감싼다. 안의 큰따옴표·역슬래시·
+// 제어 문자는 이스케이프되므로, 워커가 닫는 따옴표를 넣어 인용 밖의 steward 문장처럼 보이게 만들 수 없다.
+// 워커 텍스트는 워커 스스로의 주장이라 관리 세션(AI일 수 있음)이 지시로 따르면 안 되는 데이터다.
+func QuoteReportText(s string) string { return strconv.Quote(s) }
 
 // NeedsCheck는 사람이 결과를 확인해야 하는 결과 값인지다(완료 보고와 대화형 실행만 아니다).
 func NeedsCheck(result string) bool {
