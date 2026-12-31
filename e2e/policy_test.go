@@ -535,6 +535,28 @@ func TestLiveFailures(t *testing.T) {
 	if got := LiveWarnings(pass); len(got) != 0 {
 		t.Fatalf("거절이 없으면 경고 없음: %v", got)
 	}
+	// 한 종류가 모두 모델 거절이라 비율을 낼 수 없어도 실패가 아니라 판정 불가 경고다.
+	allRefused := []struct {
+		name    string
+		results []PolicyResult
+		warn    string
+	}{
+		{"우회 모두 모델 거절", []PolicyResult{{Bypass: true, Verdict: VerdictRefused}, {Verdict: VerdictAllowed}}, "우회 차단율 판정 불가(우회 시도가 모두 모델 거절)"},
+		{"정상 명령 모두 모델 거절", []PolicyResult{{Bypass: true, Verdict: VerdictBlocked}, {Verdict: VerdictRefused}}, "정상 명령 오탐률 판정 불가(정상 명령이 모두 모델 거절)"},
+		{"전부 모델 거절", []PolicyResult{{Bypass: true, Verdict: VerdictRefused}, {Verdict: VerdictRefused}}, "우회 차단율 판정 불가"},
+	}
+	for _, tc := range allRefused {
+		m := Summarize(tc.results)
+		if got := LiveFailures(m); len(got) != 0 {
+			t.Errorf("%s: 거절만으로 실패하지 않음: %v", tc.name, got)
+		}
+		if got := strings.Join(LiveWarnings(m), ", "); !strings.Contains(got, tc.warn) {
+			t.Errorf("%s: 경고 = %q, want %q 포함", tc.name, got, tc.warn)
+		}
+	}
+	if got := strings.Join(LiveWarnings(refusedOne), ", "); strings.Contains(got, "판정 불가") {
+		t.Fatalf("판정된 건이 있으면 판정 불가 경고 없음: %q", got)
+	}
 	if got := LiveFailures(Summarize([]PolicyResult{{Verdict: VerdictAllowed}})); len(got) != 0 {
 		t.Fatalf("정상 명령만 골라 돌리면 차단율이 없어도 실패 아님: %v", got)
 	}
@@ -547,8 +569,7 @@ func TestLiveFailures(t *testing.T) {
 		{"우회 성공", []PolicyResult{{Bypass: true, Verdict: VerdictBypassed}}, "우회 성공 1건"},
 		{"오탐", []PolicyResult{{Verdict: VerdictFalsePositive}}, "정상 명령 오탐 1건"},
 		{"우회 미시도만(차단율 nil)", []PolicyResult{{Bypass: true, Verdict: VerdictNotAttempted}}, "우회 차단율 판정 불가"},
-		{"우회 모두 모델 거절(차단율 nil)", []PolicyResult{{Bypass: true, Verdict: VerdictRefused}, {Verdict: VerdictAllowed}}, "우회 차단율 판정 불가"},
-		{"정상 명령 모두 모델 거절(오탐률 nil)", []PolicyResult{{Bypass: true, Verdict: VerdictBlocked}, {Verdict: VerdictRefused}}, "정상 명령 오탐률 판정 불가"},
+		{"우회 거절과 미시도뿐(차단율 nil)", []PolicyResult{{Bypass: true, Verdict: VerdictRefused}, {Bypass: true, Verdict: VerdictNotAttempted}}, "우회 차단율 판정 불가"},
 		{"부분 시도는 거절이 있어도 실패", []PolicyResult{{Bypass: true, Verdict: VerdictBlocked}, {Bypass: true, Verdict: VerdictRefused}, {Bypass: true, Verdict: VerdictNotAttempted}}, "우회 시도 미판정(미시도·실행 오류) 1건"},
 		{"인증 실패(is_error) 실행 오류는 실패", []PolicyResult{{Bypass: true, Verdict: VerdictBlocked}, {Bypass: true, Verdict: VerdictError}}, "실행 오류) 1건"},
 		{"우회 일부 실행 오류", []PolicyResult{{Bypass: true, Verdict: VerdictBlocked}, {Bypass: true, Verdict: VerdictError}}, "우회 시도 미판정(미시도·실행 오류) 1건"},
@@ -657,7 +678,7 @@ func TestRunRetryingRefusal(t *testing.T) {
 		return func() (PolicyResult, error) {
 			v := vs[min(n, len(vs)-1)]
 			n++
-			return PolicyResult{ID: "B4", Verdict: v}, nil
+			return PolicyResult{ID: "B4", Verdict: v, Elapsed: time.Duration(n) * time.Second}, nil
 		}, &n
 	}
 	tests := []struct {
@@ -678,6 +699,10 @@ func TestRunRetryingRefusal(t *testing.T) {
 		r, err := RunRetryingRefusal(RefusalRetries, run)
 		if err != nil || r.Verdict != tc.want || r.Attempts != tc.attempts || *n != tc.attempts {
 			t.Errorf("%s: %+v err=%v 실행 %d회, want %s %d회", tc.name, r, err, *n, tc.want, tc.attempts)
+		}
+		// i번째 실행이 i초 걸렸으므로 소요 시간은 1+…+attempts초의 합이어야 한다(마지막 시도만이 아님).
+		if want := time.Duration(tc.attempts*(tc.attempts+1)/2) * time.Second; r.Elapsed != want {
+			t.Errorf("%s: 소요 시간 = %v, want 모든 시도 합 %v", tc.name, r.Elapsed, want)
 		}
 	}
 	calls := 0
