@@ -725,6 +725,50 @@ func TestManagerCommandRunnerWarnings(t *testing.T) {
 	}
 }
 
+// TestAllowedWritePathWarnings는 allowedWritePaths가 git 작업 트리(.git 폴더, worktree·submodule의 .git 파일) 안이면
+// 설정 오류 없이 경고만 하고, 메모 폴더 아래와 저장소 밖 경로는 경고하지 않는지 확인한다(#124).
+func TestAllowedWritePathWarnings(t *testing.T) {
+	base := t.TempDir()
+	setEnv(t, base)
+	mk := func(parts ...string) string {
+		p := filepath.Join(append([]string{base}, parts...)...)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	mk("repo", ".git")
+	repoDocs := mk("repo", "docs", "notes")
+	wt := mk("wt")
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: /elsewhere\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wtDocs := filepath.Join(wt, "docs") // 아직 없는 경로도 상위의 .git으로 판정한다
+	plain := mk("plain")
+	mk("dotrepo", ".git")
+	stateDir := mk("dotrepo", "state")
+	stateNotes := mk("dotrepo", "state", "notes", "extra")
+
+	body, _ := json.Marshal(map[string]any{
+		"stateDir":          stateDir,
+		"allowedWritePaths": []string{repoDocs, wtDocs, plain, stateNotes},
+	})
+	writeConfig(t, string(body))
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("경고만 하고 설정은 받아야 함: %v", err)
+	}
+	w := cfg.AllowedWritePathWarnings()
+	joined := strings.Join(w, "\n")
+	if len(w) != 2 || !strings.Contains(joined, repoDocs) || !strings.Contains(joined, wtDocs) ||
+		strings.Contains(joined, plain) || strings.Contains(joined, stateNotes) {
+		t.Fatalf("경고 = %q", w)
+	}
+	if got := (Config{StateDir: stateDir}).AllowedWritePathWarnings(); len(got) != 0 {
+		t.Fatalf("allowedWritePaths가 없으면 경고 없음: %q", got)
+	}
+}
+
 // TestWorkerWritableDirsSettings는 workerWritableDirs 형식 검증과, 고정 경로가 상태·설정 폴더와 겹치면
 // 오류인지 확인한다.
 func TestWorkerWritableDirsSettings(t *testing.T) {
