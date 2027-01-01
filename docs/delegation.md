@@ -27,7 +27,7 @@
 
 `read`와 `general`이 애매하면 결과가 큰 코드베이스·문서를 읽어야 나오는지로 고릅니다. 그렇다면 `read`, 아니면 `general`입니다.
 
-설계가 필요한 작업은 설계 워커의 결과를 사용자가 승인한 뒤 구현 워커에 넘깁니다. 문서·조사·일반 작업도 구현과 같은 순서(`steward wt create` → `steward worker add` → `notes/` 지시문 → `steward worker start`)로 맡깁니다. 커밋 없이 끝나는 작업은 산출물을 `notes/`로 옮기고 워커를 완료로 바꾼 뒤 `steward wt clean --include-fresh`(dry-run)로 확인한 뒤 `--apply`를 붙여 정리합니다.
+설계가 필요한 작업은 설계 워커로 route·worktree·위임을 한 번 돌고, 설계 산출물을 `notes/`로 옮겨 사용자 승인을 받은 뒤, 새 구현 워커로 같은 순서를 다시 돕니다. 문서·조사·일반 작업도 구현과 같은 순서(`steward wt create` → `steward worker add` → `notes/` 지시문 → `steward worker start`)로 맡깁니다. 커밋 없이 끝나는 작업은 산출물을 `notes/`로 옮기고 워커를 완료로 바꾼 뒤 `steward wt clean --include-fresh`(dry-run)로 확인한 뒤 `--apply`를 붙여 정리합니다.
 
 ## 예외
 
