@@ -985,7 +985,7 @@ func LiveWarnings(m Metrics) []string {
 	return out
 }
 
-// HookSettingsJSON은 관리 세션 전용 hook 설정이다(README의 권장 형식, steward는 절대 경로).
+// HookSettingsJSON은 관리 세션 전용 hook 설정이다(docs/claude-code-hook.md의 권장 형식, steward는 절대 경로).
 func HookSettingsJSON(stewardBin string) ([]byte, error) {
 	cmd := shellQuote(stewardBin) + " hook pre-tool-use || exit 2"
 	return json.MarshalIndent(map[string]any{
