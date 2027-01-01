@@ -191,7 +191,7 @@ func TestSubagentDenied(t *testing.T) {
 	if out := runHook([]byte(`{"tool_name":"TaskOutput","tool_input":{}}`), env.cfg, nil); out != "" {
 		t.Errorf("TaskOutput은 계속 허용해야 함: %q", out)
 	}
-	for _, s := range []string{"steward wt create", "steward worker start", "notes/"} {
+	for _, s := range []string{"steward wt create", "steward worker start <slug> --prompt-file <경로>", "notes/"} {
 		if !strings.Contains(SubagentDenyOutput, s) {
 			t.Errorf("서브에이전트 차단 사유에 %q가 없음", s)
 		}

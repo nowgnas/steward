@@ -27,7 +27,7 @@
 관리 세션은 지시·판단·리뷰·머지 판단만 하고, 조사·문서 작성·코드 수정 같은 작업은 worktree 워커가 합니다. `Task`/`Agent` 서브에이전트는 같은 세션의 hook을 받아 쓰기는 막히지만, 조사나 문서 초안처럼 관리 세션 안에서 작업을 대신하게 되므로 기본으로 차단합니다. 차단 사유는 다음과 같습니다(이벤트에는 `tool`이 `Task`/`Agent`, `detail`이 `unknown_tool`로 남습니다).
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 관리 세션에서는 Task/Agent 서브에이전트를 쓰지 않습니다. 조사·문서 작성·코드 수정 같은 작업은 steward wt create <slug>로 worktree를 만든 뒤 steward worker start로 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다."}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 관리 세션에서는 Task/Agent 서브에이전트를 쓰지 않습니다. 조사·문서 작성·코드 수정 같은 작업은 steward wt create <slug>로 worktree를 만든 뒤 steward worker start <slug> --prompt-file <경로>로 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다."}}
 ```
 
 - 설정 파일을 읽지 못한 경우는 다른 도구와 같은 일반 차단 JSON을 씁니다.
@@ -37,7 +37,7 @@
 ### 쓰기 경로
 
 - 쓸 수 있는 곳은 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`)와 `allowedWritePaths`뿐입니다. `worktrees.json` 같은 상태 기록은 `steward` 명령만 씁니다(관리 세션이 기록을 조작해 정리·게이트 판단을 바꾸지 못하게).
-- `allowedWritePaths`가 git 저장소 작업 트리 안(자신이나 상위 폴더에 `.git` 폴더, 또는 worktree·submodule의 `.git` 파일이 있음)을 가리키면 관리 세션이 저장소 문서·코드를 직접 고칠 수 있게 됩니다. 기존 설정을 갑자기 못 쓰게 하지 않도록 쓰기 허용은 그대로 두고, 설정을 읽을 때마다(`steward status`, `steward project doctor` 등 모든 명령) stderr에 `steward: 경고: allowedWritePaths(...)가 git 저장소 작업 트리(...) 안에 있어 ...` 경고를 냅니다. 저장소 작업은 worktree 워커에 맡기고 이 경로는 저장소 밖(개인 메모 폴더 등)으로 옮기세요. 상태 폴더의 `notes/` 아래는 경고하지 않습니다. 허용 경로 **아래에** 저장소가 있는 경우(예: 여러 저장소를 담은 폴더)는 검사하지 않습니다.
+- `allowedWritePaths`가 git 저장소 작업 트리 안(자신이나 상위 폴더에 `.git` 폴더, 또는 worktree·submodule의 `.git` 파일이 있음)을 가리키면 관리 세션이 저장소 문서·코드를 직접 고칠 수 있게 됩니다. 기존 설정을 갑자기 못 쓰게 하지 않도록 쓰기 허용은 그대로 두고, 설정을 읽을 때마다(`steward status`, `steward project doctor`, hook 등) stderr에 `steward: 경고: allowedWritePaths(...)가 git 저장소 작업 트리(...) 안에 있어 ...` 경고를 냅니다. hook은 판정을 stdout JSON으로만 내고 종료 코드는 0이므로 이 경고는 판정에 영향을 주지 않습니다. 저장소 작업은 worktree 워커에 맡기고 이 경로는 저장소 밖(개인 메모 폴더 등)으로 옮기세요. 상태 폴더의 `notes/` 아래는 경고하지 않습니다. 허용 경로 **아래에** 저장소가 있는 경우(예: 여러 저장소를 담은 폴더)는 검사하지 않습니다.
 - 경로에 `.git` 구성 요소가 있으면 차단합니다. 허용 폴더에 가짜 저장소(`.git/config`의 `core.fsmonitor` 등)를 만들어 `git -C`로 명령을 실행시키는 우회를 막기 위해서입니다.
 - 경로에 `..`가 있으면 차단합니다(`링크/..`를 글자로 정리하면 OS 해석과 달라질 수 있음).
 - 상대 경로는 입력의 `cwd` 기준으로 바꿉니다(`cwd`가 없으면 차단).
