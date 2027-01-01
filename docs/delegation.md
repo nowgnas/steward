@@ -13,7 +13,7 @@
 
 ## 작업 유형과 route
 
-`steward route --task <유형> --live`로 CLI를 고릅니다. 유형별 기본 CLI는 `routing.md`를 봅니다.
+`steward route --task <유형> --live`로 CLI를 고릅니다. 유형별 기본 CLI는 [routing.md](../routing.md)를 봅니다.
 
 | 작업 | `--task` |
 | --- | --- |
