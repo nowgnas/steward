@@ -25,7 +25,7 @@
 | 그 밖의 일반 작업(정리·설정 점검·리서치·보고서) | `general` |
 | 교차 리뷰 | `review` |
 
-설계가 필요한 작업은 설계 워커의 결과를 사용자가 승인한 뒤 구현 워커에 넘깁니다. 문서·조사·일반 작업도 구현과 같은 순서(`steward wt create` → `steward worker add` → `notes/` 지시문 → `steward worker start`)로 맡깁니다. 커밋 없이 끝나는 작업은 산출물을 `notes/`로 옮기고 워커를 완료로 바꾼 뒤 `steward wt clean --include-fresh`로 정리합니다.
+설계가 필요한 작업은 설계 워커의 결과를 사용자가 승인한 뒤 구현 워커에 넘깁니다. 문서·조사·일반 작업도 구현과 같은 순서(`steward wt create` → `steward worker add` → `notes/` 지시문 → `steward worker start`)로 맡깁니다. 커밋 없이 끝나는 작업은 산출물을 `notes/`로 옮기고 워커를 완료로 바꾼 뒤 `steward wt clean --include-fresh`(dry-run)로 확인한 뒤 `--apply`를 붙여 정리합니다.
 
 ## 예외
 
