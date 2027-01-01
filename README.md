@@ -35,7 +35,7 @@ flowchart TD
 | `steward hook pre-tool-use` | Claude Code `PreToolUse` hook. 관리 세션의 쓰기 도구·쓰기성 Bash를 차단(허용 목록 방식, fail-closed). 차단은 `hook_denied` 이벤트로 남음 | [hook](docs/claude-code-hook.md) |
 | `steward hook session-touch`, `steward hook codex-session` | 판정 없이 hook 없는 Claude Code 관리 세션·Codex 관리 세션을 `status`의 Sessions에 등록 | [hook](docs/claude-code-hook.md#hook-없는-관리-세션-등록session-touch) |
 | `steward git` | 저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·merge 드라이버·gpg·pager·훅·원격 helper)을 끈 채로 git 조회(safegit) | [git](docs/worktree-and-git.md#git-관리-세션의-git-조회) |
-| `steward route`, `steward route report` | 작업 유형(`fix`·`impl`·`review`·`read`)별 CLI·모델·폴백 추천, `--live`로 쿨다운 CLI 건너뛰기, 한도·리셋 기록 | [routing.md](routing.md) |
+| `steward route`, `steward route report` | 작업 유형(`fix`·`impl`·`design`·`review`·`read`·`docs`·`general`)별 CLI·모델·폴백 추천, `--live`로 쿨다운 CLI 건너뛰기, 한도·리셋 기록 | [routing.md](routing.md) |
 | `steward wt create\|list\|clean` | 워커용 worktree 생성·목록·안전한 정리(머지·미커밋·ignored 산출물 확인) | [wt](docs/worktree-and-git.md#wt) |
 | `steward worker add\|update\|list\|stale\|remove` | 워커 상태(대기·진행·에이전트 리뷰·사람 리뷰·막힘·완료) 기록과 동시 워커 상한 | [worker](docs/workers.md#worker-상태-추적) |
 | `steward worker start` | 워커 기록의 CLI·모델·worktree와 `notes/` 아래 지시문 파일로 워커를 띄움(헤드리스 또는 터미널 새 탭) | [worker start](docs/workers.md#worker-start-관리-세션의-워커-띄우기) |
@@ -193,7 +193,7 @@ bin/steward-bench compare --before before-C.jsonl --after after-C.jsonl --config
 | [docs/development.md](docs/development.md) | 빌드·검사, hook 성능, e2e 시나리오, 평가 벤치마크, 로드맵 |
 | [docs/ci.md](docs/ci.md) | CI 트리거별 검사 범위와 사용량 기준 |
 | [docs/conventions.md](docs/conventions.md) | 공통 규약(범위·기술 스택·CLI·경로·보안·협업 규칙) |
-| [routing.md](routing.md) | 작업 유형 × CLI 배정표, 쿨다운과 `--live` |
+| [routing.md](routing.md) | 작업 유형(설계·구현·수정·리뷰·조사·문서·일반 작업) × CLI 배정표, 쿨다운과 `--live` |
 | [bench/README.md](bench/README.md) | 평가 벤치마크 과제·실행·채점·전후 비교 |
 | [skills/cos/SKILL.md](skills/cos/SKILL.md) | 관리 세션 스킬 원본(토큰 절감 규칙 [token-usage.md](skills/cos/token-usage.md)) |
 
