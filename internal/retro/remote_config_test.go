@@ -37,6 +37,9 @@ func TestRemoteConfigKey(t *testing.T) {
 		"remote.proxy":                           "",
 		"remote.origin.proxyauthmethod":          "",
 		"remote.origin.url":                      "",
+		"remote.origin.vcs":                      "remote.<name>.vcs",
+		"remote.my.fork.VCS":                     "remote.<name>.vcs",
+		"remote.vcs":                             "",
 		"core":                                   "",
 	}
 	for key, want := range cases {
@@ -171,6 +174,47 @@ func TestRepoRemoteConfigReadFailure(t *testing.T) {
 	p, err := CheckPolicy(ctx, run, config.RetroConfig{Enabled: true, AllowedRepos: []string{"github.com/me/proj"}}, repo)
 	if err != nil || p.Allowed || len(p.Reasons) != 1 || !strings.Contains(p.Reasons[0], "확인하지 못했습니다") {
 		t.Fatalf("설정 읽기 실패 = %+v %v", p, err)
+	}
+}
+
+// TestRepoRemoteConfigCommandScope는 명령줄(command) 범위 설정(GIT_CONFIG_COUNT·-c)은 사용자가 정한 것이라 막지 않는지 본다.
+func TestRepoRemoteConfigCommandScope(t *testing.T) {
+	repo := gitRepo(t, "git@github.com:me/proj.git")
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.sshCommand")
+	t.Setenv("GIT_CONFIG_VALUE_0", "ssh-"+secretValue)
+	t.Setenv("GIT_CONFIG_KEY_1", "remote.origin.vcs")
+	t.Setenv("GIT_CONFIG_VALUE_1", secretValue)
+	found, err := RepoRemoteConfig(context.Background(), ExecRunner{}, repo)
+	if err != nil || len(found) != 0 {
+		t.Fatalf("명령줄 범위는 막지 않아야 함: %v %v", found, err)
+	}
+	gitIn(t, repo, "config", "remote.origin.vcs", "x")
+	if found, err := RepoRemoteConfig(context.Background(), ExecRunner{}, repo); err != nil || !slices.Contains(found, "local remote.<name>.vcs") {
+		t.Fatalf("저장소 범위 remote.<name>.vcs는 찾아야 함: %v %v", found, err)
+	}
+}
+
+// TestVerifyOriginBrokenConfig는 재확인 시점에 저장소 설정 파일 자체가 깨졌을 때 origin 불일치(종료 1)가 아니라
+// 설정 읽기 실패 정책 차단(종료 5)으로 끝나는지 본다.
+func TestVerifyOriginBrokenConfig(t *testing.T) {
+	ctx := context.Background()
+	repo := gitRepo(t, "git@github.com:me/proj.git")
+	if err := verifyOrigin(ctx, ExecRunner{}, repo, "github.com/me/proj"); err != nil {
+		t.Fatalf("정상 설정은 통과해야 함: %v", err)
+	}
+	cfg := filepath.Join(repo, ".git", "config")
+	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("[broken\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	err = verifyOrigin(ctx, ExecRunner{}, repo, "github.com/me/proj")
+	if !errors.Is(err, ErrRepoRemoteConfigUnreadable) || !RemoteConfigBlocked(err) {
+		t.Fatalf("깨진 설정은 읽기 실패 정책 차단이어야 함: %v", err)
 	}
 }
 

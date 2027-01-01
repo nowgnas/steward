@@ -380,10 +380,15 @@ func remoteGit(ctx context.Context, run Runner, want string) gitFunc {
 // verifyOrigin은 원격 호출 전 재확인이다: dir의 origin이 want와 같고, 저장소 범위 설정에 원격 인증·전송 설정이 없어야 한다
 // (정책 검사와 원격 호출 사이에 바뀌었으면 호출하지 않음). 후자는 ErrRepoRemoteConfig로 감싼다.
 func verifyOrigin(ctx context.Context, run Runner, dir, want string) error {
+	// 설정 재확인을 먼저 한다. 설정 파일이 깨졌거나 읽지 못하면 OriginID도 실패하므로, 순서가 반대면
+	// 읽기 실패가 정책 차단(종료 5)이 아니라 origin 불일치(종료 1)로 끝난다.
+	if err := checkRepoRemoteConfig(ctx, run, dir); err != nil {
+		return err
+	}
 	if id, err := OriginID(ctx, run, dir); err != nil || id != want {
 		return errors.New("origin(설정·fetch·push URL)이 검증한 대상 저장소와 다릅니다")
 	}
-	return checkRepoRemoteConfig(ctx, run, dir)
+	return nil
 }
 
 // defaultBranch는 origin의 HEAD가 가리키는 브랜치다(`git ls-remote --symref origin HEAD`).

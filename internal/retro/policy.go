@@ -224,7 +224,7 @@ func RemoteConfigBlocked(err error) bool {
 
 // RepoRemoteConfig는 dir에서 git이 읽는 설정 중 저장소 범위(local: .git/config와 그 include, worktree: config.worktree)에
 // 있는 원격 인증·전송 설정을 "범위 키" 형식으로 돌려준다(중복 없이 정렬). 대상 키는 core.sshCommand, core.askPass,
-// credential.helper·credential.<url>.helper, http.proxy·http.<url>.proxy, remote.<name>.proxy다(git은 원격별
+// credential.helper·credential.<url>.helper, http.proxy·http.<url>.proxy, remote.<name>.proxy·remote.<name>.vcs다(git은 원격별
 // remote.<name>.proxy를 http.proxy보다 먼저 쓰므로 함께 본다). 워커가 저장소 설정을 바꿔 retro의
 // ls-remote·fetch·push가 임의 프로그램을 실행하거나 자격 증명을 다른 곳에 보내게 할 수 있어서 본다.
 // 전역(global)·시스템(system)·명령줄(command) 범위는 사용자가 정한 것이라 보지 않는다. 값은 읽지 않고(--name-only),
@@ -283,6 +283,9 @@ func remoteConfigKey(key string) string {
 		return "http.<url>.proxy"
 	case section == "remote" && variable == "proxy" && sub != "":
 		return "remote.<name>.proxy"
+	case section == "remote" && variable == "vcs" && sub != "":
+		// vcs가 있으면 git은 git-remote-<값> helper로 원격과 통신하므로 전송 프로그램이 바뀐다.
+		return "remote.<name>.vcs"
 	}
 	return ""
 }
