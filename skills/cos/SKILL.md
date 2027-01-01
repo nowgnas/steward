@@ -44,7 +44,8 @@ description: 관리만 하는 Chief of Staff 세션. 요청 접수·의도 확�
    - 설정 `workerWritableDirs`에 적은 폴더(예: 작업 도구의 상태 폴더)는 예외로, `worker start`가 codex·claude 워커에 쓰기 허용한다(`--dry-run`의 `쓰기:` 줄로 확인).
    - codex 워커에는 `worker start`가 worktree의 git 쓰기 경로(gitdir·공통 디렉터리의 `objects`·`refs`·`logs`, hooks·config 제외)도 자동으로 허용해 워커가 커밋할 수 있다(`--dry-run`의 `git:` 줄로 확인, `worker run`은 `--git-dirs`를 붙일 때만).
 4. **CLI 선택** — `steward route --task <design|impl|fix|docs|read|general|review> --live`로 쿨다운 중인 CLI를 건너뛴 추천 CLI·모델과 폴백을 받는다. 종료 코드 3이면 모든 후보가 쿨다운이니 알려 준 해제 시각까지 기다리거나 사용자에게 묻는다. 배정 기준은 `routing.md`.
-   - 작업 유형: 설계 `design`, 새 기능·테스트 작성 `impl`, 버그·작은 수정 `fix`, 문서 작성 `docs`, 코드 읽기·조사 `read`, 그 밖의 일반 작업(정리·설정 점검·리서치·보고서) `general`. 교차 리뷰는 6단계의 `review`.
+   - 작업 유형: 설계 `design`, 새 기능·테스트 작성 `impl`, 버그·작은 수정 `fix`, 문서 작성 `docs`, 코드·문서 대량 읽기와 그에 기반한 조사 `read`, 그 밖의 리서치·보고서·정리·설정 점검·잡무 `general`. 교차 리뷰는 6단계의 `review`.
+   - `read`와 `general`이 애매하면 결과가 큰 코드베이스·문서를 읽어야 나오는지로 고른다. 그렇다면 `read`, 아니면 `general`.
    - **Cursor 워커**: 추천 CLI가 모두 쿨다운이거나, 사람이 특정 모델(예: Gemini·Grok·GPT 최신)을 원하면 `--cli cursor --model <cursor-agent --list-models의 id>`로 기록한다. 모델을 비우면 `claude-opus-5-5-high`다. 리뷰 계열은 CLI가 아니라 모델로 정해지므로 `review record`·`review check`에 Cursor 모델 id를 그대로 넘긴다(`-high`·`-fast` 같은 접미사는 자동으로 무시된다). `auto`는 계열을 알 수 없어 리뷰 게이트가 판단 불가(4)가 되니 구현 모델로 쓰지 않는다.
    - **모델·effort**: route 추천 모델과 CLI 기본 effort로 시작한다. effort를 높이는 것은 같은 작업이 기본 설정에서 한 번 실패해 원인이 난이도로 보일 때, 설계 판단이 큰 작업일 때, 사용자가 요청할 때뿐이고, 이유를 스펙 메모에 한 줄 남긴다. 모델은 route 추천과 폴백 안에서만 바꾸고, 실패했더라도 상위 티어 모델로 올리지 않는다(사용자가 요청할 때만). 자동으로 낮추지 않는다. `worker start`는 effort를 넘기지 못하므로 바꾸는 방법과 제약은 이 스킬 폴더의 `token-usage.md`를 본다.
    - 헤드리스 워커는 `steward worker start`(내부적으로 `worker run` 경로)로 띄우면 한도 오류를 자동으로 기록한다(5단계).

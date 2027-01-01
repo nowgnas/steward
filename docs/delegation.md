@@ -21,9 +21,11 @@
 | 새 기능·테스트 작성 | `impl` |
 | 버그·작은 수정 | `fix` |
 | 문서 작성 | `docs` |
-| 코드 읽기·조사 | `read` |
-| 그 밖의 일반 작업(정리·설정 점검·리서치·보고서) | `general` |
+| 코드·문서 대량 읽기와 그에 기반한 조사 | `read` |
+| 그 밖의 리서치·보고서·정리·설정 점검·잡무 | `general` |
 | 교차 리뷰 | `review` |
+
+`read`와 `general`이 애매하면 결과가 큰 코드베이스·문서를 읽어야 나오는지로 고릅니다. 그렇다면 `read`, 아니면 `general`입니다.
 
 설계가 필요한 작업은 설계 워커의 결과를 사용자가 승인한 뒤 구현 워커에 넘깁니다. 문서·조사·일반 작업도 구현과 같은 순서(`steward wt create` → `steward worker add` → `notes/` 지시문 → `steward worker start`)로 맡깁니다. 커밋 없이 끝나는 작업은 산출물을 `notes/`로 옮기고 워커를 완료로 바꾼 뒤 `steward wt clean --include-fresh`(dry-run)로 확인한 뒤 `--apply`를 붙여 정리합니다.
 
