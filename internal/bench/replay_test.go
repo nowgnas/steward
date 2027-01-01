@@ -193,6 +193,70 @@ func TestReplayGrade(t *testing.T) {
 	}
 }
 
+// TestReplayAcceptanceDir는 source.acceptance 대신 과제 폴더의 acceptance/(동작만 보는 수용 테스트)로 채점하는
+// replay 과제를 본다: PR의 테스트 파일은 덮어쓰지 않고, 기준 해답은 PR 변경 전체(테스트 포함)이며, 자체 검사가 맞는다.
+func TestReplayAcceptanceDir(t *testing.T) {
+	needGo(t)
+	repo, base, solution := replayRepo(t)
+	root := t.TempDir()
+	d := filepath.Join(root, "replay-double")
+	cfg := `{"kind":"bug","title":"Double 고치기","source":{"repo":"` + repo + `","base":"` + base + `","solution":"` + solution +
+		`","acceptTests":["TestAcceptDouble"],"testPackages":["./calc"]}}`
+	for rel, body := range map[string]string{
+		"task.json": cfg,
+		"prompt.md": "Double이 두 배를 돌려주게 고쳐 주세요.",
+		"acceptance/calc/accept_double_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAcceptDouble(t *testing.T) {\n" +
+			"\tfor _, n := range []int{-2, 0, 3} {\n\t\tif Double(n) != n*2 {\n\t\t\tt.Fatal(n, Double(n))\n\t\t}\n\t}\n}\n",
+	} {
+		p := filepath.Join(d, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tasks, err := LoadTasks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := tasks[0]
+	if err := ReferenceCheck("", task, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(t.TempDir(), "repo")
+	if _, err := PrepareWorkspace("", task, ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := overlay(task, "solution", ws); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "calc/calc_test.go")); !strings.Contains(string(b), "TestDouble") {
+		t.Fatal("acceptance/를 쓰면 기준 해답에 PR의 테스트도 들어가야 함")
+	}
+
+	// PR의 테스트(TestDouble)를 쓰지 않고 고쳐도 acceptance/의 테스트로 통과한다. PR 테스트 파일은 덮어쓰지 않는다.
+	dir := t.TempDir()
+	ws = filepath.Join(dir, "repo")
+	b, err := PrepareWorkspace("", task, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "calc/calc.go"), []byte("package calc\n\nfunc Double(n int) int { return n + n }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g, err := GradeRun(task, ws, b, "", filepath.Join(dir, "grade"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.Pass || g.AcceptancePassed != 1 || g.AcceptanceFailed != 0 {
+		t.Fatalf("고침: %+v", g)
+	}
+	if body, _ := os.ReadFile(filepath.Join(dir, "grade", "calc", "calc_test.go")); strings.Contains(string(body), "TestDouble") {
+		t.Fatal("acceptance/를 둔 과제가 PR의 테스트 파일을 덮어씀")
+	}
+}
+
 // TestReplayRunFake는 replay 과제를 가짜 CLI로 실행·채점까지 돌린다(실제 CLI 없이 러너 경로 확인).
 func TestReplayRunFake(t *testing.T) {
 	needGo(t)
@@ -251,6 +315,33 @@ func TestReplayLoadRejects(t *testing.T) {
 	}
 	if err := load("bug", good, func(d string) { _ = os.MkdirAll(filepath.Join(d, "solution"), 0o755) }); err == nil {
 		t.Error("replay 과제에 solution/이 있으면 오류")
+	}
+	noFiles := `"repo":"/r","base":"` + sha + `","solution":"` + sha + `","acceptTests":["TestAcceptA"]`
+	acceptDir := func(name string) func(d string) {
+		return func(d string) {
+			_ = os.MkdirAll(filepath.Join(d, "acceptance", "p"), 0o755)
+			_ = os.WriteFile(filepath.Join(d, "acceptance", "p", "a_test.go"), []byte("package p\nfunc "+name+"(t *testing.T) {}\n"), 0o644)
+		}
+	}
+	if err := load("bug", noFiles, acceptDir("TestAcceptA")); err != nil {
+		t.Errorf("acceptance/를 둔 replay 과제: %v", err)
+	}
+	if err := load("bug", noFiles, nil); err == nil {
+		t.Error("source.acceptance도 acceptance/도 없으면 오류")
+	}
+	if err := load("bug", good, acceptDir("TestAcceptA")); err == nil {
+		t.Error("source.acceptance와 acceptance/를 함께 두면 오류")
+	}
+	if err := load("bug", noFiles, acceptDir("TestA")); err == nil {
+		t.Error("acceptance/의 테스트 이름이 TestAccept로 시작하지 않으면 오류")
+	}
+	// acceptance/로 채점하면 PR 테스트는 돌지 않으므로, acceptTests는 모두 acceptance/의 테스트여야 한다.
+	if err := load("bug", noFiles, acceptDir("TestAcceptB")); err == nil || !strings.Contains(err.Error(), "TestAcceptA") {
+		t.Errorf("acceptTests가 acceptance/에 없는 이름이면 오류여야 함: %v", err)
+	}
+	prName := `"repo":"/r","base":"` + sha + `","solution":"` + sha + `","acceptTests":["TestAcceptA","TestDouble"]`
+	if err := load("bug", prName, acceptDir("TestAcceptA")); err == nil || !strings.Contains(err.Error(), "TestDouble") {
+		t.Errorf("acceptance/를 둔 과제의 acceptTests에 PR 테스트 이름이 있으면 오류여야 함: %v", err)
 	}
 }
 

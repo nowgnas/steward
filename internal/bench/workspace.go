@@ -104,12 +104,15 @@ func copyFile(src, dst string, perm fs.FileMode) error {
 	return out.Close()
 }
 
-// overlay는 과제의 덮어쓰기 폴더(name)가 있으면 dst에 복사한다. replay 과제의 acceptance·solution은 폴더 대신
-// source가 가리키는 커밋에서 꺼낸다.
+// overlay는 과제의 덮어쓰기 폴더(name)가 있으면 dst에 복사한다. replay 과제의 solution과 source.acceptance가
+// 있는 acceptance는 폴더 대신 source가 가리키는 커밋에서 꺼낸다.
 func overlay(t Task, name, dst string) error {
 	if t.Source != nil {
 		switch name {
 		case "acceptance":
+			if len(t.Source.Acceptance) == 0 {
+				break // 과제 폴더의 acceptance/(동작만 보는 수용 테스트)
+			}
 			return replayAcceptance(t.Source, dst)
 		case "solution":
 			return replaySolution(t.Source, dst)
