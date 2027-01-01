@@ -159,31 +159,62 @@ func (s *Store) carryGateHistory() error {
 // 잃지 않게). 이때 게이트 판정은 빠진 것이 있을 수 있어 확정할 수 없다. 손상돼 옮겨 둔(quarantine) 기록이 남아
 // 있는 경우도 같다: 그 안의 판정은 다시 읽지 않으므로, 사람이 확인하고 그 파일을 지울 때까지 오류로 둔다.
 func (s *Store) ListEventsWithGateHistory() (history, events []Event, err error) {
-	var cur, old []byte
-	var histErr error
-	err = s.withLock(eventsFile, syscall.LOCK_SH, func() error {
-		path := filepath.Join(s.dir, eventsFile)
-		var err error
-		if cur, err = readIfExists(path); err != nil {
-			return err
-		}
-		if old, err = readIfExists(path + ".1"); err != nil {
-			return err
-		}
-		if history, histErr = s.readGateHistory(false); histErr != nil {
-			return nil
-		}
-		histErr = s.quarantinedGateHistory()
+	if err := s.withLock(eventsFile, syscall.LOCK_SH, func() error {
+		history, events, err = s.listWithGateHistoryLocked()
 		return nil
-	})
+	}); err != nil {
+		return nil, nil, fmt.Errorf("이벤트 로그를 읽을 수 없습니다: %w", err)
+	}
+	return history, events, err
+}
+
+// listWithGateHistoryLocked는 ListEventsWithGateHistory의 본체다. events.jsonl 잠금 안에서 부른다.
+func (s *Store) listWithGateHistoryLocked() (history, events []Event, err error) {
+	path := filepath.Join(s.dir, eventsFile)
+	cur, err := readIfExists(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("이벤트 로그를 읽을 수 없습니다: %w", err)
+	}
+	old, err := readIfExists(path + ".1")
+	if err != nil {
+		return nil, nil, fmt.Errorf("이벤트 로그를 읽을 수 없습니다: %w", err)
+	}
+	history, histErr := s.readGateHistory(false)
+	if histErr == nil {
+		histErr = s.quarantinedGateHistory()
 	}
 	events = append(parseEvents(old), parseEvents(cur)...)
 	if histErr != nil {
 		return history, events, fmt.Errorf("%w: %w", ErrGateHistory, histErr)
 	}
 	return history, events, nil
+}
+
+// EventLog는 WithEventLog가 쥔 events.jsonl 배타 잠금 안에서만 쓰는 핸들이다. 잠금을 다시 잡지 않으므로
+// fn 밖으로 꺼내 쓰지 않는다.
+type EventLog struct{ s *Store }
+
+// WithEventLog는 events.jsonl 배타 잠금을 쥔 채 fn을 실행한다. 이벤트를 읽고 판단한 뒤 그 결과를 이벤트로 남기는
+// 사이에 다른 이벤트(예: review check 판정)가 끼지 않아야 할 때 쓴다.
+// 잠금 순서: fn 안에서는 workers.json 잠금(UpdateWorkers)을 잡아도 된다. 반대로 workers.json 등 다른 상태 잠금을
+// 쥔 채 events.jsonl 잠금을 잡는 경로는 만들지 않는다(교착). fn 안에서 AppendEvent·ListEvents처럼 events.jsonl
+// 잠금을 다시 잡는 메서드를 부르면 같은 프로세스 안에서도 막힌다. 대신 EventLog의 메서드를 쓴다.
+func (s *Store) WithEventLog(fn func(*EventLog) error) error {
+	return s.withLock(eventsFile, syscall.LOCK_EX, func() error { return fn(&EventLog{s: s}) })
+}
+
+// ListWithGateHistory는 잠금 안에서 ListEventsWithGateHistory와 같은 결과를 돌려준다.
+func (l *EventLog) ListWithGateHistory() (history, events []Event, err error) {
+	return l.s.listWithGateHistoryLocked()
+}
+
+// Append는 잠금 안에서 AppendEvent와 같이 이벤트 한 줄을 더한다.
+func (l *EventLog) Append(e Event) error {
+	line, err := eventLine(e)
+	if err != nil {
+		return err
+	}
+	return l.s.appendLineLocked(line)
 }
 
 // ErrGateHistory는 review-gates.json을 다 읽지 못해 리뷰 게이트 판정을 확정할 수 없다는 뜻이다.

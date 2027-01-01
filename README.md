@@ -242,7 +242,7 @@ Attention은 지금 조치할 일만 보여 줍니다. slug별 마지막 `review
 | --- | --- | --- |
 | 같은 slug에 통과 판정 | 빠짐 | (목록에 없음) |
 | 워커 기록이 있고 done이 아님(활성 작업) | 올림(시간이 지나도 유지) | `""` |
-| 판정 뒤 `worker update --status done`으로 done이 됐고 지금도 done | 빠짐 | `worker_done` |
+| 판정 뒤 `worker update --status done --force`로 done이 됐고 지금도 done(열린 게이트가 있으면 `--force` 없는 done은 거부, 아래 worker "done 전환") | 빠짐 | `worker_done` |
 | `worker remove`로 기록을 지움 | 빠짐 | `worker_removed` |
 | 지운 뒤 같은 slug로 새 워커를 만듦 | 빠짐(이전 작업의 판정을 새 작업에 붙이지 않음) | `superseded` |
 | 사람이 `steward review dismiss --slug <slug> --reason <사유>`로 재리뷰하지 않기로 정함 | 빠짐 | `dismissed`(사유는 `reason`) |
@@ -585,6 +585,12 @@ steward worker remove fix-login                     # 완료된 기록 삭제
 - **상한:** 활성 상태(진행·에이전트 리뷰·사람 리뷰·막힘) 개수가 `maxWorkers` 미만이면 `add`는 진행으로, 아니면 대기로 기록합니다. 개수 확인과 기록은 같은 잠금 안에서 하므로 동시에 `add`해도 상한을 넘지 않습니다.
 - **올리기:** 대기에서 활성 상태로 올릴 때도 상한을 확인합니다. 자동으로 올리지 않고 `worker update`로 올립니다.
 - **변경 규칙:** 완료에서 다른 상태로 되돌리거나 상한을 넘겨 올리려면 `--force`가 필요합니다. 없는 slug에 `update`하면 실행 오류(1)입니다.
+- **done 전환:** 다른 상태에서 `--status done`으로 바꿀 때 리뷰 게이트와 근거 대조를 봅니다.
+  - 통과하지 못한 리뷰 게이트(마지막 `review check`가 불통과·판단 불가이고 아직 열림, [리뷰 게이트 Attention](#리뷰-게이트-attention))가 있으면 바꾸지 않고 실행 오류(1)로 멈춥니다. 재리뷰해 통과하거나, 재리뷰하지 않기로 했으면 `steward review dismiss`를 먼저 합니다. 그래도 완료로 바꾸려면 `--force`를 쓰고, 이때 stderr에 경고를 내고 `worker_updated` 이벤트 `detail`에 `Running → Done · forced past open review gate (failed)`처럼 남깁니다(판정은 통과로 바뀌지 않고 `worker_done`으로 닫힘).
+  - 마지막 실행의 근거 대조에 아직 확인하지 않은 불일치(`no_test_changes` 등. "확인 못 함" 항목 제외)가 있거나, 보존된 기록(남아 있는 이벤트 로그와 `review-gates.json`)에서 그 slug의 `review check` 판정을 찾을 수 없으면 stderr에 `steward: 경고: …`만 내고 done으로 바꿉니다(종료 코드 0). 통과 판정은 회전 때 `review-gates.json`에 옮기지 않으므로, 이 경고는 "리뷰하지 않았다"가 아니라 "보존된 기록으로 확인할 수 없다"는 뜻입니다.
+  - 판정 확인부터 `worker_updated` 기록까지 `events.jsonl` 배타 잠금을 쥡니다. 그 사이 다른 `review check`가 쓰는 판정은 done 이벤트 뒤에 기록돼 게이트를 다시 엽니다(확인하지 못한 불통과 판정을 done이 닫지 않음).
+  - 이벤트 로그·`review-gates.json`을 다 읽지 못하면 읽은 판정으로만 판단하고, 열린 게이트가 없다고 확인하지 못했다는 경고를 냅니다.
+  - 이미 done인 워커를 다시 `--status done`으로 정하는 것은 전환이 아니므로(게이트를 닫지 않음) 보지 않고 예전처럼 갱신만 합니다.
 - **같은 slug 다시 추가:** 이전 기록이 완료면 새 기록으로 바꾸고, 아니면 오류입니다. worktree는 `--worktree <경로>`로 지정할 수 있습니다. 지정하지 않으면 slug가 같은 `wt create` 기록을 씁니다.
 - **stale:** 아무것도 종료하지 않습니다. `--idle 90m`처럼 기준을 바꿀 수 있고, 기본은 설정 `staleIdleMinutes`(120분)입니다. 대기 워커는 세션이 없으므로 넣지 않습니다.
 - **worker run 연동:** 기록된 워커의 worktree에서 `steward worker run`을 실행하면 시작과 종료 때 갱신 시각이 바뀌고, 실행 중에는 PID가 기록됩니다.

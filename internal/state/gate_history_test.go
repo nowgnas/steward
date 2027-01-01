@@ -234,3 +234,45 @@ func TestGateHistoryDroppedEventsAreCorrupt(t *testing.T) {
 		})
 	}
 }
+
+// TestWithEventLog는 WithEventLog 안에서 읽기·쓰기(회전 포함)가 잠금 밖 메서드와 같은 결과를 내고, 잠금을 쥔 동안
+// 다른 이벤트 쓰기가 끼지 못하는지 본다(#109 done 전환의 판정 확인과 기록 사이).
+func TestWithEventLog(t *testing.T) {
+	old := maxEventsBytes
+	maxEventsBytes = 300
+	t.Cleanup(func() { maxEventsBytes = old })
+	s := Open(t.TempDir())
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if err := s.AppendEvent(Event{Type: EventReviewFailed, Slug: "job", At: at}); err != nil {
+		t.Fatal(err)
+	}
+	err := s.WithEventLog(func(l *EventLog) error {
+		if err := s.TryAppendEvent(Event{Type: EventReviewPassed, Slug: "job", At: at}); err == nil {
+			t.Error("잠금 중 다른 쓰기가 끼어듦")
+		}
+		_, evs, err := l.ListWithGateHistory()
+		if err != nil || len(evs) != 1 || evs[0].Type != EventReviewFailed {
+			t.Errorf("잠금 안 읽기: %v %+v", err, evs)
+		}
+		for i := range 6 {
+			if err := l.Append(Event{Type: EventWorkerUpdated, Slug: fmt.Sprintf("w%d", i), Detail: strings.Repeat("x", 40), At: at}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, evs, err := s.ListEventsWithGateHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := append(history, evs...)
+	if all[0].Type != EventReviewFailed || all[len(all)-1].Slug != "w5" {
+		t.Fatalf("회전 뒤 판정·마지막 이벤트: %+v", all)
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir(), gateHistoryFile)); err != nil {
+		t.Fatalf("잠금 안 쓰기도 회전 때 판정을 옮겨야 함: %v", err)
+	}
+}

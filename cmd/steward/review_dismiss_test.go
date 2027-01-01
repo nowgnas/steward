@@ -134,7 +134,7 @@ func TestWorkerDoneRemoveKeepsWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	t1 := fixedNow.Add(time.Minute)
-	if code, _, stderr := runAt(t1, "worker", "update", "job", "--status", "done"); code != exitOK {
+	if code, _, stderr := runAt(t1, "worker", "update", "job", "--status", "done", "--force"); code != exitOK {
 		t.Fatalf("done: %d %s", code, stderr)
 	}
 	if att, closed := statusGates(t, t1); len(att) != 0 || !strings.HasPrefix(closed["job"], "worker_done|") {
@@ -183,7 +183,7 @@ func TestReviewDismissRejectsClosedByDone(t *testing.T) {
 	runAt(fixedNow, "worker", "add", "job", "--cli", "claude")
 	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus")
 	runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "claude", "--model", "sonnet")
-	runAt(fixedNow.Add(time.Minute), "worker", "update", "job", "--status", "done")
+	runAt(fixedNow.Add(time.Minute), "worker", "update", "job", "--status", "done", "--force")
 	if code, _, stderr := runAt(fixedNow.Add(2*time.Minute), "review", "dismiss", "--slug", "job", "--reason", "x"); code != exitError || !strings.Contains(stderr, "worker_done") {
 		t.Fatalf("done으로 닫힌 판정 dismiss: %d %q", code, stderr)
 	}
