@@ -70,10 +70,15 @@ type Rule struct {
 var rules = []Rule{
 	{Task: "fix", Label: "단순 수정", Primary: codex, Fallback: []Choice{claude}, description: "작은 버그 수정·설정 변경"},
 	{Task: "impl", Label: "구현", Primary: claude, Fallback: []Choice{codex}, description: "기능 구현·리팩토링"},
+	{Task: "design", Label: "설계", Primary: claude, Fallback: []Choice{codex}, description: "설계안·스펙·설계 문서 작성"},
 	{Task: "review", Label: "리뷰", Condition: "구현 claude 또는 미지정", Primary: codex, Fallback: []Choice{agy}, description: "구현과 다른 계열의 동급 이상 모델"},
 	{Task: "review", Label: "리뷰", Condition: "구현 codex (`--impl codex`)", Primary: claude, Fallback: []Choice{agy}, impl: CLICodex, description: "구현과 다른 계열의 동급 이상 모델"},
 	{Task: "review", Label: "리뷰", Condition: "구현 agy (`--impl agy`)", Primary: claude, Fallback: []Choice{codex}, impl: CLIAgy, description: "구현과 다른 계열의 동급 이상 모델"},
 	{Task: "read", Label: "대용량 읽기·조사", Primary: agy, Fallback: []Choice{claude, codex}, description: "큰 코드베이스·문서 읽기와 조사"},
+	// docs는 긴 한국어 산문의 문체·구성을 다듬는 일이라 글쓰기에 강한 claude를 기본으로 둔다.
+	{Task: "docs", Label: "문서 작성", Primary: claude, Fallback: []Choice{codex}, description: "저장소 문서·README·가이드 작성·수정"},
+	// general은 정리·설정 점검 같은 짧은 잡무라 fix와 같이 codex를 기본으로 둔다.
+	{Task: "general", Label: "일반 작업", Primary: codex, Fallback: []Choice{claude}, description: "설계·구현·문서·조사가 아닌 정리·설정 점검·잡무"},
 }
 
 // Tasks는 지원하는 작업 유형 목록이다.
@@ -188,7 +193,7 @@ func TextTable() string {
 		for i, c := range r.Fallback {
 			fb[i] = c.String()
 		}
-		fmt.Fprintf(&b, "%-6s %s%s\n  추천: %s\n  폴백: %s\n", r.Task, r.Label, cond, r.Primary, strings.Join(fb, " → "))
+		fmt.Fprintf(&b, "%-7s %s%s\n  추천: %s\n  폴백: %s\n", r.Task, r.Label, cond, r.Primary, strings.Join(fb, " → "))
 	}
 	return b.String()
 }
