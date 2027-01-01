@@ -136,7 +136,7 @@ steward status --json                 # 기계용 스냅샷
 
 # 배정과 쿨다운
 steward route --task review --impl codex
-steward route report --cli claude --status limited --reset 2026-12-21T14:10:00+09:00
+steward route report --cli claude --status limited --reset 2027-06-30T14:10:00+09:00   # 앞으로의 리셋 시각(지난 시각이면 기본 30분)
 steward route --task impl --live      # 쿨다운 중인 CLI를 건너뜀
 
 # 워커 환경 진단·직접 실행

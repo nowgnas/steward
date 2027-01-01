@@ -41,15 +41,17 @@ steward route --task review --impl codex --json   # 구현이 codex였으면 리
 steward route --table                             # 전체 배정표
 steward route --table --markdown                  # 이 문서와 같은 표
 
-steward route report --cli claude --status limited --reset 2026-12-21T14:10:00+09:00
-# claude 쿨다운 기록: 2026-12-21 14:10 KST까지
+steward route report --cli claude --status limited --reset 2027-06-30T14:10:00+09:00
+# claude 쿨다운 기록: 2027-06-30 14:10 KST까지
 steward route --task impl --live                  # 쿨다운 중인 CLI를 건너뜀
 # 작업: impl (구현)
 # 추천: codex (gpt-6.1-sol, 모델 출처 default)
-# 이유: claude 쿨다운(리셋 2026-12-21 14:10 KST)
+# 이유: claude 쿨다운(리셋 2027-06-30 14:10 KST)
 # 폴백: 없음
 steward route report --cli claude --status ok     # 쿨다운 해제
 ```
+
+예시의 `--reset` 시각(2027-06-30)은 자리표시자입니다. 실제로는 CLI가 알려 준 **앞으로의** 리셋 시각을 넣으세요. 이미 지난 시각을 주면 그 시각이 아니라 기본 쿨다운(30분)이 적용되어 출력이 위와 다릅니다.
 
 ## 쿨다운과 `--live`
 
@@ -66,14 +68,14 @@ steward route report --cli claude --status ok     # 쿨다운 해제
 `--live --json` 출력 예:
 
 ```json
-{"version":1,"task":"impl","cli":"codex","model":"gpt-6.1-sol","modelSource":"default","reason":"claude 쿨다운(리셋 2026-12-21 14:10 KST)","reasonCode":"cooldown","fallback":[],"skipped":[{"cli":"claude","until":"2026-12-21T05:10:00Z"}]}
+{"version":1,"task":"impl","cli":"codex","model":"gpt-6.1-sol","modelSource":"default","reason":"claude 쿨다운(리셋 2027-06-30 14:10 KST)","reasonCode":"cooldown","fallback":[],"skipped":[{"cli":"claude","until":"2027-06-30T05:10:00Z"}]}
 ```
 
 `reasonCode`는 `primary`(기본 추천), `cooldown`(앞 후보가 쿨다운이라 폴백), `all_cooldown`(모든 후보 쿨다운) 중 하나입니다.
 `all_cooldown`이면 종료 코드 3으로 끝나고, `cli`·`model`·`modelSource`는 빠지며 `availableAt`에 가장 빠른 해제 시각이 들어갑니다.
 
 ```json
-{"version":1,"task":"impl","reason":"모든 후보 쿨다운: claude 쿨다운(리셋 2026-12-21 14:10 KST), codex 쿨다운(리셋 2026-12-21 14:30 KST). 가장 빠른 해제 2026-12-21 14:10 KST","reasonCode":"all_cooldown","fallback":[],"skipped":[{"cli":"claude","until":"2026-12-21T05:10:00Z"},{"cli":"codex","until":"2026-12-21T05:30:00Z"}],"availableAt":"2026-12-21T05:10:00Z"}
+{"version":1,"task":"impl","reason":"모든 후보 쿨다운: claude 쿨다운(리셋 2027-06-30 14:10 KST), codex 쿨다운(리셋 2027-06-30 14:30 KST). 가장 빠른 해제 2027-06-30 14:10 KST","reasonCode":"all_cooldown","fallback":[],"skipped":[{"cli":"claude","until":"2027-06-30T05:10:00Z"},{"cli":"codex","until":"2027-06-30T05:30:00Z"}],"availableAt":"2027-06-30T05:10:00Z"}
 ```
 
 `limits.json`이 손상되면(JSON 오류·`version` 없음) `--live`는 파일을 건드리지 않고 오류(종료 코드 1)만 냅니다. 다음 `route report`가 그 파일을 `limits.json.corrupt-<UTC시각>`으로 옮기고 한 번 오류를 낸 뒤, 다시 실행하면 빈 기록에서 시작합니다. 다른 상태 파일도 같습니다. 읽기 명령(`route --live`, `wt list`, `wt clean --dry-run`)은 옮기지 않고, 쓰기 명령(`route report`, `wt create`, `wt clean --apply`)만 옮깁니다.
