@@ -180,7 +180,7 @@ bin/steward-bench compare --before before-C.jsonl --after after-C.jsonl --config
 
 | 문서 | 내용 |
 | --- | --- |
-| [docs/configuration.md](docs/configuration.md) | 경로 결정 규칙, 설정 파일의 모든 키, 터미널 설정 |
+| [docs/configuration.md](docs/configuration.md) | 경로 결정 규칙, 설정 파일의 모든 키(저장소 안 `allowedWritePaths` 경고 포함), 터미널 설정 |
 | [docs/claude-code-hook.md](docs/claude-code-hook.md) | 관리 세션 hook 연결과 판정 규칙(서브에이전트 차단 포함), session-touch·Codex 세션 등록 |
 | [docs/delegation.md](docs/delegation.md) | 작업 위임 원칙: 관리 세션과 워커의 나눔, 작업 유형별 `--task`, 직접 해도 되는 예외 |
 | [docs/manager-session.md](docs/manager-session.md) | 관리 세션(cos)의 완료 보고·인계 메모, `handoff check`·`task check`·`harness check` |
