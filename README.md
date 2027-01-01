@@ -156,7 +156,7 @@ steward retro --include-transcripts                         # 대화 로그 보�
 steward retro --dry-run --repo ~/src/steward                # 개선안 PR 미리보기
 steward retro --patch --dry-run --repo ~/src/steward        # 자동 패치 계획 미리보기
 
-# 벤치마크 전후 비교(install.sh는 설치하지 않으므로 소스 저장소에서 빌드, 저장된 결과만 읽음)
+# 벤치마크 전후 비교(install.sh는 steward-bench를 설치하지 않으므로 소스 저장소에서 빌드, 저장된 결과만 읽음)
 make bench-build                      # bin/steward-bench
 bin/steward-bench compare --before before-C.jsonl --after after-C.jsonl --config C
 ```
