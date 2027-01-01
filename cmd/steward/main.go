@@ -47,7 +47,7 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
   steward hook session-touch                Claude Code PostToolUse 등록 전용(판정 없음, 출력 없음, 항상 0)
                                             steward로 시작하는 Bash 명령을 쓴 세션을 hook 없는 관리 세션으로 기록
   steward hook codex-session                Codex lifecycle hook 관리 세션 등록(stdin JSON, 출력 없음, 항상 0)
-  steward route --task <fix|impl|review|read> [--impl <cli>] [--live] [--json]   (--impl은 review 전용)
+  steward route --task <fix|impl|design|review|read|docs|general> [--impl <cli>] [--live] [--json]   (--impl은 review 전용)
                                             --live: 쿨다운 중인 CLI를 건너뛰고 고름
   steward route --table [--markdown]        작업 유형 × CLI 배정표
   steward route report --cli <claude|codex|agy|cursor> --status <ok|limited> [--reset <RFC3339>] [--json]

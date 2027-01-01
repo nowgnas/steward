@@ -23,6 +23,9 @@ func TestRecommend(t *testing.T) {
 		{"review", "agy", `{"task":"review","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6.1-sol"}]}`},
 		{"review", "codex", `{"task":"review","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"agy","model":"agy-run"}]}`},
 		{"read", "", `{"task":"read","cli":"agy","model":"agy-run","fallback":[{"cli":"claude","model":"claude-opus-5-5"},{"cli":"codex","model":"gpt-6.1-sol"}]}`},
+		{"design", "", `{"task":"design","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6.1-sol"}]}`},
+		{"docs", "", `{"task":"docs","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6.1-sol"}]}`},
+		{"general", "", `{"task":"general","cli":"codex","model":"gpt-6.1-sol","fallback":[{"cli":"claude","model":"claude-opus-5-5"}]}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.task+"/"+tc.impl, func(t *testing.T) {
@@ -39,15 +42,19 @@ func TestRecommend(t *testing.T) {
 }
 
 func TestRecommendErrors(t *testing.T) {
-	for _, task := range []string{"", "deploy", "FIX", "review "} {
+	for _, task := range []string{"", "deploy", "FIX", "review ", "doc", "Docs"} {
 		if _, err := Recommend(task, ""); !errors.Is(err, ErrUnknownTask) {
 			t.Errorf("task %q: err = %v", task, err)
 		}
 	}
+	const wantList = "(가능한 값: fix, impl, design, review, read, docs, general)"
+	if _, err := Recommend("deploy", ""); err == nil || !strings.Contains(err.Error(), wantList) {
+		t.Errorf("모르는 작업 오류에 유형 목록 %q 없음: %v", wantList, err)
+	}
 	if _, err := Recommend("review", "gemini"); !errors.Is(err, ErrUnknownCLI) {
 		t.Errorf("모르는 --impl: err = %v", err)
 	}
-	for _, task := range []string{"fix", "impl", "read"} {
+	for _, task := range []string{"fix", "impl", "design", "read", "docs", "general"} {
 		if _, err := Recommend(task, CLICodex); !errors.Is(err, ErrImplNotApplicable) {
 			t.Errorf("%s에 --impl: err = %v", task, err)
 		}
@@ -66,6 +73,19 @@ func TestReviewUsesDifferentFamily(t *testing.T) {
 		for _, fb := range r.Fallback {
 			if fb.CLI == impl {
 				t.Errorf("구현 %s의 리뷰 폴백에 같은 계열이 있음", impl)
+			}
+		}
+	}
+}
+
+// TestModelsStayDefault는 배정표가 기본 모델만 쓰는지 확인한다(상위 티어는 사용자가 요청할 때만 쓴다).
+func TestModelsStayDefault(t *testing.T) {
+	// 상수가 바뀌어도 잡도록 기대값은 상수 대신 문자열로 적는다.
+	allowed := map[string]bool{"claude-opus-5-5": true, "gpt-6.1-sol": true, "agy-run": true}
+	for _, r := range rules {
+		for _, c := range append([]Choice{r.Primary}, r.Fallback...) {
+			if !allowed[c.Model] {
+				t.Errorf("%s: 기본 모델이 아닌 %s", r.Task, c.Model)
 			}
 		}
 	}

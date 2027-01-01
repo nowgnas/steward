@@ -13,14 +13,19 @@
 | --- | --- | --- | --- | --- | --- |
 | `fix` 단순 수정 | 작은 버그 수정·설정 변경 | - | `codex` | `gpt-6.1-sol` | `claude` (`claude-opus-5-5`) |
 | `impl` 구현 | 기능 구현·리팩토링 | - | `claude` | `claude-opus-5-5` | `codex` (`gpt-6.1-sol`) |
+| `design` 설계 | 설계안·스펙·설계 문서 작성 | - | `claude` | `claude-opus-5-5` | `codex` (`gpt-6.1-sol`) |
 | `review` 리뷰 | 구현과 다른 계열의 동급 이상 모델 | 구현 claude 또는 미지정 | `codex` | `gpt-6.1-sol` | `agy` (`agy-run`) |
 | `review` 리뷰 | 구현과 다른 계열의 동급 이상 모델 | 구현 codex (`--impl codex`) | `claude` | `claude-opus-5-5` | `agy` (`agy-run`) |
 | `review` 리뷰 | 구현과 다른 계열의 동급 이상 모델 | 구현 agy (`--impl agy`) | `claude` | `claude-opus-5-5` | `codex` (`gpt-6.1-sol`) |
 | `read` 대용량 읽기·조사 | 큰 코드베이스·문서 읽기와 조사 | - | `agy` | `agy-run` | `claude` (`claude-opus-5-5`) → `codex` (`gpt-6.1-sol`) |
+| `docs` 문서 작성 | 저장소 문서·README·가이드 작성·수정 | - | `claude` | `claude-opus-5-5` | `codex` (`gpt-6.1-sol`) |
+| `general` 일반 작업 | 설계·구현·문서·조사가 아닌 정리·설정 점검·잡무 | - | `codex` | `gpt-6.1-sol` | `claude` (`claude-opus-5-5`) |
 <!-- route-table:end -->
 
 ## 원칙
 
+- **모든 작업은 워커에 맡깁니다.** 설계·구현뿐 아니라 문서 작성(`docs`)·조사(`read`)·정리나 설정 점검 같은 일반 작업(`general`)도 관리 세션이 직접 하지 않고 표대로 워커를 띄웁니다. 관리 세션은 지시·판단·리뷰·머지 판단만 합니다.
+- `docs`는 긴 한국어 산문의 문체·구성이 중요해 글쓰기에 강한 `claude`를, `general`은 짧은 잡무라 `fix`처럼 `codex`를 기본으로 둡니다.
 - **리뷰는 구현과 다른 계열**에 맡깁니다. 구현이 폴백(Codex)으로 끝났다면 `steward route --task review --impl codex`로 물어봅니다. `--impl`은 `review`에서만 쓰며, 다른 작업에 주면 사용법 오류(종료 코드 2)입니다. 고른 리뷰 모델이 실제로 다른 계열·동급 이상인지는 `steward review check`가 등급표로 확인합니다([리뷰 게이트](docs/review.md)).
 - 모델 기본값은 위 표(코드에서 생성)를 따릅니다. 표의 모델 이름은 예시 기본값이며, 설정 `models`(route 추천 모델)와 `modelGrades`(리뷰 등급표)로 바꿀 수 있습니다. 상위 티어 모델은 사용자가 요청할 때만 씁니다.
 - 기본 CLI가 한도에 걸렸거나 실패하면 폴백 순서대로 바꿉니다. `--live`가 쿨다운 기록을 보고 이 선택을 대신합니다.

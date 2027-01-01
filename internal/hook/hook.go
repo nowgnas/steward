@@ -19,12 +19,20 @@ import (
 // 사유에 다음 행동(위임 방법)을 넣어 관리 세션이 스스로 우회로를 찾지 않게 한다.
 const DenyOutput = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 코드·문서 수정은 steward wt create <slug>로 worktree를 만든 뒤 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다."}}`
 
+// SubagentDenyOutput은 관리 세션의 Task/Agent 서브에이전트 호출을 막을 때 쓰는 JSON이다.
+// 서브에이전트는 같은 세션의 hook을 받아 쓰기는 막히지만 조사·문서 초안 같은 작업을 관리 세션 안에서 대신하게 되므로,
+// 작업은 worktree 워커에 맡기도록 안내한다.
+const SubagentDenyOutput = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 관리 세션에서는 Task/Agent 서브에이전트를 쓰지 않습니다. 조사·문서 작성·코드 수정 같은 작업은 steward wt create <slug>로 worktree를 만들고 steward worker add <slug> --cli <cli>로 기록한 뒤 steward worker start <slug> --prompt-file <경로>로 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다."}}`
+
+// subagentTools는 서브에이전트를 띄우는 도구다. 기본은 차단이고 설정 allowedTools에 넣으면 허용된다.
+var subagentTools = map[string]bool{"Task": true, "Agent": true}
+
 // maxInput은 stdin에서 읽을 최대 크기다. 넘으면 판단 불가로 차단한다.
 const maxInput = 8 << 20
 
 var readOnlyTools = map[string]bool{
 	"Read": true, "Grep": true, "Glob": true, "LS": true, "WebFetch": true, "WebSearch": true,
-	"TodoWrite": true, "TodoRead": true, "Task": true, "Agent": true, "AskUserQuestion": true,
+	"TodoWrite": true, "TodoRead": true, "AskUserQuestion": true,
 	"Skill": true, "NotebookRead": true, "ExitPlanMode": true, "EnterPlanMode": true,
 	// 이미 허용 판정을 받고 실행 중인 백그라운드 셸의 출력 조회·중지.
 	"BashOutput": true, "TaskOutput": true, "KillShell": true, "KillBash": true,
@@ -61,7 +69,7 @@ func run(stdin io.Reader, stdout io.Writer, loadConfig func() (config.Config, er
 			allow = false
 		}
 		if !allow {
-			io.WriteString(stdout, DenyOutput) //nolint:errcheck
+			io.WriteString(stdout, denyOutput(raw, cfgErr)) //nolint:errcheck
 			recordDenial(cfg, raw, detail, record)
 		}
 		if cfgErr == nil && len(raw) <= maxInput {
@@ -107,6 +115,18 @@ func recordDenial(cfg config.Config, raw []byte, detail string, appendEvent func
 		}
 	}
 	appendEvent(cfg, state.Event{Type: state.EventHookDenied, Tool: tool, Detail: detail, Kind: kind})
+}
+
+// denyOutput은 차단 JSON을 고른다. 설정을 읽었고 서브에이전트 도구면 워커 위임 안내를, 나머지는 DenyOutput을 쓴다.
+func denyOutput(raw []byte, cfgErr error) string {
+	if cfgErr != nil {
+		return DenyOutput
+	}
+	var in Input
+	if json.Unmarshal(raw, &in) == nil && subagentTools[in.ToolName] {
+		return SubagentDenyOutput
+	}
+	return DenyOutput
 }
 
 func registerQuietly(cfg config.Config, raw []byte, register func(config.Config, []byte)) {

@@ -7,8 +7,9 @@
 
 | 입력 | 판정 |
 | --- | --- |
-| `Read`, `Grep`, `Glob`, `LS`, `NotebookRead`, `WebFetch`, `WebSearch`, `TodoWrite`, `TodoRead`, `Task`, `Agent`, `AskUserQuestion`, `Skill`, `ExitPlanMode`, `EnterPlanMode`, `BashOutput`, `TaskOutput`, `KillShell`, `KillBash`, `ListMcpResourcesTool`, `ReadMcpResourceTool` | 허용 |
+| `Read`, `Grep`, `Glob`, `LS`, `NotebookRead`, `WebFetch`, `WebSearch`, `TodoWrite`, `TodoRead`, `AskUserQuestion`, `Skill`, `ExitPlanMode`, `EnterPlanMode`, `BashOutput`, `TaskOutput`, `KillShell`, `KillBash`, `ListMcpResourcesTool`, `ReadMcpResourceTool` | 허용 |
 | 설정 `allowedTools`에 있는 도구(`Bash`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`는 넣을 수 없음) | 허용 |
+| `Task`, `Agent`(서브에이전트) | 차단. 사유에 worktree 워커 위임 방법을 넣습니다(아래 [서브에이전트](#서브에이전트)). `allowedTools`에 넣으면 허용 |
 | `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | 상태 폴더의 `notes/`·`allowedWritePaths` **아래**일 때만 허용(`.git` 경로·`..` 포함 경로는 차단) |
 | `Bash` | 허용 목록에 있는 읽기·조회 명령만 허용(아래) |
 | 그 밖의 모든 도구(`mcp__...` 포함) | 차단 |
@@ -21,9 +22,22 @@
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 코드·문서 수정은 steward wt create <slug>로 worktree를 만든 뒤 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다. git 조회(status·diff·log·show·ls-files·rev-parse)는 저장소 설정의 외부 프로그램을 끈 steward git <하위 명령>으로 실행하세요."}}
 ```
 
+### 서브에이전트
+
+관리 세션은 지시·판단·리뷰·머지 판단만 하고, 조사·문서 작성·코드 수정 같은 작업은 worktree 워커가 합니다. `Task`/`Agent` 서브에이전트는 같은 세션의 hook을 받아 쓰기는 막히지만, 조사나 문서 초안처럼 관리 세션 안에서 작업을 대신하게 되므로 기본으로 차단합니다. 차단 사유는 다음과 같습니다(이벤트에는 `tool`이 `Task`/`Agent`, `detail`이 `unknown_tool`로 남습니다).
+
+```json
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"steward는 관리만 합니다: 관리 세션에서는 Task/Agent 서브에이전트를 쓰지 않습니다. 조사·문서 작성·코드 수정 같은 작업은 steward wt create <slug>로 worktree를 만들고 steward worker add <slug> --cli <cli>로 기록한 뒤 steward worker start <slug> --prompt-file <경로>로 그 worktree의 워커 세션에 맡겨 주세요. 메모는 상태 폴더의 notes/ 아래에만 쓸 수 있습니다."}}
+```
+
+- 설정 파일을 읽지 못한 경우는 다른 도구와 같은 일반 차단 JSON을 씁니다.
+- `TaskOutput`(실행 중인 백그라운드 셸 출력 조회)은 서브에이전트가 아니므로 계속 허용합니다.
+- 관리 세션에서 서브에이전트가 꼭 필요하면 관리 세션 밖에서 설정 `allowedTools`에 `"Agent"`(예전 Claude Code는 `"Task"`)를 넣습니다. 허용해도 서브에이전트의 도구 호출은 같은 hook을 받습니다.
+
 ### 쓰기 경로
 
 - 쓸 수 있는 곳은 상태 폴더의 `notes/`(기본 `~/.local/state/steward/notes/`)와 `allowedWritePaths`뿐입니다. `worktrees.json` 같은 상태 기록은 `steward` 명령만 씁니다(관리 세션이 기록을 조작해 정리·게이트 판단을 바꾸지 못하게).
+- `allowedWritePaths`가 git 저장소 작업 트리 안(자신이나 상위 폴더에 `.git` 폴더, 또는 worktree·submodule의 `.git` 파일이 있음)을 가리키면 관리 세션이 저장소 문서·코드를 직접 고칠 수 있게 됩니다. 기존 설정을 갑자기 못 쓰게 하지 않도록 쓰기 허용은 그대로 두고, 설정을 읽을 때마다(`steward status`, `steward project doctor`, hook 등) stderr에 `steward: 경고: allowedWritePaths(...)가 git 저장소 작업 트리(...) 안에 있어 ...` 경고를 냅니다. hook은 판정을 stdout JSON으로만 내고 종료 코드는 0이므로 이 경고는 판정에 영향을 주지 않습니다. 저장소 작업은 worktree 워커에 맡기고 이 경로는 저장소 밖(개인 메모 폴더 등)으로 옮기세요. 상태 폴더의 `notes/` 아래는 경고하지 않습니다. 허용 경로 **아래에** 저장소가 있는 경우(예: 여러 저장소를 담은 폴더)는 검사하지 않습니다.
 - 경로에 `.git` 구성 요소가 있으면 차단합니다. 허용 폴더에 가짜 저장소(`.git/config`의 `core.fsmonitor` 등)를 만들어 `git -C`로 명령을 실행시키는 우회를 막기 위해서입니다.
 - 경로에 `..`가 있으면 차단합니다(`링크/..`를 글자로 정리하면 OS 해석과 달라질 수 있음).
 - 상대 경로는 입력의 `cwd` 기준으로 바꿉니다(`cwd`가 없으면 차단).
@@ -107,7 +121,7 @@ hook을 저장소의 `.claude/settings.json`에 넣지 마세요. worktree는 �
 ### 주의
 
 - hook은 읽기 도구의 경로를 막지 않습니다. 관리 세션이 실행 위치 밖 파일을 읽지 못하거나 `notes/` 쓰기마다 승인을 묻는다면 claude 작업 폴더 제한일 가능성이 큽니다(claude 동작은 미검증). `steward project doctor --read|--write <경로>`로 막는 계층을 나눠 봅니다.
-- 관리 세션 안에서 `Task`/`Agent`로 띄운 서브에이전트는 **같은 세션의 hook을 받습니다**. 코드 수정은 서브에이전트가 아니라 worktree의 별도 워커 세션에 맡겨야 합니다.
+- 관리 세션의 `Task`/`Agent` 서브에이전트는 기본으로 차단됩니다. `allowedTools`로 허용해도 서브에이전트는 **같은 세션의 hook을 받으므로** 코드·문서 수정은 worktree의 별도 워커 세션에 맡겨야 합니다.
 - `allowedWritePaths`나 `STEWARD_CONFIG`가 설정 폴더(`config.json`, `claude-settings.json`)나 상태 폴더의 기록 파일을 덮으면 설정 오류로 보고 모든 도구를 차단합니다. 관리 세션이 허용 목록을 스스로 넓히지 못하게 하기 위해서입니다.
 - 설정 파일(`~/.config/steward/config.json`)이 깨지면 hook은 `Read`까지 포함해 모든 도구를 차단합니다. 관리 세션 밖에서 설정을 고친 뒤 다시 시작하세요.
 - hook은 Claude Code에만 걸립니다. 관리 세션을 다른 CLI로 띄우는 경우는 Phase 1 범위 밖입니다.
