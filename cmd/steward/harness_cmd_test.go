@@ -59,7 +59,8 @@ func TestHarnessCheckRepoDocs(t *testing.T) {
 	isolate(t)
 	root := filepath.Join("..", "..")
 	args := []string{"harness", "check", "--json"}
-	for _, p := range []string{"skills/cos/SKILL.md", "skills/cos/token-usage.md", "routing.md", "README.md", "docs/conventions.md", "docs/retro.md"} {
+	docs := []string{"skills/cos/SKILL.md", "skills/cos/token-usage.md", "routing.md", "README.md", "docs/conventions.md", "docs/retro.md", "docs/delegation.md"}
+	for _, p := range docs {
 		args = append(args, "--file", filepath.Join(root, p))
 	}
 	code, out, stderr := runApp("", args...)
@@ -79,7 +80,7 @@ func TestHarnessCheckRepoDocs(t *testing.T) {
 			checked++
 		}
 	}
-	if checked != 6 {
+	if checked != len(docs) {
 		t.Fatalf("점검한 파일 %d개: %+v", checked, res.Files)
 	}
 }
