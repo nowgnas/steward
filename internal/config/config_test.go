@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -754,9 +755,20 @@ func TestAllowedWritePathWarnings(t *testing.T) {
 		"allowedWritePaths": []string{repoDocs, wtDocs, plain, stateNotes},
 	})
 	writeConfig(t, string(body))
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("경고만 하고 설정은 받아야 함: %v", err)
+	var cfg Config
+	stderr := captureStderr(t, func() {
+		var err error
+		if cfg, err = Load(); err != nil {
+			t.Fatalf("경고만 하고 설정은 받아야 함: %v", err)
+		}
+	})
+	for _, p := range []string{repoDocs, wtDocs} {
+		if !strings.Contains(stderr, "steward: 경고: allowedWritePaths("+p+")") {
+			t.Errorf("설정 로드 때 %s 경고가 stderr에 없음: %q", p, stderr)
+		}
+	}
+	if strings.Contains(stderr, plain) || strings.Contains(stderr, stateNotes) {
+		t.Errorf("저장소 밖·메모 폴더 경로는 경고하지 않아야 함: %q", stderr)
 	}
 	w := cfg.AllowedWritePathWarnings()
 	joined := strings.Join(w, "\n")
@@ -767,6 +779,32 @@ func TestAllowedWritePathWarnings(t *testing.T) {
 	if got := (Config{StateDir: stateDir}).AllowedWritePathWarnings(); len(got) != 0 {
 		t.Fatalf("allowedWritePaths가 없으면 경고 없음: %q", got)
 	}
+}
+
+// captureStderr는 fn을 실행하는 동안 os.Stderr에 쓴 내용을 돌려준다. LoadFile은 경고를 os.Stderr에 직접 쓴다.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stderr
+	os.Stderr = w
+	done := make(chan string, 1)
+	go func() {
+		var b strings.Builder
+		_, _ = io.Copy(&b, r)
+		done <- b.String()
+	}()
+	defer func() {
+		os.Stderr = orig
+		w.Close()
+		r.Close()
+	}()
+	fn()
+	os.Stderr = orig
+	w.Close()
+	return <-done
 }
 
 // TestWorkerWritableDirsSettings는 workerWritableDirs 형식 검증과, 고정 경로가 상태·설정 폴더와 겹치면
