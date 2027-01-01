@@ -335,6 +335,14 @@ func TestReplayLoadRejects(t *testing.T) {
 	if err := load("bug", noFiles, acceptDir("TestA")); err == nil {
 		t.Error("acceptance/의 테스트 이름이 TestAccept로 시작하지 않으면 오류")
 	}
+	// acceptance/로 채점하면 PR 테스트는 돌지 않으므로, acceptTests는 모두 acceptance/의 테스트여야 한다.
+	if err := load("bug", noFiles, acceptDir("TestAcceptB")); err == nil || !strings.Contains(err.Error(), "TestAcceptA") {
+		t.Errorf("acceptTests가 acceptance/에 없는 이름이면 오류여야 함: %v", err)
+	}
+	prName := `"repo":"/r","base":"` + sha + `","solution":"` + sha + `","acceptTests":["TestAcceptA","TestDouble"]`
+	if err := load("bug", prName, acceptDir("TestAcceptA")); err == nil || !strings.Contains(err.Error(), "TestDouble") {
+		t.Errorf("acceptance/를 둔 과제의 acceptTests에 PR 테스트 이름이 있으면 오류여야 함: %v", err)
+	}
 }
 
 // TestReplaySelfOutsideRepo는 git 저장소 밖 과제 폴더(--tasks-dir)의 replay 과제가 source.repo "self"를 쓰면

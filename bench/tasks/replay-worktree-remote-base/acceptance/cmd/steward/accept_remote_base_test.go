@@ -7,6 +7,7 @@ package main_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -82,25 +83,25 @@ func (e *acceptEnv) git(dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-type stewardResult struct {
+type acceptStewardResult struct {
 	code           int
 	stdout, stderr string
 	elapsed        time.Duration
 }
 
 // pipeGrace는 steward가 끝난 뒤 출력 파이프가 닫히기를 기다리는 시간이다.
-const pipeGrace = 2 * time.Second
+const acceptPipeGrace = 2 * time.Second
 
 // steward는 빌드한 steward를 실행한다. limit 안에 끝나지 않거나, steward가 끝난 뒤에도 자식이 출력 파이프를
 // 잡고 있으면(종료 코드와 상관없이) 테스트를 실패시킨다.
-func (e *acceptEnv) steward(limit time.Duration, extraEnv []string, args ...string) stewardResult {
+func (e *acceptEnv) steward(limit time.Duration, extraEnv []string, args ...string) acceptStewardResult {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, e.bin, args...)
 	cmd.Dir = e.root
 	cmd.Env = append(append([]string{}, e.env...), extraEnv...)
-	cmd.WaitDelay = pipeGrace
+	cmd.WaitDelay = acceptPipeGrace
 	// exec이 만드는 파이프는 종료 코드가 0이 아니면 ErrWaitDelay를 알려 주지 않으므로, 파이프를 직접 만들어 EOF를 본다.
 	outR, outW, err := os.Pipe()
 	if err != nil {
@@ -121,11 +122,11 @@ func (e *acceptEnv) steward(limit time.Duration, extraEnv []string, args ...stri
 		e.t.Fatalf("steward %v 실행 실패: %v", args, err)
 	}
 	var stdout, stderr strings.Builder
-	outDone, errDone := drain(outR, &stdout), drain(errR, &stderr)
+	outDone, errDone := acceptDrain(outR, &stdout), acceptDrain(errR, &stderr)
 	err = cmd.Wait()
-	r := stewardResult{elapsed: time.Since(start)}
+	r := acceptStewardResult{elapsed: time.Since(start)}
 	held := false
-	grace := time.NewTimer(pipeGrace)
+	grace := time.NewTimer(acceptPipeGrace)
 	defer grace.Stop()
 	for _, done := range []<-chan struct{}{outDone, errDone} {
 		select {
@@ -143,7 +144,7 @@ func (e *acceptEnv) steward(limit time.Duration, extraEnv []string, args ...stri
 	}
 	if held {
 		e.t.Fatalf("steward %v가 끝난 뒤 %s가 지나도 자식이 출력 파이프를 잡고 있음(err=%v)\nstdout=%s\nstderr=%s",
-			args, pipeGrace, err, r.stdout, r.stderr)
+			args, acceptPipeGrace, err, r.stdout, r.stderr)
 	}
 	if exitErr, ok := err.(*exec.ExitError); ok {
 		r.code = exitErr.ExitCode()
@@ -154,7 +155,7 @@ func (e *acceptEnv) steward(limit time.Duration, extraEnv []string, args ...stri
 }
 
 // drain은 r을 EOF(또는 r이 닫힐 때)까지 w에 복사하고, 끝나면 돌려준 채널을 닫는다.
-func drain(r io.Reader, w io.Writer) <-chan struct{} {
+func acceptDrain(r io.Reader, w io.Writer) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -181,7 +182,7 @@ func (e *acceptEnv) remoteClone() (clone, old, latest string) {
 	return clone, old, latest
 }
 
-type createJSON struct {
+type acceptCreateJSON struct {
 	Path       string   `json:"path"`
 	BaseRef    string   `json:"baseRef"`
 	BaseCommit string   `json:"baseCommit"`
@@ -190,14 +191,14 @@ type createJSON struct {
 }
 
 // create는 wt create --json을 실행해 성공을 확인하고 결과를 돌려준다.
-func (e *acceptEnv) create(repo, slug string, extra ...string) createJSON {
+func (e *acceptEnv) create(repo, slug string, extra ...string) acceptCreateJSON {
 	e.t.Helper()
 	args := append([]string{"wt", "create", slug, "--repo", repo, "--json"}, extra...)
 	r := e.steward(time.Minute, nil, args...)
 	if r.code != 0 {
 		e.t.Fatalf("%v: code=%d\nstdout=%s\nstderr=%s", args, r.code, r.stdout, r.stderr)
 	}
-	var res createJSON
+	var res acceptCreateJSON
 	if err := json.Unmarshal([]byte(r.stdout), &res); err != nil {
 		e.t.Fatalf("%v: JSON이 아님: %v\n%s", args, err, r.stdout)
 	}
@@ -208,7 +209,7 @@ func (e *acceptEnv) create(repo, slug string, extra ...string) createJSON {
 }
 
 // expect는 생성 결과의 기준 ref·커밋·fetch 여부와, 만든 worktree가 실제로 그 커밋에서 시작했는지 본다.
-func (e *acceptEnv) expect(label string, res createJSON, ref, commit string, fetched bool) {
+func (e *acceptEnv) expect(label string, res acceptCreateJSON, ref, commit string, fetched bool) {
 	e.t.Helper()
 	if res.BaseRef != ref || res.BaseCommit != commit || *res.Fetched != fetched {
 		e.t.Errorf("%s: baseRef=%q baseCommit=%s fetched=%v, want %q %s %v", label, res.BaseRef, res.BaseCommit, *res.Fetched, ref, commit, fetched)
@@ -380,7 +381,7 @@ func TestAcceptWtCreateFetchDoesNotHang(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("fetch가 끝나지 않으면 대체 기준으로 만들어야 함: code=%d stdout=%s stderr=%s", r.code, r.stdout, r.stderr)
 	}
-	var res createJSON
+	var res acceptCreateJSON
 	if err := json.Unmarshal([]byte(r.stdout), &res); err != nil || res.Fetched == nil {
 		t.Fatalf("JSON: %v\n%s", err, r.stdout)
 	}
@@ -423,6 +424,12 @@ func TestAcceptWorkerStartBaseFrom(t *testing.T) {
 	if r := e.steward(time.Minute, nil, "worker", "start", "job", "--prompt-file", prompt, "--dry-run", "--base-from", "bad"); r.code != 2 {
 		t.Errorf("worker start --base-from bad는 사용법 오류(2)여야 함: code=%d stderr=%s", r.code, r.stderr)
 	}
+	e.config("other")
+	if r := e.steward(time.Minute, nil, "worker", "start", "job", "--prompt-file", prompt, "--dry-run"); r.code != 1 {
+		t.Errorf("worker start: worktreeBase \"other\"는 설정 오류(1)여야 함: code=%d stdout=%s stderr=%s", r.code, r.stdout, r.stderr)
+	} else if !strings.Contains(r.stderr, "worktreeBase") {
+		t.Errorf("worker start 설정 오류에 키 이름이 있어야 함: %s", r.stderr)
+	}
 }
 
 // worker start는 --base-from을 받아도 기존 worktree에서 워커를 띄우고, worktree를 다시 만들지 않는다.
@@ -442,9 +449,9 @@ func TestAcceptWorkerStartKeepsWorktree(t *testing.T) {
 	e.git(src, "commit", "-q", "--allow-empty", "-m", "remote newer")
 	e.git(src, "push", "-q", filepath.Join(filepath.Dir(clone), "origin.git"), "main")
 	recPath := filepath.Join(e.state, "worktrees.json")
-	recBefore, err := os.ReadFile(recPath)
-	if err != nil {
-		t.Fatal(err)
+	recBefore := acceptCoreRecords(t, recPath)
+	if !strings.Contains(recBefore, res.Path) {
+		t.Fatalf("worktrees.json에 만든 worktree 기록이 없음:\n%s", recBefore)
 	}
 	listBefore := e.git(clone, "worktree", "list", "--porcelain")
 
@@ -491,8 +498,8 @@ func TestAcceptWorkerStartKeepsWorktree(t *testing.T) {
 		if got := e.git(clone, "worktree", "list", "--porcelain"); got != listBefore {
 			t.Errorf("--base-from %s: worktree 목록이 바뀜\n%s\nwant\n%s", flag, got, listBefore)
 		}
-		if got, err := os.ReadFile(recPath); err != nil || string(got) != string(recBefore) {
-			t.Errorf("--base-from %s: worktrees.json이 바뀜(err=%v)\n%s\nwant\n%s", flag, err, got, recBefore)
+		if got := acceptCoreRecords(t, recPath); got != recBefore {
+			t.Errorf("--base-from %s: worktree 기록의 핵심 필드가 바뀜\n%s\nwant\n%s", flag, got, recBefore)
 		}
 	}
 	data, err := os.ReadFile(ran)
@@ -508,6 +515,31 @@ func TestAcceptWorkerStartKeepsWorktree(t *testing.T) {
 			t.Errorf("워커가 기존 worktree에서 실행되지 않음: %s, want %s", d, res.Path)
 		}
 	}
+}
+
+// acceptCoreRecords는 worktrees.json의 기록마다 다시 만들면 바뀌는 핵심 필드(slug·branch·path·repoRoot·baseCommit)만
+// 뽑아 비교용 문자열로 돌려준다. 계약은 "worktree를 다시 만들지 않는다"라서, 그 밖의 필드(예: 예전 기록에 기준 ref를
+// 채워 넣는 것)는 바뀌어도 된다.
+func acceptCoreRecords(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Worktrees []map[string]any `json:"worktrees"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("worktrees.json: %v\n%s", err, data)
+	}
+	var b strings.Builder
+	for _, rec := range doc.Worktrees {
+		for _, k := range []string{"slug", "branch", "path", "repoRoot", "baseCommit"} {
+			b.WriteString(k + "=" + fmt.Sprint(rec[k]) + " ")
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 // 기준 ref가 없던 예전 worktree 기록도 읽혀, 그 worktree에서 워커를 실행할 수 있다.

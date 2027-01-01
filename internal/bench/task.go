@@ -237,8 +237,9 @@ func loadTask(dir string) (Task, error) {
 		if has("solution") || has("setup") || len(t.Defects) > 0 {
 			return Task{}, errors.New("replay 과제는 solution/·setup/·defects 없이 source로 채점합니다")
 		}
+		var accept map[string]bool
 		if has("acceptance") {
-			if err := checkTestNames(t.OverlayDir("acceptance"), "TestAccept"); err != nil {
+			if accept, err = testNames(t.OverlayDir("acceptance"), "TestAccept"); err != nil {
 				return Task{}, err
 			}
 		}
@@ -249,6 +250,15 @@ func loadTask(dir string) (Task, error) {
 		}
 		if err := checkSource(t.Source, filepath.Dir(dir), has("acceptance")); err != nil {
 			return Task{}, err
+		}
+		// acceptance/로 채점하면 PR 테스트는 덮어쓰지 않아 돌지 않는다. 그 이름이 acceptTests에 있으면 기준 해답
+		// 검사는 통과해도 에이전트는 늘 떨어지므로, acceptTests가 모두 acceptance/의 테스트인지 로드 때 본다.
+		if accept != nil {
+			for _, n := range t.Source.AcceptTests {
+				if !accept[n] {
+					return Task{}, fmt.Errorf("source.acceptTests %q가 acceptance/의 테스트에 없습니다(acceptance/로 채점하면 그 안의 TestAccept… 이름만 적습니다)", n)
+				}
+			}
 		}
 	case CodeKind(t.Kind):
 		if !has("acceptance") || !has("hidden") || !has("solution") {
@@ -298,6 +308,13 @@ var testFuncPattern = regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]*)\(`)
 
 // checkTestNames는 dir 아래 _test.go 파일의 테스트 함수 이름이 모두 prefix로 시작하는지 본다(채점이 이름으로 구분).
 func checkTestNames(dir, prefix string) error {
+	_, err := testNames(dir, prefix)
+	return err
+}
+
+// testNames는 checkTestNames와 같은 검사를 하고, 찾은 테스트 함수 이름을 돌려준다.
+func testNames(dir, prefix string) (map[string]bool, error) {
+	names := map[string]bool{}
 	found := 0
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, "_test.go") {
@@ -311,6 +328,7 @@ func checkTestNames(dir, prefix string) error {
 			if !strings.HasPrefix(m[1], prefix) {
 				return fmt.Errorf("%s의 테스트 %s는 %s로 시작해야 합니다", p, m[1], prefix)
 			}
+			names[m[1]] = true
 			found++
 		}
 		return nil
@@ -318,7 +336,10 @@ func checkTestNames(dir, prefix string) error {
 	if err == nil && found == 0 {
 		err = fmt.Errorf("%s에 %s 테스트가 없습니다", dir, prefix)
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 // SelectTasks는 ids(쉼표로 받은 값을 나눈 목록)에 든 과제만 고른다. 비었거나 "all"이면 전부다.
