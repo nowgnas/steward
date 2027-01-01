@@ -97,7 +97,7 @@ bin/steward-bench compare --before <이전.jsonl> --after <이후.jsonl>   # 전
 
 - **작업 폴더:** 실행마다 임시 폴더에 예제 저장소를 복사하고 git 저장소로 만듭니다(커밋 작성자 `steward-bench`, 사용자·시스템 git 설정은 읽지 않음). `--keep`이면 지우지 않고 `prompt.txt`·`stdout.txt`·`stderr.txt`와 함께 남깁니다.
 - **명령:** `configs.json`의 `command`를 작업 폴더에서 셸 없이 실행합니다. 자리표시자 `{prompt}`(지시문), `{repo}`(작업 폴더), `{settings}`(steward 구성의 hook 설정 파일). 지시문은 `prompt` 템플릿(`{task}`, `{repo}`)에 공통 규칙("사람이 지켜보지 않음. 모호하면 코드를 바꾸지 말고 질문으로 끝냄")을 붙인 것입니다. 시간 제한(기본 30분, `--timeout`이나 구성의 `timeoutMinutes`)을 넘기면 프로세스 그룹째 끝내고 실패로 기록합니다.
-- **steward 구성(`"steward": true`):** 실행마다 상태 폴더(`STEWARD_STATE_DIR`)·설정(`STEWARD_CONFIG`, `worktreeDir`도 실행 폴더 아래)과 README "Claude Code hook 연결"과 같은 hook 설정 파일을 새로 만들어, 사용자의 steward 기록·설정을 건드리지 않습니다. `--steward`로 준 실행 파일의 폴더를 PATH 앞에 붙입니다. cos 스킬은 설치된 것(`~/.claude/skills/cos/`)을 씁니다.
+- **steward 구성(`"steward": true`):** 실행마다 상태 폴더(`STEWARD_STATE_DIR`)·설정(`STEWARD_CONFIG`, `worktreeDir`도 실행 폴더 아래)과 [Claude Code hook 연결](../docs/claude-code-hook.md#관리-세션에만-hook-걸기)과 같은 hook 설정 파일을 새로 만들어, 사용자의 steward 기록·설정을 건드리지 않습니다. `--steward`로 준 실행 파일의 폴더를 PATH 앞에 붙입니다. cos 스킬은 설치된 것(`~/.claude/skills/cos/`)을 씁니다.
 - **환경 변수:** 명령에는 `STEWARD_BENCH_TASK`(과제 ID)와 `STEWARD_BENCH_CONFIG`(구성 이름)가 붙습니다.
 
 ### 로컬 과제 폴더 (`--tasks-dir`)

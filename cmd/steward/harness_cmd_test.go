@@ -53,14 +53,22 @@ func TestHarnessSpecMatchesFlagSets(t *testing.T) {
 	}
 }
 
-// TestHarnessCheckRepoDocs는 저장소의 스킬·배정표·README·공통 규약 문서가 경고 없이 통과하는지 본다(문서가 없는 명령·플래그·설정
-// 키를 가리키게 되면 여기서 실패한다).
+// TestHarnessCheckRepoDocs는 저장소의 스킬·배정표·README·docs/ 문서가 경고 없이 통과하는지 본다(문서가 없는 명령·플래그·설정
+// 키를 가리키게 되면 여기서 실패한다). README의 상세 사용법은 docs/로 옮겼으므로 docs/*.md를 모두 본다.
 func TestHarnessCheckRepoDocs(t *testing.T) {
 	isolate(t)
 	root := filepath.Join("..", "..")
+	docs, err := filepath.Glob(filepath.Join(root, "docs", "*.md"))
+	if err != nil || len(docs) == 0 {
+		t.Fatalf("docs/*.md = %v, %v", docs, err)
+	}
+	files := []string{"skills/cos/SKILL.md", "skills/cos/token-usage.md", "routing.md", "README.md"}
 	args := []string{"harness", "check", "--json"}
-	for _, p := range []string{"skills/cos/SKILL.md", "skills/cos/token-usage.md", "routing.md", "README.md", "docs/conventions.md", "docs/retro.md"} {
+	for _, p := range files {
 		args = append(args, "--file", filepath.Join(root, p))
+	}
+	for _, p := range docs {
+		args = append(args, "--file", p)
 	}
 	code, out, stderr := runApp("", args...)
 	if code != exitOK {
@@ -79,7 +87,7 @@ func TestHarnessCheckRepoDocs(t *testing.T) {
 			checked++
 		}
 	}
-	if checked != 6 {
+	if checked != len(files)+len(docs) {
 		t.Fatalf("점검한 파일 %d개: %+v", checked, res.Files)
 	}
 }

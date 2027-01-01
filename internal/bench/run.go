@@ -325,7 +325,7 @@ func prepareSteward(dir, stateDir, stewardBin string) (string, []string, error) 
 	if err := os.WriteFile(configPath, data, 0o600); err != nil {
 		return "", nil, err
 	}
-	// README "Claude Code hook 연결"과 같은 hook. steward를 못 찾거나 실패하면 종료 코드 2로 막는다.
+	// docs/claude-code-hook.md "관리 세션에만 hook 걸기"와 같은 hook. steward를 못 찾거나 실패하면 종료 코드 2로 막는다.
 	settings := map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{
 		"matcher": "*",
 		"hooks":   []any{map[string]any{"type": "command", "command": "steward hook pre-tool-use || exit 2", "timeout": 10}},
