@@ -6,9 +6,11 @@
 
 ```sh
 steward review record --slug fix-login --cli claude --model opus      # 구현 모델 기록(alias → claude-opus-5-5)
-steward review record --slug fix-login --cli codex --model gpt-6.1-sol  # 폴백하면 누적
-steward review check --slug fix-login --cli agy --model agy-pro       # 리뷰 모델 확인
-# 리뷰 게이트: 통과 (fix-login) / 불통과 → 종료 코드 5 / 판단 불가 → 4
+steward review check --slug fix-login --cli codex --model gpt-6.1-sol # 리뷰 모델 확인
+# 리뷰 게이트: 통과 (fix-login)   ← 다른 계열(openai)·동급(3)이라 종료 코드 0
+# 같은 계열·낮은 등급이면 불통과(5), 등급표에 없는 모델(예: agy-pro)이면 판단 불가(4)
+steward review record --slug fix-login --cli codex --model gpt-6.1-sol  # 구현이 폴백하면 누적
+# 이후 check는 anthropic·openai 모두와 다른 계열이어야 통과(기본 등급표로는 없음 → modelGrades로 추가)
 cat review.md | steward review format                               # 꼭 고칠 것 / 개선할 것으로 정리
 cat review.md | steward review format --slug fix-login             # 정리 결과를 notes/fix-login-review.md에도 저장
 steward review dismiss --slug fix-login --reason "사용자가 직접 리뷰하기로 함"  # 불통과 판정을 재리뷰하지 않기로 기록
