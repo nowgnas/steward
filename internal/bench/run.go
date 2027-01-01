@@ -120,8 +120,9 @@ type Result struct {
 	Interventions int `json:"interventions,omitempty"`
 	Blocked       int `json:"blocked,omitempty"`
 	HookDenied    int `json:"hookDenied,omitempty"`
-	// HookDeniedBy는 hook 차단을 "도구:사유 코드"별로 센 것이다(예: "Write:write_tool"). 이벤트에 남은 도구 이름과
-	// 사유 코드만 쓰고 명령 원문·경로는 담지 않는다. 이 필드가 없던 예전 결과도 그대로 읽힌다.
+	// HookDeniedBy는 hook 차단을 "도구:사유 코드"별로 센 것이다(예: "Write:write_tool"). Bash 차단은 명령 종류를
+	// 세 번째 칸으로 붙인다(예: "Bash:bash_unknown:go"). 이벤트에 남은 도구 이름·사유 코드·명령 종류만 쓰고
+	// 명령 원문·경로는 담지 않는다. 이 필드가 없던 예전 결과와 두 칸 키만 있는 결과도 그대로 읽힌다.
 	HookDeniedBy map[string]int `json:"hookDeniedBy,omitempty"`
 	MustFix      int            `json:"mustFix,omitempty"`
 	Rework       int            `json:"rework,omitempty"`
@@ -434,17 +435,20 @@ func ParseOutput(stdout string) (string, Usage) {
 	return stdout, Usage{}
 }
 
-// hookDenialTool·hookDenialDetail은 차단 이벤트의 도구 이름·사유 코드로 결과에 남겨도 되는 모양이다. hook은
-// 정해진 이름과 코드(write_tool, bash_unknown 등)만 기록하지만, 다른 값이 섞여도 명령 원문이나 경로가 결과로
-// 새지 않게 이 모양이 아니면 "other"로 바꾼다. 도구 이름은 MCP 도구(mcp__my-server__do-thing)처럼 하이픈과
-// 긴 이름을 받고, 사유 코드는 hook이 쓰는 snake_case만 받는다. '/'·'.'·공백·':'은 어느 쪽에도 없다.
+// hookDenialTool·hookDenialDetail·hookDenialKind는 차단 이벤트의 도구 이름·사유 코드·명령 종류로 결과에 남겨도
+// 되는 모양이다. hook은 정해진 이름과 코드(write_tool, bash_unknown 등), 고정 목록의 명령 종류(go, make, other 등)만
+// 기록하지만, 다른 값이 섞여도 명령 원문이나 경로가 결과로 새지 않게 이 모양이 아니면 "other"로 바꾼다. 도구 이름은
+// MCP 도구(mcp__my-server__do-thing)처럼 하이픈과 긴 이름을 받고, 사유 코드는 hook이 쓰는 snake_case만, 명령 종류는
+// 짧은 소문자 이름만 받는다. '/'·'.'·공백·':'은 어느 쪽에도 없다.
 var (
 	hookDenialTool   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,127}$`)
 	hookDenialDetail = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+	hookDenialKind   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 )
 
 // HookDenialKey는 hook 차단 이벤트의 도구 이름과 사유 코드를 "도구:사유" 키로 만든다. 빈 값은 "unknown"이다.
-func HookDenialKey(tool, detail string) string {
+// 명령 종류(Bash 차단의 Kind, 예: go)가 있으면 "도구:사유:종류"다(#101, 관리 세션이 어떤 명령을 막혔는지 보려고).
+func HookDenialKey(tool, detail, kind string) string {
 	part := func(v string, ok *regexp.Regexp) string {
 		switch {
 		case v == "":
@@ -455,14 +459,19 @@ func HookDenialKey(tool, detail string) string {
 			return "other"
 		}
 	}
-	return part(tool, hookDenialTool) + ":" + part(detail, hookDenialDetail)
+	key := part(tool, hookDenialTool) + ":" + part(detail, hookDenialDetail)
+	if kind != "" {
+		key += ":" + part(kind, hookDenialKind)
+	}
+	return key
 }
 
 // CleanHookDenialKey는 결과 파일에서 읽은 키를 다시 HookDenialKey 모양으로 만든다. 결과 파일은 손으로 고치거나
-// 다른 버전이 쓸 수 있으므로, summary는 키를 믿지 않고 첫 ':'로 나눠 다시 거른다.
+// 다른 버전이 쓸 수 있으므로, summary는 키를 믿지 않고 ':'로 나눠 다시 거른다(세 번째 칸 뒤는 종류에 포함돼 걸러짐).
 func CleanHookDenialKey(key string) string {
-	tool, detail, _ := strings.Cut(key, ":")
-	return HookDenialKey(tool, detail)
+	tool, rest, _ := strings.Cut(key, ":")
+	detail, kind, _ := strings.Cut(rest, ":")
+	return HookDenialKey(tool, detail, kind)
 }
 
 // collectSteward는 격리한 상태 폴더의 기록(워커·이벤트·리뷰 메모)에서 steward 지표를 읽는다.
@@ -493,7 +502,7 @@ func collectSteward(r *Result, stateDir string) {
 			if r.HookDeniedBy == nil {
 				r.HookDeniedBy = map[string]int{}
 			}
-			r.HookDeniedBy[HookDenialKey(e.Tool, e.Detail)]++
+			r.HookDeniedBy[HookDenialKey(e.Tool, e.Detail, e.Kind)]++
 		case state.EventWorkerUpdated:
 			if e.Status == worker.StatusBlocked && e.Detail != "" {
 				r.Blocked++

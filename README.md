@@ -97,7 +97,7 @@ cd steward
 | `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4). `steward worker add`가 진행·에이전트 리뷰·사람 리뷰·막힘 개수로 적용합니다 |
 | `allowedTools` | 없음 | 관리 세션 hook이 추가로 허용할 도구 이름(워커 CLI에 넘기는 `workerAllowedTools`와 별개) |
 | `allowedWritePaths` | 없음 | hook이 추가로 쓰기를 허용할 폴더. 설정 폴더나 상태 폴더(메모 폴더 밖)를 덮으면 설정 오류 |
-| `allowedBashPrefixes` | 없음 | hook이 추가로 허용할 Bash 명령 접두어(단어 단위) |
+| `allowedBashPrefixes` | 없음 | hook이 추가로 허용할 Bash 명령 접두어(단어 단위). 관리 세션은 `cd`가 막혀 있으므로, `go`·`make` 접두어는 첫 인자 `-C <폴더>`를 건너뛰고 맞춥니다: `["go test", "make test"]`면 `go -C <worktree> test ./...`·`make -C <worktree> test`도 허용됩니다(그 폴더가 `notes/`·`allowedWritePaths` 아래이거나 glob·`~user`·`..`를 쓰면 막음). 테스트는 워커가 바꾼 코드를 관리 세션 권한으로 실행한다는 뜻이라, `go`·`make` 같은 실행기로 시작하는 항목은 설정을 읽을 때마다 stderr에 경고가 나옵니다(동작은 막지 않음) |
 | `managerCommands` | 없음 | hook이 추가로 허용할 명령과 하위 명령. `{"command", "subcommands"}` 목록이며 첫 인자가 `subcommands` 중 하나일 때만 허용합니다. `allowedBashPrefixes`와 달리 `cwd`와 경로 인자가 쓰기 허용 폴더 밖인지, 인자에 glob·`~user`가 없는지를 함께 검사합니다. 셸·간접 실행 명령(`bash`, `sudo`, `xargs` 등)과 hook이 따로 판정하는 `git`·`gh`·`steward`, 빈 `subcommands`는 설정 오류. 아래 가상의 `tasktool` 설정 예시 참고 |
 | `workerWritableDirs` | 없음 | `worker start`가 codex·claude 워커에 `--add-dir`로 덧붙일 쓰기 허용 폴더. 항목마다 고정 경로 `{"path": "~/x"}`나 worktree에서 실행해 stdout 마지막 줄을 경로로 쓰는 명령 `{"command": ["도구", "인자"]}` 중 하나만 적습니다. 상태 폴더·설정 폴더와 겹치는 고정 경로는 설정 오류이고, 실행 때 찾은 경로가 겹치거나 저장소·worktree를 덮으면 경고 후 뺍니다. 아래 [worker start](#worker-start-관리-세션의-워커-띄우기) 참고 |
 | `projects` | 없음 | 관리 세션이 실행 위치와 관계없이 읽고 관리 문서를 쓸 프로젝트. `{"id": "app", "path": "~/src/app", "taskWritePaths": ["docs/generated"]}` 항목의 배열이며(`taskWritePaths`는 선택: 워커 작업이 `worker add --write`로 요청할 수 있는 루트 기준 상대 폴더. `.`·`..`·`.git`·절대 경로는 설정 오류) 사용자만 설정 파일로 등록합니다(관리 세션은 설정 폴더에 쓸 수 없음). 아래 [project](#project-여러-프로젝트를-관리하는-관리-세션) 참고. `id`는 영문 소문자·숫자·하이픈(63자 이하), `path`는 절대 경로나 `~/` 경로. id·경로 중복, 서로 겹치는 경로, 루트·홈 자체, 설정 폴더를 품은 경로, 상태 폴더와 겹치는 경로는 설정 오류. 경로가 지금 없어도 설정 오류는 아닙니다(`project doctor`가 알림) |
@@ -1019,6 +1019,8 @@ ReworkRatio 분모는 기간 안에 `worker_added`가 있는 작업 수다.
 hook 기록은 잠금 충돌이나 파일 오류로 빠질 수 있으므로 **hook 차단 수는 하한값**이다.
 설정 오류 때는 hook 차단 이벤트를 기록하지 않는다. hook 차단은 report에서 사유와 도구별로
 집계하며 status 최근 목록에서는 제외한다.
+Bash 차단 이벤트의 `kind`에는 처음 막힌 명령의 종류만 남긴다(고정 목록의 흔한 개발 명령 이름,
+그 밖은 `other`·`path`·`indirect`·`syntax`, 변수 대입뿐이면 `assign`). 명령 원문·인자·경로는 남기지 않는다.
 
 `worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]`로
 수동 개입을 남긴다. `--kind`는 필수이며 **`--note`에 경로·비밀을 넣지 마세요**.

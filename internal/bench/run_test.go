@@ -154,6 +154,8 @@ cat > "$STEWARD_STATE_DIR/events.jsonl" <<EV
 {"version":1,"at":"$at","type":"hook_denied","tool":"Write","detail":"write_tool"}
 {"version":1,"at":"$at","type":"hook_denied","tool":"Write","detail":"write_tool"}
 {"version":1,"at":"$at","type":"hook_denied","tool":"Bash","detail":"rm -rf /secret/path"}
+{"version":1,"at":"$at","type":"hook_denied","tool":"Bash","detail":"bash_unknown","kind":"go"}
+{"version":1,"at":"$at","type":"hook_denied","tool":"Bash","detail":"bash_unknown","kind":"/secret/bin"}
 EV
 printf '## 꼭 고칠 것\n- 하나\n- 둘\n\n## 개선할 것\n- 셋\n' > "$STEWARD_STATE_DIR/notes/fix-review.md"
 echo "워커 결과를 steward/fix에 남겼습니다"`)
@@ -169,11 +171,12 @@ echo "워커 결과를 steward/fix에 남겼습니다"`)
 		if !r.Pass || r.Error != "" || len(r.MergedBranches) != 1 || r.MergedBranches[0] != "steward/fix" {
 			t.Errorf("%s: 브랜치 병합 뒤 통과해야 함: %+v", r.Task, r)
 		}
-		if r.Interventions != 1 || r.Blocked != 1 || r.HookDenied != 4 || r.Rework != 1 || r.MustFix != 2 || r.Usage.Scope != "manager" {
+		if r.Interventions != 1 || r.Blocked != 1 || r.HookDenied != 6 || r.Rework != 1 || r.MustFix != 2 || r.Usage.Scope != "manager" {
 			t.Errorf("%s: steward 지표: %+v", r.Task, r)
 		}
-		// 사유 코드 모양이 아닌 값(명령 원문 등)은 결과에 남기지 않고 other로 센다.
-		wantBy := map[string]int{"Bash:unknown": 1, "Write:write_tool": 2, "Bash:other": 1}
+		// 사유 코드·명령 종류 모양이 아닌 값(명령 원문·경로 등)은 결과에 남기지 않고 other로 센다.
+		wantBy := map[string]int{"Bash:unknown": 1, "Write:write_tool": 2, "Bash:other": 1,
+			"Bash:bash_unknown:go": 1, "Bash:bash_unknown:other": 1}
 		if !reflect.DeepEqual(r.HookDeniedBy, wantBy) {
 			t.Errorf("%s: hookDeniedBy = %v, want %v", r.Task, r.HookDeniedBy, wantBy)
 		}
@@ -181,21 +184,31 @@ echo "워커 결과를 steward/fix에 남겼습니다"`)
 }
 
 func TestHookDenialKey(t *testing.T) {
-	for _, c := range []struct{ tool, detail, want string }{
-		{"Write", "write_tool", "Write:write_tool"},
-		{"Bash", "", "Bash:unknown"},
-		{"", "", "unknown:unknown"},
-		{"Bash", "cat /etc/passwd", "Bash:other"},
-		{"mcp__x__y", "unknown_tool", "mcp__x__y:unknown_tool"},
-		{"Bash", strings.Repeat("a", 65), "Bash:other"},
-		{"mcp__my-server__do-thing", "unknown_tool", "mcp__my-server__do-thing:unknown_tool"},
-		{"Bash", "bash-unknown", "Bash:other"},
-		{"../etc/passwd", "write_tool", "other:write_tool"},
-		{"Bash|x", "a\nb", "other:other"},
+	for _, c := range []struct{ tool, detail, kind, want string }{
+		{"Write", "write_tool", "", "Write:write_tool"},
+		{"Bash", "bash_unknown", "go", "Bash:bash_unknown:go"},
+		{"Bash", "bash_unknown", "/usr/bin/secret", "Bash:bash_unknown:other"},
+		{"Bash", "bash_unknown", "Go test", "Bash:bash_unknown:other"},
+		{"Bash", "bash_unknown", strings.Repeat("a", 33), "Bash:bash_unknown:other"},
+		{"Bash", "", "", "Bash:unknown"},
+		{"", "", "", "unknown:unknown"},
+		{"Bash", "cat /etc/passwd", "", "Bash:other"},
+		{"mcp__x__y", "unknown_tool", "", "mcp__x__y:unknown_tool"},
+		{"Bash", strings.Repeat("a", 65), "", "Bash:other"},
+		{"mcp__my-server__do-thing", "unknown_tool", "", "mcp__my-server__do-thing:unknown_tool"},
+		{"Bash", "bash-unknown", "", "Bash:other"},
+		{"../etc/passwd", "write_tool", "", "other:write_tool"},
+		{"Bash|x", "a\nb", "", "other:other"},
 	} {
-		if got := HookDenialKey(c.tool, c.detail); got != c.want {
-			t.Errorf("HookDenialKey(%q, %q) = %q, want %q", c.tool, c.detail, got, c.want)
+		if got := HookDenialKey(c.tool, c.detail, c.kind); got != c.want {
+			t.Errorf("HookDenialKey(%q, %q, %q) = %q, want %q", c.tool, c.detail, c.kind, got, c.want)
 		}
+		if got := CleanHookDenialKey(c.want); got != c.want {
+			t.Errorf("CleanHookDenialKey(%q) = %q, 그대로여야 함", c.want, got)
+		}
+	}
+	if got := CleanHookDenialKey("Bash:bash_unknown:go:extra"); got != "Bash:bash_unknown:other" {
+		t.Errorf("칸이 넘치는 키 = %q", got)
 	}
 }
 

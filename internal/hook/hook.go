@@ -98,11 +98,15 @@ func recordDenial(cfg config.Config, raw []byte, detail string, appendEvent func
 		tool = in.ToolName
 		detail = "write_tool"
 	}
+	kind := ""
 	if in.ToolName == "Bash" {
 		tool = "Bash"
 		detail = "bash_unknown"
+		if cmd, ok := stringField(in.ToolInput, "command"); ok {
+			kind = bashPolicyFor(in, cfg).denialKind(cmd)
+		}
 	}
-	appendEvent(cfg, state.Event{Type: state.EventHookDenied, Tool: tool, Detail: detail})
+	appendEvent(cfg, state.Event{Type: state.EventHookDenied, Tool: tool, Detail: detail, Kind: kind})
 }
 
 func registerQuietly(cfg config.Config, raw []byte, register func(config.Config, []byte)) {
@@ -143,15 +147,18 @@ func Evaluate(in Input, cfg config.Config) bool {
 		if !ok {
 			return false
 		}
-		policy := bashPolicy{
-			prefixes:   splitPrefixes(cfg.AllowedBashPrefixes),
-			cwd:        in.Cwd,
-			writeRoots: writeRoots(cfg),
-			managers:   managerCommands(cfg.ManagerCommands),
-		}
-		return policy.allow(cmd)
+		return bashPolicyFor(in, cfg).allow(cmd)
 	}
 	return false
+}
+
+func bashPolicyFor(in Input, cfg config.Config) bashPolicy {
+	return bashPolicy{
+		prefixes:   splitPrefixes(cfg.AllowedBashPrefixes),
+		cwd:        in.Cwd,
+		writeRoots: writeRoots(cfg),
+		managers:   managerCommands(cfg.ManagerCommands),
+	}
 }
 
 func contains(list []string, s string) bool {
