@@ -63,14 +63,29 @@ func (d *doneGate) check(log *state.EventLog, cur []state.Worker, slug string, f
 			}
 		}
 	}
-	d.noVerdict = true
-	for _, e := range d.events {
-		if e.Slug == slug && (e.Type == state.EventReviewPassed || e.Type == state.EventReviewFailed || e.Type == state.EventReviewUnknown) {
-			d.noVerdict = false
-			break
+	d.noVerdict = !verdictForCurrentWork(d.events, slug, prev.CreatedAt)
+	return nil
+}
+
+// verdictForCurrentWork는 events에 지금 작업(created에 만든 워커 기록)의 review check 판정이 있는지 본다.
+// 판정 뒤에 worker remove가 있고 지금 기록이 그 뒤에 만들어졌으면(slug 재사용) 그 판정은 이전 작업의 것이라
+// 세지 않는다. 게이트 판정(status.GateFor)의 superseded와 같은 기준이다. 워커 기록이 없으면(created가 0) 거르지 않는다.
+func verdictForCurrentWork(events []state.Event, slug string, created time.Time) bool {
+	seen := false
+	for _, e := range events {
+		if e.Slug != slug {
+			continue
+		}
+		switch e.Type {
+		case state.EventReviewPassed, state.EventReviewFailed, state.EventReviewUnknown:
+			seen = true
+		case state.EventWorkerRemoved:
+			if seen && !created.IsZero() && !created.Before(e.At) {
+				seen = false
+			}
 		}
 	}
-	return nil
+	return seen
 }
 
 // eventDetail은 worker_updated 이벤트 detail이다. --force로 열린 게이트를 넘겼으면 그 사실을 붙인다.
@@ -81,8 +96,9 @@ func (d *doneGate) eventDetail(base string) string {
 	return base + " · forced past open review gate (" + d.gate.Result + ")"
 }
 
-// warn은 done 전환의 경고를 stderr에 쓴다. 경고만 있으면 종료 코드는 바뀌지 않는다.
-func (d *doneGate) warn(a app, slug string) {
+// warn은 done 전환의 경고를 stderr에 쓴다. 경고만 있으면 종료 코드는 바뀌지 않는다. eventErr는 worker_updated
+// 이벤트 기록 실패이고, 그때는 --force 우회가 이벤트에 남았다고 말하지 않는다.
+func (d *doneGate) warn(a app, slug string, eventErr error) {
 	if d == nil || !d.transition {
 		return
 	}
@@ -90,7 +106,11 @@ func (d *doneGate) warn(a app, slug string) {
 		fmt.Fprintf(a.stderr, "steward: 경고: 리뷰 게이트 판정을 다 읽지 못해 열린 게이트가 없다고 확인하지 못했습니다: %v\n", d.eventsErr)
 	}
 	if d.forced {
-		fmt.Fprintf(a.stderr, "steward: 경고: %s의 리뷰 게이트 %s 판정이 열린 채로 --force로 완료했습니다(이벤트에 기록, 판정은 통과로 바뀌지 않음)\n", slug, gateResultLabel(d.gate.Result))
+		recorded := "이벤트에 기록"
+		if eventErr != nil {
+			recorded = "이벤트 기록에 실패해 이 우회가 기록에 남지 않았음"
+		}
+		fmt.Fprintf(a.stderr, "steward: 경고: %s의 리뷰 게이트 %s 판정이 열린 채로 --force로 완료했습니다(%s, 판정은 통과로 바뀌지 않음)\n", slug, gateResultLabel(d.gate.Result), recorded)
 	}
 	if len(d.mismatch) > 0 {
 		fmt.Fprintf(a.stderr, "steward: 경고: %s의 마지막 실행 근거 대조에 확인하지 않은 불일치가 있습니다(%s). worktree 변경·검증을 확인했는지 보세요\n", slug, strings.Join(d.mismatch, ", "))

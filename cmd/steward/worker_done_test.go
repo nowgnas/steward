@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nowgnas/steward/internal/state"
+	"github.com/nowgnas/steward/internal/status"
 	"github.com/nowgnas/steward/internal/worker"
 )
 
@@ -179,6 +182,37 @@ func TestWorkerDoneWarnings(t *testing.T) {
 	}
 }
 
+// TestWorkerDoneReusedSlugNeedsOwnVerdict는 리뷰 판정 뒤 워커를 지우고 같은 slug로 새 워커를 만들면(slug 재사용),
+// 이전 작업의 판정으로 "리뷰 판정을 확인할 수 없습니다" 경고가 사라지지 않고, 새 작업에 판정이 생기면 사라지는지 본다.
+func TestWorkerDoneReusedSlugNeedsOwnVerdict(t *testing.T) {
+	const noReview = "보존된 기록(이벤트 로그·review-gates.json)에서 job의 리뷰 판정(review check)을 확인할 수 없습니다"
+	workerEnv(t)
+	runAt(fixedNow, "worker", "add", "job", "--cli", "claude")
+	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus")
+	runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol")
+	if code, _, stderr := runAt(fixedNow.Add(time.Minute), "worker", "remove", "job", "--force"); code != exitOK {
+		t.Fatalf("remove: %d %s", code, stderr)
+	}
+	runAt(fixedNow.Add(2*time.Minute), "worker", "add", "job", "--cli", "claude")
+	code, _, stderr := runAt(fixedNow.Add(3*time.Minute), "worker", "update", "job", "--status", "done")
+	if code != exitOK || !strings.Contains(stderr, noReview) {
+		t.Fatalf("재사용한 slug의 새 작업은 이전 판정으로 경고가 사라지면 안 됨: code=%d stderr=%q", code, stderr)
+	}
+
+	// 새 작업에서 review check를 하면 경고가 없다.
+	workerEnv(t)
+	runAt(fixedNow, "worker", "add", "job", "--cli", "claude")
+	runAt(fixedNow, "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus")
+	runAt(fixedNow, "review", "check", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol")
+	runAt(fixedNow.Add(time.Minute), "worker", "remove", "job", "--force")
+	runAt(fixedNow.Add(2*time.Minute), "worker", "add", "job", "--cli", "claude")
+	runAt(fixedNow.Add(2*time.Minute), "review", "record", "--slug", "job", "--cli", "claude", "--model", "opus", "--new")
+	runAt(fixedNow.Add(2*time.Minute), "review", "check", "--slug", "job", "--cli", "codex", "--model", "gpt-6-sol")
+	if code, _, stderr := runAt(fixedNow.Add(3*time.Minute), "worker", "update", "job", "--status", "done"); code != exitOK || strings.Contains(stderr, noReview) {
+		t.Fatalf("새 작업 판정이 있으면 경고가 없어야 함: code=%d stderr=%q", code, stderr)
+	}
+}
+
 // TestWorkerDoneAgainSkipsGate는 이미 done인 워커를 다시 done으로 정하는 것은 전환이 아니므로(게이트를 닫지 않음)
 // done 뒤에 나온 불통과 판정이 있어도 막거나 경고하지 않고 예전처럼 갱신만 하는지 본다.
 func TestWorkerDoneAgainSkipsGate(t *testing.T) {
@@ -246,5 +280,24 @@ func TestWorkerDoneVerdictRace(t *testing.T) {
 	}
 	if !slipped && (res.code != exitOK || status != worker.StatusDone) {
 		t.Fatalf("이벤트 잠금 중 done: %+v status=%q", res, status)
+	}
+}
+
+// TestDoneGateWarnForcedRecorded는 --force 우회 경고가 worker_updated 이벤트 기록 성공 여부에 따라 "이벤트에 기록"과
+// "기록에 남지 않았음"을 구분하는지 본다.
+func TestDoneGateWarnForcedRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		eventErr error
+		want     string
+	}{
+		{nil, "이벤트에 기록"},
+		{errors.New("disk full"), "이 우회가 기록에 남지 않았음"},
+	} {
+		var stderr bytes.Buffer
+		d := &doneGate{transition: true, forced: true, gate: status.ReviewGate{Result: status.GateFailed}}
+		d.warn(app{stderr: &stderr}, "job", tc.eventErr)
+		if !strings.Contains(stderr.String(), tc.want) || (tc.eventErr != nil && strings.Contains(stderr.String(), "(이벤트에 기록")) {
+			t.Fatalf("eventErr=%v stderr=%q", tc.eventErr, stderr.String())
+		}
 	}
 }

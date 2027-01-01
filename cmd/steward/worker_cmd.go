@@ -291,7 +291,7 @@ func (a app) workerUpdate(args []string) int {
 		return a.workerFail(err)
 	}
 	a.warnEventErr(ev, eventErr)
-	done.warn(a, updated.Slug)
+	done.warn(a, updated.Slug, eventErr)
 	if from != updated.Status {
 		a.notifyTransition(cfg, updated)
 	}
