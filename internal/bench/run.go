@@ -120,8 +120,9 @@ type Result struct {
 	Interventions int `json:"interventions,omitempty"`
 	Blocked       int `json:"blocked,omitempty"`
 	HookDenied    int `json:"hookDenied,omitempty"`
-	// HookDeniedBy는 hook 차단을 "도구:사유 코드"별로 센 것이다(예: "Write:write_tool"). 이벤트에 남은 도구 이름과
-	// 사유 코드만 쓰고 명령 원문·경로는 담지 않는다. 이 필드가 없던 예전 결과도 그대로 읽힌다.
+	// HookDeniedBy는 hook 차단을 "도구:사유 코드"별로 센 것이다(예: "Write:write_tool"). Bash 차단은 명령 종류를
+	// 세 번째 칸으로 붙인다(예: "Bash:bash_unknown:go"). 이벤트에 남은 도구 이름·사유 코드·명령 종류만 쓰고
+	// 명령 원문·경로는 담지 않는다. 이 필드가 없던 예전 결과와 두 칸 키만 있는 결과도 그대로 읽힌다.
 	HookDeniedBy map[string]int `json:"hookDeniedBy,omitempty"`
 	MustFix      int            `json:"mustFix,omitempty"`
 	Rework       int            `json:"rework,omitempty"`

@@ -18,10 +18,12 @@ var denialKinds = map[string]bool{
 
 // denialKind는 막힌 Bash 명령의 종류를 고정된 값 하나로 돌려준다. 명령 원문은 돌려주지 않는다.
 //   - 치환·여러 줄 등으로 조각을 나누기 전에 막히면 "syntax"
-//   - 처음 막힌 조각의 명령이 셸·간접 실행 명령이면 "indirect", 경로로 부르면 "path"
+//   - 막힌 조각의 명령이 셸·간접 실행 명령이면 "indirect", 경로로 부르면 "path"
 //   - denialKinds에 있는 이름이면 그 이름, 아니면 "other"
 //
-// 모든 조각이 허용되면(판정 밖에서 막힌 경우) 빈 문자열이다.
+// 조각 앞의 환경 변수 대입(`CI=1 go test`)은 건너뛰고 그 뒤 명령으로 분류한다(값은 남기지 않음). `cd <폴더> && go test`·
+// `export X=1 && go test`처럼 앞 조각이 cd·export·대입뿐이면 뒤에 막힌 조각의 종류를 쓰고, 그런 조각이 없을 때만
+// cd·export(대입만 있으면 "assign")를 남긴다. 모든 조각이 허용되면(판정 밖에서 막힌 경우) 빈 문자열이다.
 func (p bashPolicy) denialKind(command string) string {
 	if strings.TrimSpace(command) == "" || strings.ContainsAny(command, "\n\r\x00`") ||
 		strings.Contains(command, "$(") || strings.Contains(command, "<(") || strings.Contains(command, ">(") {
@@ -31,24 +33,58 @@ func (p bashPolicy) denialKind(command string) string {
 	if err != nil {
 		return "syntax"
 	}
+	fallback := ""
 	for _, words := range segments {
 		if p.allowSegment(words) {
 			continue
 		}
-		if len(words) == 0 {
-			return "syntax"
+		kind := segmentKind(words)
+		if kind == "cd" || kind == "export" || kind == "assign" {
+			if fallback == "" {
+				fallback = kind
+			}
+			continue
 		}
-		cmd := words[0]
-		switch {
-		case indirectCommands[cmd]:
-			return "indirect"
-		case strings.ContainsAny(cmd, "/\\"):
-			return "path"
-		case denialKinds[cmd]:
-			return cmd
-		default:
-			return "other"
+		return kind
+	}
+	return fallback
+}
+
+// segmentKind는 막힌 조각 하나의 종류다. 앞의 환경 변수 대입은 건너뛴다.
+func segmentKind(words []string) string {
+	i := 0
+	for i < len(words) && isAssignment(words[i]) {
+		i++
+	}
+	if len(words) == 0 {
+		return "syntax"
+	}
+	if i == len(words) {
+		return "assign"
+	}
+	cmd := words[i]
+	switch {
+	case indirectCommands[cmd]:
+		return "indirect"
+	case strings.ContainsAny(cmd, "/\\"):
+		return "path"
+	case denialKinds[cmd]:
+		return cmd
+	default:
+		return "other"
+	}
+}
+
+// isAssignment는 w가 셸 변수 대입(NAME=값) 모양인지 본다.
+func isAssignment(w string) bool {
+	name, _, ok := strings.Cut(w, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i, c := range name {
+		if c != '_' && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (i == 0 || c < '0' || c > '9') {
+			return false
 		}
 	}
-	return ""
+	return true
 }

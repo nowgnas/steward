@@ -59,8 +59,8 @@ type ConfigSummary struct {
 	Interventions int     `json:"interventions"`
 	Blocked       int     `json:"blocked"`
 	HookDenied    int     `json:"hookDenied"`
-	// HookDeniedBy는 hook 차단을 "도구:사유 코드"별로 합친 것이다. 사유가 기록되지 않은 예전 결과의 차단은
-	// HookDeniedUnrecorded 키로 센다.
+	// HookDeniedBy는 hook 차단을 "도구:사유 코드"(Bash 차단은 "도구:사유 코드:명령 종류")별로 합친 것이다.
+	// 사유가 기록되지 않은 예전 결과의 차단은 HookDeniedUnrecorded 키로 센다.
 	HookDeniedBy  map[string]int `json:"hookDeniedBy,omitempty"`
 	Questions     int            `json:"questions"`
 	MustFix       int            `json:"mustFix"`
