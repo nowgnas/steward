@@ -102,6 +102,8 @@ cd steward
    claude --settings ~/.config/steward/claude-settings.json
    ```
 
+   기본 터미널 프리셋(Terminal.app·Ghostty)은 macOS 전용이라 Linux에서는 `steward-open`이 오류로 끝납니다. Linux에서는 위의 `claude --settings ...`로 직접 실행하거나, 설정 `terminal`에 명령 템플릿을 적은 뒤 `steward-open`을 쓰세요([터미널 설정](docs/configuration.md#터미널-설정)).
+
 3. **관리 세션에 일을 맡깁니다.** 관리 세션(cos 스킬)이 아래 흐름을 스스로 실행합니다. 사람이 직접 실행해도 같습니다.
 
    ```sh
