@@ -296,6 +296,38 @@ func (c Config) ManagerCommandWarnings() []string {
 	return out
 }
 
+// AllowedWritePathWarnings는 allowedWritePaths 중 git 저장소 작업 트리 안(메모 폴더 아래 제외)을 가리키는 항목마다
+// 경고 한 줄을 돌려준다. 관리 세션이 저장소 파일을 직접 고칠 수 있게 되지만, 기존 설정을 갑자기 못 쓰게 하지 않도록
+// 막지 않고 경고만 한다. 저장소 판정은 자신이나 상위 폴더의 .git(폴더, worktree·submodule의 .git 파일)로 한다.
+func (c Config) AllowedWritePathWarnings() []string {
+	notes := resolveExisting(NotesDir(c.StateDir))
+	var out []string
+	for _, p := range c.AllowedWritePaths {
+		root := resolveExisting(p)
+		if c.StateDir != "" && within(notes, root) {
+			continue
+		}
+		if repo, ok := gitWorkTree(root); ok {
+			out = append(out, fmt.Sprintf("allowedWritePaths(%s)가 git 저장소 작업 트리(%s) 안에 있어 관리 세션이 저장소 파일을 직접 고칠 수 있습니다. 저장소 작업은 worktree 워커에 맡기고 이 경로는 저장소 밖으로 옮기세요", p, repo))
+		}
+	}
+	return out
+}
+
+// gitWorkTree는 p 자신이나 상위 폴더 중 .git(폴더 또는 파일)이 있는 가장 가까운 폴더를 돌려준다.
+func gitWorkTree(p string) (string, bool) {
+	for dir := filepath.Clean(p); ; {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		dir = parent
+	}
+}
+
 // validateManagerCommands는 managerCommands 형식을 확인한다.
 func validateManagerCommands(list []ManagerCommand) error {
 	seen := map[string]bool{}
@@ -688,7 +720,8 @@ func LoadFile(path string) (Config, error) {
 		return Config{}, fmt.Errorf("설정 값이 잘못되었습니다(%s): %w", path, err)
 	}
 	warnings := append(cfg.WorkerRepoPatternWarnings(), cfg.ReviewRepoPatternWarnings()...)
-	for _, warning := range append(warnings, cfg.ManagerCommandWarnings()...) {
+	warnings = append(warnings, cfg.ManagerCommandWarnings()...)
+	for _, warning := range append(warnings, cfg.AllowedWritePathWarnings()...) {
 		fmt.Fprintln(os.Stderr, "steward: 경고: "+warning)
 	}
 	return cfg, nil
