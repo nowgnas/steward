@@ -51,4 +51,3 @@ steward review risk fix-login [--json]                              # 변경 위
   | 변경 파일 수(`size_files`) 10·20 이상 | +1·+2 |
 
   합계 5 이상 높음(`high`), 2 이상 보통(`medium`), 그 아래 낮음(`low`). 인증·결제 등 단어는 폴더·파일 이름을 구분자와 camelCase로 나눈 단어와 정확히 맞을 때만 봅니다(`tokenizer`는 아님). 이진 파일과 크기 상한으로 세지 않은 미추적 파일은 줄 수에 넣지 않습니다. `--json`은 `version`, `slug`, `level`, `score`, `reasons[]`(`rule`·`points`·`count`·`paths` 최대 10개·`patterns`), `files`, `additions`, `deletions`, `lines`, `binaryFiles`, `codeFiles`, `testFiles`, `testsChanged`입니다.
-

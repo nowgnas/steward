@@ -61,4 +61,3 @@ go test -run '^$' -bench . -benchtime=200x ./internal/hook/
 | Phase 1 | `steward` 스킬, write 차단 hook, 정적 배정표(`routing.md`), worktree 생성·정리 |
 | Phase 2 | 한도·리셋 기록 기반 자동 분산과 폴백, 리뷰 게이트 자동화, 단일 터미널 상태 뷰(`steward status`)·이벤트 로그·선택적 Slack 알림 |
 | Phase 3 | 멀티 프로젝트 리드 계층, 작업 큐와 GitHub Issues 동기화 |
-

@@ -61,4 +61,3 @@ steward worker start report-sync --prompt-file report-sync/task.md --dry-run   #
 - CLI 칸(`cli`, `workDirs`)은 지금 설정으로 `steward-open`이 연 관리 세션을 가정한 추정입니다. 실행 중인 세션의 실제 작업 폴더와 claude의 동작은 확인하지 않으며, `--json`의 `cliVerified`는 늘 `false`입니다.
 - 등록된 루트가 없거나 폴더가 아니면 막는 항목입니다. 루트에 `.git`이 없으면 경고만 합니다. 막는 항목이 하나라도 있으면 종료 코드 5입니다.
 - `scope`는 경로가 속한 곳(`project:<id>`, `notes`, `allowedWritePaths`, `cwd`, 빈 값=미등록)입니다. 권한은 doctor를 실행한 사용자 기준(access(2))입니다. 심볼릭 링크는 푼 실제 경로로 판단하므로 프로젝트 안의 링크가 밖을 가리키면 미등록입니다.
-

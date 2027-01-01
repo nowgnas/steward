@@ -71,4 +71,3 @@ steward git show --stat HEAD
 - **git 실행 파일:** PATH의 `git`을 쓰되, 상태 폴더·`worktreeDir`·`allowedWritePaths`·`-C` 대상 아래에 있으면 쓰지 않습니다.
 - `steward wt list`·`wt clean`·`steward status`가 worktree 변경 여부를 볼 때 쓰는 `git status`도 같은 방법으로 외부 프로그램을 끄고, 서브모듈은 보지 않습니다(`--ignore-submodules=all`). 서브모듈을 보면 git이 서브모듈마다 자식 `git status`를 띄우고, 그 자식은 서브모듈 자신의 설정에 있는 filter를 실행할 수 있기 때문입니다. 서브모듈 상태는 서브모듈 안에서 git을 실행하지 않고 HEAD와 index의 gitlink(둘의 합집합)와 파일만 읽어 판단합니다: 체크아웃되지 않은(빈) 서브모듈은 넘어가고, 체크아웃된 서브모듈이 있거나 gitlink의 추가·삭제(`git rm --cached` 포함)·변경·충돌이 스테이징돼 있으면 작업 트리가 깨끗한지 확인할 수 없으므로 `wt clean`은 건너뛰고 사유를 남깁니다(`git worktree remove`도 체크아웃된 서브모듈이 있으면 `--force` 없이는 거부합니다). `wt list`는 이런 worktree를 "변경 있음"으로 표시합니다.
 - **남은 한계:** 드라이버 이름은 실행 직전에 읽으므로, 읽은 뒤 실행 전에 워커가 새 드라이버를 추가하는 경쟁은 막지 못합니다. 평범한 `git` 조회는 이 래퍼를 거치지 않습니다.
-

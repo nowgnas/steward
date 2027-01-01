@@ -53,4 +53,3 @@ steward harness check --json   # version, files[](path, kind, checked, skipped?)
 - **설정 파일의 모르는 키(`unknown_config_key`):** 설정 파일의 최상위 키 중 steward가 모르는 것을 줄 번호와 함께 알립니다(설정 로드는 이런 키를 오류로 거부합니다). JSON 객체가 아니면 `invalid_config`입니다.
 - 날짜가 붙은 옛 이력이나 규칙끼리의 뜻 충돌처럼 판단이 필요한 것은 보지 않습니다.
 - 명령 표는 `cmd/steward/harness_cmd.go`에 있고, 실제 명령의 플래그 정의와 다르면 테스트가 실패합니다. 저장소의 `skills/cos`·`routing.md`·`README.md`가 경고 없이 통과하는지도 테스트로 확인합니다.
-
