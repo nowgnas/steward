@@ -1,7 +1,7 @@
 # Claude Code hook 연결
 
-`steward hook pre-tool-use`는 Claude Code의 `PreToolUse` hook으로 동작해 **관리 세션**이 코드·문서를 직접 고치지 못하게 막습니다. 관리 세션은 설계·구현·문서·조사 등 모든 작업을 워커에 맡깁니다([작업 위임 원칙](delegation.md)).
-워커 세션은 같은 저장소의 worktree에서 실제로 코드·문서를 고쳐야 하므로, hook이 워커에는 걸리지 않게 연결하는 것이 핵심입니다.
+`steward hook pre-tool-use`는 Claude Code의 `PreToolUse` hook으로 동작해 **관리 세션**이 코드·문서를 직접 고치지 못하게 막습니다.
+워커 세션은 같은 저장소의 worktree에서 실제로 코드를 고쳐야 하므로, hook이 워커에는 걸리지 않게 연결하는 것이 핵심입니다.
 
 ## 판정 규칙 요약
 
@@ -103,7 +103,7 @@ hook을 저장소의 `.claude/settings.json`에 넣지 마세요. worktree는 �
 ### 주의
 
 - hook은 읽기 도구의 경로를 막지 않습니다. 관리 세션이 실행 위치 밖 파일을 읽지 못하거나 `notes/` 쓰기마다 승인을 묻는다면 claude 작업 폴더 제한일 가능성이 큽니다(claude 동작은 미검증). `steward project doctor --read|--write <경로>`로 막는 계층을 나눠 봅니다.
-- 관리 세션 안에서 `Task`/`Agent`로 띄운 서브에이전트는 **같은 세션의 hook을 받습니다**. 코드 수정뿐 아니라 조사·문서 초안도 서브에이전트가 아니라 worktree의 별도 워커 세션에 맡겨야 합니다.
+- 관리 세션 안에서 `Task`/`Agent`로 띄운 서브에이전트는 **같은 세션의 hook을 받습니다**. 코드 수정은 서브에이전트가 아니라 worktree의 별도 워커 세션에 맡겨야 합니다.
 - `allowedWritePaths`나 `STEWARD_CONFIG`가 설정 폴더(`config.json`, `claude-settings.json`)나 상태 폴더의 기록 파일을 덮으면 설정 오류로 보고 모든 도구를 차단합니다. 관리 세션이 허용 목록을 스스로 넓히지 못하게 하기 위해서입니다.
 - 설정 파일(`~/.config/steward/config.json`)이 깨지면 hook은 `Read`까지 포함해 모든 도구를 차단합니다. 관리 세션 밖에서 설정을 고친 뒤 다시 시작하세요.
 - hook은 Claude Code에만 걸립니다. 관리 세션을 다른 CLI로 띄우는 경우는 Phase 1 범위 밖입니다.
