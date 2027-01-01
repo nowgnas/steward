@@ -34,7 +34,7 @@ steward의 경로 결정 규칙, 설정 파일(`config.json`)의 모든 키, 터
 | `wtCleanDisposable` | 없음 | `wt clean`이 다시 만들 수 있는 ignored 항목(그대로 지움)으로 볼 이름·glob 목록. 기본 목록에 더합니다. 예: `["build", "dist"]`. 경로 구분자·빈 값·`*`처럼 모든 항목에 맞는 패턴은 설정 오류 |
 | `worktreeBase` | `"remote"` | 생성 기준: `remote`(origin 최신 fetch) 또는 `local`(기존 로컬 우선). 다른 값은 설정 오류 |
 | `maxWorkers` | `3` | 동시 워커 상한(1 이상, 권장 2~4). `steward worker add`가 진행·에이전트 리뷰·사람 리뷰·막힘 개수로 적용합니다 |
-| `allowedTools` | 없음 | 관리 세션 hook이 추가로 허용할 도구 이름(워커 CLI에 넘기는 `workerAllowedTools`와 별개) |
+| `allowedTools` | 없음 | 관리 세션 hook이 추가로 허용할 도구 이름(워커 CLI에 넘기는 `workerAllowedTools`와 별개). `Bash`·`Edit`·`Write`·`MultiEdit`·`NotebookEdit`는 hook 판정을 건너뛰게 되므로 넣으면 설정 오류입니다. 기본으로 막는 `Task`/`Agent` 서브에이전트는 `"Agent"`(예전 Claude Code는 `"Task"`)를 넣으면 허용되며, 허용해도 서브에이전트의 도구 호출은 같은 hook을 받습니다([서브에이전트](claude-code-hook.md#서브에이전트)) |
 | `allowedWritePaths` | 없음 | hook이 추가로 쓰기를 허용할 폴더. 설정 폴더나 상태 폴더(메모 폴더 밖)를 덮으면 설정 오류 |
 | `allowedBashPrefixes` | 없음 | hook이 추가로 허용할 Bash 명령 접두어(단어 단위). 관리 세션은 `cd`가 막혀 있으므로, `go`·`make` 접두어는 첫 인자 `-C <폴더>`를 건너뛰고 맞춥니다: `["go test", "make test"]`면 `go -C <worktree> test ./...`·`make -C <worktree> test`도 허용됩니다(그 폴더가 `notes/`·`allowedWritePaths` 아래이거나 glob·`~user`·`..`를 쓰면 막음). 테스트는 워커가 바꾼 코드를 관리 세션 권한으로 실행한다는 뜻이라, `go`·`make` 같은 실행기로 시작하는 항목은 설정을 읽을 때마다 stderr에 경고가 나옵니다(동작은 막지 않음) |
 | `managerCommands` | 없음 | hook이 추가로 허용할 명령과 하위 명령. `{"command", "subcommands"}` 목록이며 첫 인자가 `subcommands` 중 하나일 때만 허용합니다. `allowedBashPrefixes`와 달리 `cwd`와 경로 인자가 쓰기 허용 폴더 밖인지, 인자에 glob·`~user`가 없는지를 함께 검사합니다. 셸·간접 실행 명령(`bash`, `sudo`, `xargs` 등)과 hook이 따로 판정하는 `git`·`gh`·`steward`, 빈 `subcommands`는 설정 오류. 아래 [추가 관리 명령과 워커 쓰기 경로](#추가-관리-명령과-워커-쓰기-경로) 예시 참고 |

@@ -32,7 +32,7 @@ flowchart TD
 
 | 명령 | 하는 일 | 문서 |
 | --- | --- | --- |
-| `steward hook pre-tool-use` | Claude Code `PreToolUse` hook. 관리 세션의 쓰기 도구·쓰기성 Bash를 차단(허용 목록 방식, fail-closed). 차단은 `hook_denied` 이벤트로 남음 | [hook](docs/claude-code-hook.md) |
+| `steward hook pre-tool-use` | Claude Code `PreToolUse` hook. 관리 세션의 쓰기 도구·쓰기성 Bash와 `Task`/`Agent` 서브에이전트를 차단(허용 목록 방식, fail-closed. 서브에이전트는 설정 `allowedTools`에 `"Agent"`를 넣으면 허용). 차단은 `hook_denied` 이벤트로 남음 | [hook](docs/claude-code-hook.md) |
 | `steward hook session-touch`, `steward hook codex-session` | 판정 없이 hook 없는 Claude Code 관리 세션·Codex 관리 세션을 `status`의 Sessions에 등록 | [hook](docs/claude-code-hook.md#hook-없는-관리-세션-등록session-touch) |
 | `steward git` | 저장소 설정의 외부 프로그램(fsmonitor·외부 diff·textconv·filter·merge 드라이버·gpg·pager·훅·원격 helper)을 끈 채로 git 조회(safegit) | [git](docs/worktree-and-git.md#git-관리-세션의-git-조회) |
 | `steward route`, `steward route report` | 작업 유형(`fix`·`impl`·`design`·`review`·`read`·`docs`·`general`)별 CLI·모델·폴백 추천, `--live`로 쿨다운 CLI 건너뛰기, 한도·리셋 기록 | [routing.md](routing.md) |
@@ -181,7 +181,7 @@ bin/steward-bench compare --before before-C.jsonl --after after-C.jsonl --config
 | 문서 | 내용 |
 | --- | --- |
 | [docs/configuration.md](docs/configuration.md) | 경로 결정 규칙, 설정 파일의 모든 키, 터미널 설정 |
-| [docs/claude-code-hook.md](docs/claude-code-hook.md) | 관리 세션 hook 연결과 판정 규칙, session-touch·Codex 세션 등록 |
+| [docs/claude-code-hook.md](docs/claude-code-hook.md) | 관리 세션 hook 연결과 판정 규칙(서브에이전트 차단 포함), session-touch·Codex 세션 등록 |
 | [docs/delegation.md](docs/delegation.md) | 작업 위임 원칙: 관리 세션과 워커의 나눔, 작업 유형별 `--task`, 직접 해도 되는 예외 |
 | [docs/manager-session.md](docs/manager-session.md) | 관리 세션(cos)의 완료 보고·인계 메모, `handoff check`·`task check`·`harness check` |
 | [docs/workers.md](docs/workers.md) | 워커 상태 추적, `worker start`·`doctor`·`run`, Cursor 워커, `repos` |
