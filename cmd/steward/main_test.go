@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nowgnas/steward/internal/hook"
+	"github.com/nowgnas/steward/internal/route"
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/status"
 	"github.com/nowgnas/steward/internal/worker"
@@ -67,6 +68,10 @@ func TestExitCodes(t *testing.T) {
 		{"impl에 --impl", []string{"route", "--task", "impl", "--impl", "codex"}, exitUsage},
 		{"fix에 --impl", []string{"route", "--task", "fix", "--impl", "claude"}, exitUsage},
 		{"read에 --impl", []string{"route", "--task", "read", "--impl", "agy"}, exitUsage},
+		{"route design", []string{"route", "--task", "design"}, exitOK},
+		{"route docs", []string{"route", "--task", "docs"}, exitOK},
+		{"route general", []string{"route", "--task", "general"}, exitOK},
+		{"docs에 --impl", []string{"route", "--task", "docs", "--impl", "claude"}, exitUsage},
 		{"모르는 옵션", []string{"route", "--bogus"}, exitUsage},
 		{"wt 잘못된 slug", []string{"wt", "create", "Bad_Slug"}, exitUsage},
 		{"include-fresh는 clean에서만", []string{"wt", "list", "--include-fresh"}, exitUsage},
@@ -93,6 +98,13 @@ func TestExitCodes(t *testing.T) {
 				t.Fatalf("종료 코드 = %d, want %d (stderr=%q)", code, tc.want, stderr)
 			}
 		})
+	}
+}
+
+func TestUsageListsAllRouteTasks(t *testing.T) {
+	want := "--task <" + strings.Join(route.Tasks(), "|") + ">"
+	if !strings.Contains(usageText, want) {
+		t.Fatalf("사용법 문구에 %q 없음. route 배정표의 작업 유형과 맞춰 주세요", want)
 	}
 }
 
