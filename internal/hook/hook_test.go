@@ -145,7 +145,7 @@ func TestFailClosed(t *testing.T) {
 
 func TestToolAllowList(t *testing.T) {
 	env := newEnv(t)
-	for _, tool := range []string{"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite", "TodoRead", "Task", "Agent", "AskUserQuestion", "Skill",
+	for _, tool := range []string{"Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "TodoWrite", "TodoRead", "AskUserQuestion", "Skill",
 		"NotebookRead", "ExitPlanMode", "EnterPlanMode", "BashOutput", "TaskOutput", "KillShell", "KillBash",
 		"ListMcpResourcesTool", "ReadMcpResourceTool"} {
 		in := Input{ToolName: tool, ToolInput: json.RawMessage(`{}`)}
@@ -161,6 +161,44 @@ func TestToolAllowList(t *testing.T) {
 	cfg.AllowedTools = []string{"mcp__notes__search"}
 	if !Evaluate(mcp, cfg) {
 		t.Error("AllowedTools에 있는 도구는 허용해야 함")
+	}
+}
+
+// 관리 세션의 서브에이전트는 기본 차단이고, 사유는 워커 위임을 안내한다. allowedTools에 넣으면 허용된다.
+func TestSubagentDenied(t *testing.T) {
+	env := newEnv(t)
+	for _, tool := range []string{"Task", "Agent"} {
+		input := []byte(`{"tool_name":"` + tool + `","tool_input":{"subagent_type":"general-purpose","prompt":"docs/x.md 초안 작성"}}`)
+		if out := runHook(input, env.cfg, nil); out != SubagentDenyOutput {
+			t.Errorf("%s: 서브에이전트 차단 JSON이어야 함: %q", tool, out)
+		}
+		events, err := state.Open(env.stateDir).ListEvents(1)
+		if err != nil || len(events) == 0 {
+			t.Fatalf("차단 기록 없음: %v", err)
+		}
+		if got := events[len(events)-1]; got.Type != state.EventHookDenied || got.Tool != tool || got.Detail != "unknown_tool" {
+			t.Errorf("%s: 차단 기록 = %+v", tool, got)
+		}
+		if out := runHook(input, env.cfg, errors.New("broken")); out != DenyOutput {
+			t.Errorf("%s: 설정 오류는 일반 차단 JSON이어야 함: %q", tool, out)
+		}
+		cfg := env.cfg
+		cfg.AllowedTools = []string{tool}
+		if out := runHook(input, cfg, nil); out != "" {
+			t.Errorf("%s: allowedTools에 있으면 허용해야 함: %q", tool, out)
+		}
+	}
+	if out := runHook([]byte(`{"tool_name":"TaskOutput","tool_input":{}}`), env.cfg, nil); out != "" {
+		t.Errorf("TaskOutput은 계속 허용해야 함: %q", out)
+	}
+	for _, s := range []string{"steward wt create", "steward worker start", "notes/"} {
+		if !strings.Contains(SubagentDenyOutput, s) {
+			t.Errorf("서브에이전트 차단 사유에 %q가 없음", s)
+		}
+	}
+	var v map[string]any
+	if err := json.Unmarshal([]byte(SubagentDenyOutput), &v); err != nil {
+		t.Fatal(err)
 	}
 }
 
