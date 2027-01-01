@@ -41,6 +41,7 @@ steward route --task review --impl codex --json   # 구현이 codex였으면 리
 steward route --table                             # 전체 배정표
 steward route --table --markdown                  # 이 문서와 같은 표
 
+# --reset 날짜는 자리표시자입니다. 그대로 실행하지 말고 CLI가 알려 준 앞으로의 리셋 시각으로 바꾸세요(아래 설명 참고)
 steward route report --cli claude --status limited --reset 2027-06-30T14:10:00+09:00
 # claude 쿨다운 기록: 2027-06-30 14:10 KST까지
 steward route --task impl --live                  # 쿨다운 중인 CLI를 건너뜀
