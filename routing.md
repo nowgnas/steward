@@ -21,7 +21,7 @@
 
 ## 원칙
 
-- **리뷰는 구현과 다른 계열**에 맡깁니다. 구현이 폴백(Codex)으로 끝났다면 `steward route --task review --impl codex`로 물어봅니다. `--impl`은 `review`에서만 쓰며, 다른 작업에 주면 사용법 오류(종료 코드 2)입니다. 고른 리뷰 모델이 실제로 다른 계열·동급 이상인지는 `steward review check`가 등급표로 확인합니다(README의 review 절).
+- **리뷰는 구현과 다른 계열**에 맡깁니다. 구현이 폴백(Codex)으로 끝났다면 `steward route --task review --impl codex`로 물어봅니다. `--impl`은 `review`에서만 쓰며, 다른 작업에 주면 사용법 오류(종료 코드 2)입니다. 고른 리뷰 모델이 실제로 다른 계열·동급 이상인지는 `steward review check`가 등급표로 확인합니다([리뷰 게이트](docs/review.md)).
 - 모델 기본값은 위 표(코드에서 생성)를 따릅니다. 표의 모델 이름은 예시 기본값이며, 설정 `models`(route 추천 모델)와 `modelGrades`(리뷰 등급표)로 바꿀 수 있습니다. 상위 티어 모델은 사용자가 요청할 때만 씁니다.
 - 기본 CLI가 한도에 걸렸거나 실패하면 폴백 순서대로 바꿉니다. `--live`가 쿨다운 기록을 보고 이 선택을 대신합니다.
 - **Cursor(`cursor`)는 표에 없습니다.** 모델마다 계열이 달라 CLI 단위 추천이 맞지 않으므로, 표의 CLI가 모두 쿨다운이거나 특정 모델(Gemini·Grok 등)이 필요할 때 명시적으로 고릅니다. 고른 모델의 계열은 `steward review check`가 모델 이름으로 판단합니다.
@@ -30,17 +30,31 @@
 
 ```sh
 steward route --task impl
-steward route --task review --impl codex --json
-steward route --table
-steward route --task impl --live            # 쿨다운 중인 CLI를 건너뜀
+# 작업: impl (구현)
+# 추천: claude (claude-opus-5-5)
+# 폴백: 1. codex (gpt-6.1-sol)
+
+steward route --task impl --json
+# {"task":"impl","cli":"claude","model":"claude-opus-5-5","fallback":[{"cli":"codex","model":"gpt-6.1-sol"}]}
+
+steward route --task review --impl codex --json   # 구현이 codex였으면 리뷰는 claude
+steward route --table                             # 전체 배정표
+steward route --table --markdown                  # 이 문서와 같은 표
+
 steward route report --cli claude --status limited --reset 2026-12-21T14:10:00+09:00
-steward route report --cli claude --status ok
+# claude 쿨다운 기록: 2026-12-21 14:10 KST까지
+steward route --task impl --live                  # 쿨다운 중인 CLI를 건너뜀
+# 작업: impl (구현)
+# 추천: codex (gpt-6.1-sol, 모델 출처 default)
+# 이유: claude 쿨다운(리셋 2026-12-21 14:10 KST)
+# 폴백: 없음
+steward route report --cli claude --status ok     # 쿨다운 해제
 ```
 
 ## 쿨다운과 `--live`
 
 한도 기록은 상태 폴더의 `limits.json`에 남습니다. 이 파일은 `steward` 명령만 씁니다(잠금 + 원자적 쓰기).
-헤드리스 워커를 `steward worker run`으로 실행하면 한도 오류를 자동으로 기록하고, 성공하면 쿨다운을 풉니다(README의 worker run 절). 대화형 실행이나 자동 감지가 틀린 경우는 `route report`로 직접 기록하거나 고칩니다.
+헤드리스 워커를 `steward worker run`으로 실행하면 한도 오류를 자동으로 기록하고, 성공하면 쿨다운을 풉니다([worker run](docs/workers.md#worker-run)). 대화형 실행이나 자동 감지가 틀린 경우는 `route report`로 직접 기록하거나 고칩니다.
 
 - `route report --status limited`: 그 CLI를 `--reset` 시각까지 쿨다운합니다. `--reset`이 없거나 해석할 수 없거나 이미 지났으면 기본 쿨다운(설정 `cooldownMinutes`, 기본 30분)을 적용합니다. 이미 쿨다운 중이면 더 늦은 시각을 남깁니다.
 - `route report --status ok`: 그 CLI의 쿨다운을 풉니다.
