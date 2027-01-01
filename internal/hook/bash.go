@@ -376,12 +376,41 @@ func (p bashPolicy) allowSegment(words []string) bool {
 			return true
 		}
 	}
-	for _, p := range p.prefixes {
-		if hasWordPrefix(words, p) {
+	rest, dirOK := p.dirFlagWords(words)
+	for _, pre := range p.prefixes {
+		if hasWordPrefix(words, pre) || (dirOK && hasWordPrefix(rest, pre)) {
 			return true
 		}
 	}
 	return false
+}
+
+// dirFlagCommands는 첫 인자 `-C <폴더>`로 그 폴더에서 실행하는 명령이다. 관리 세션은 cd가 막혀 있어
+// allowedBashPrefixes의 `go test`·`make test`를 worktree에서 돌리려면 `go -C <worktree> test ./...`처럼 쓴다.
+var dirFlagCommands = map[string]bool{"go": true, "make": true}
+
+// dirFlagWords는 `go -C <폴더> …`·`make -C <폴더> …`에서 `-C <폴더>`를 뺀 단어 목록을 돌려준다. 폴더가
+// 관리 세션이 쓸 수 있는 루트(notes/·allowedWritePaths) 아래이거나, glob·~user·..가 있거나, 해석할 수 없으면
+// false다(관리 세션이 직접 만든 go.mod·Makefile을 allowedBashPrefixes로 실행하는 우회를 막음).
+func (p bashPolicy) dirFlagWords(words []string) ([]string, bool) {
+	if len(words) < 3 || !dirFlagCommands[words[0]] || words[1] != "-C" {
+		return nil, false
+	}
+	dir := words[2]
+	if dir == "" || unsafePathArg(dir) || hasComponent(dir, "..") {
+		return nil, false
+	}
+	dir = expandHome(dir)
+	if !filepath.IsAbs(dir) {
+		if !filepath.IsAbs(p.cwd) {
+			return nil, false
+		}
+		dir = filepath.Join(p.cwd, dir)
+	}
+	if underAny(dir, p.writeRoots) {
+		return nil, false
+	}
+	return append([]string{words[0]}, words[3:]...), true
 }
 
 // safeLocations는 git이 동작할 저장소(cwd와 -C 대상)와 managerCommands 명령의 cwd·경로 인자가
