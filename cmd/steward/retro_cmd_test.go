@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -741,5 +742,118 @@ func TestTranscriptScanError(t *testing.T) {
 		if !strings.Contains(msg, c.want) || strings.Contains(msg, c.deny) || strings.Contains(msg, "/home/u") {
 			t.Errorf("%s: %q", name, msg)
 		}
+	}
+}
+
+// wtConfigStub은 toplevel이 아닌 폴더(임시 worktree)에서 config --list를 부를 때만 저장소 범위 원격 설정을 보인다.
+type wtConfigStub struct {
+	*stubRunner
+	toplevel string
+	readErr  bool // 참이면 설정을 보이는 대신 읽기에 실패한다
+}
+
+func (w wtConfigStub) Run(ctx context.Context, dir, name string, args ...string) (string, error) {
+	if name == "git" && len(args) > 1 && args[0] == "config" && args[1] == "--list" && dir != w.toplevel {
+		w.calls = append(w.calls, name+" "+strings.Join(args, " "))
+		if w.readErr {
+			return "", errors.New("git config 실패(종료 코드 128)")
+		}
+		return "worktree\x00core.sshcommand\x00", nil
+	}
+	return w.stubRunner.Run(ctx, dir, name, args...)
+}
+
+// TestRetroRepoRemoteConfig는 대상 저장소 local 범위의 원격 인증·전송 설정이 있으면 문서 PR·패치 PR 모두 종료 코드 5로
+// 막고(키 이름·범위만 알리고 값은 싣지 않음), 미리보기는 차단을 보이되 0이며, 같은 설정이 전역 범위에만 있으면 막지 않고,
+// push 직전 재확인에서 발견해도 종료 코드 5인지 본다(실제 git, 격리된 임시 저장소).
+func TestRetroRepoRemoteConfig(t *testing.T) {
+	const value = "ssh -i VALUE-MUST-NOT-LEAK"
+	repo := retroEnv(t, 5)
+	commitPatchTargets(t, repo)
+	writeRetroConfig(t, true, "github.com/me/proj")
+	gitConfig := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", repo, "config"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git config %v: %v %s", args, err, out)
+		}
+	}
+	remote := func(s *stubRunner) bool {
+		return s.called("git ls-remote --heads") || s.called("git ls-remote --symref") || s.called("git fetch") ||
+			s.called("git push") || s.called("gh ") || s.called("git worktree")
+	}
+
+	gitConfig("core.sshCommand", value)
+	s := &stubRunner{prList: "[]"}
+	code, out, stderr := runRetroApp(s, "--create-pr", "--repo", repo, "--json")
+	if code != exitPolicy || !strings.Contains(stderr, "정책 차단") || !strings.Contains(stderr, "local core.sshCommand") ||
+		!strings.Contains(out, `"status":"blocked"`) {
+		t.Fatalf("문서 PR = %d %s %s", code, out, stderr)
+	}
+	if strings.Contains(stderr+out, "VALUE-MUST-NOT-LEAK") || strings.Contains(stderr+out, repo) || remote(s) {
+		t.Fatalf("값·경로 노출 또는 원격 호출: %s %s %v", stderr, out, s.calls)
+	}
+	s = &stubRunner{prList: "[]"}
+	p := &recordPatcher{edit: writeSkill}
+	code, out, stderr = runRetroPatchApp(s, p.patch, noVet, "--patch", "--create-pr", "--repo", repo)
+	if code != exitPolicy || !strings.Contains(stderr, "local core.sshCommand") || p.called || remote(s) {
+		t.Fatalf("패치 PR = %d %s %s patcher=%v %v", code, out, stderr, p.called, s.calls)
+	}
+	code, out, _ = runRetroApp(&stubRunner{}, "--dry-run", "--repo", repo)
+	if code != exitOK || !strings.Contains(out, "정책 검사: 차단") || !strings.Contains(out, "local core.sshCommand") || strings.Contains(out, "VALUE-MUST-NOT-LEAK") {
+		t.Fatalf("미리보기 = %d %s", code, out)
+	}
+
+	// 같은 설정이 전역 범위에만 있으면 정상 인증이므로 막지 않는다.
+	gitConfig("--unset", "core.sshCommand")
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[core]\n\tsshCommand = "+value+"\n[credential]\n\thelper = store\n[http]\n\tproxy = http://proxy.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	s = &stubRunner{prList: "[]"}
+	code, out, stderr = runRetroApp(s, "--create-pr", "--repo", repo)
+	if code != exitOK || !s.called("git push") || !s.called("gh pr create") {
+		t.Fatalf("전역 설정만 있을 때 = %d %s %s %v", code, out, stderr, s.calls)
+	}
+
+	// 정책 검사 뒤 임시 worktree에서 생긴 설정은 push 직전 재확인이 막는다(종료 코드 5). JSON은 처음부터 막힌 경우와
+	// 같게 policy.allowed false와 차단 사유를 싣는다.
+	w := wtConfigStub{stubRunner: &stubRunner{prList: "[]"}, toplevel: repo}
+	code, out, stderr = runRetroPatchApp(w, p.patch, noVet, "--patch", "--create-pr", "--repo", repo, "--json")
+	if code != exitPolicy || !strings.Contains(stderr, "worktree core.sshCommand") || w.called("git push") || w.called("gh pr create") {
+		t.Fatalf("push 직전 재확인 = %d %s %v", code, stderr, w.calls)
+	}
+	checkBlockedJSON(t, out, "worktree core.sshCommand")
+
+	// push 직전 재확인에서 설정을 읽지 못해도 fail-closed 정책 차단이다(종료 코드 5).
+	w = wtConfigStub{stubRunner: &stubRunner{prList: "[]"}, toplevel: repo, readErr: true}
+	code, out, stderr = runRetroPatchApp(w, p.patch, noVet, "--patch", "--create-pr", "--repo", repo, "--json")
+	if code != exitPolicy || !strings.Contains(stderr, "정책 차단") || !strings.Contains(stderr, "읽지 못해") || w.called("git push") || w.called("gh pr create") {
+		t.Fatalf("push 직전 재확인 읽기 실패 = %d %s %v", code, stderr, w.calls)
+	}
+	checkBlockedJSON(t, out, "읽지 못해")
+	w = wtConfigStub{stubRunner: &stubRunner{prList: "[]"}, toplevel: repo, readErr: true}
+	code, out, stderr = runRetroApp(w, "--create-pr", "--repo", repo, "--json")
+	if code != exitPolicy || !strings.Contains(stderr, "읽지 못해") || w.called("git push") || w.called("gh pr create") {
+		t.Fatalf("문서 PR push 직전 재확인 읽기 실패 = %d %s %v", code, stderr, w.calls)
+	}
+	checkBlockedJSON(t, out, "읽지 못해")
+}
+
+// checkBlockedJSON은 차단 JSON의 status·policy.allowed·policy.reasons가 서로 맞는지 본다.
+func checkBlockedJSON(t *testing.T, out, reason string) {
+	t.Helper()
+	var got struct {
+		Status string `json:"status"`
+		Policy struct {
+			Allowed bool     `json:"allowed"`
+			Reasons []string `json:"reasons"`
+		} `json:"policy"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("JSON: %v %s", err, out)
+	}
+	if got.Status != "blocked" || got.Policy.Allowed || len(got.Policy.Reasons) != 1 || !strings.Contains(got.Policy.Reasons[0], reason) {
+		t.Fatalf("차단 JSON = %+v", got)
 	}
 }

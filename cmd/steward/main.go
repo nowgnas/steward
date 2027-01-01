@@ -37,7 +37,7 @@ const (
 	exitNoCLI        = 3 // route --live: 후보 CLI가 모두 쿨다운
 	exitUnknownModel = 4 // review check: 등급표에 없는 모델이 있어 판단 불가
 	exitCheckFail    = 5 // review check: 등급 미달·같은 계열
-	exitPolicy       = 5 // retro --create-pr: 정책 차단(retro.enabled·allowedRepos)
+	exitPolicy       = 5 // retro --create-pr: 정책 차단(retro.enabled·allowedRepos·저장소 범위 원격 인증·전송 설정)
 )
 
 const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
@@ -70,6 +70,8 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             (reviewing=에이전트 교차 리뷰 중, review=사람 리뷰 대기)
                                             (완료·사람 리뷰·막힘으로 바뀌면 설정 notify에 따라 Slack 알림.
                                             에이전트 리뷰는 알리지 않음)
+                                            done 전환: 통과 못 한 리뷰 게이트가 열려 있으면 거부(review dismiss 뒤
+                                            또는 --force, 이벤트에 기록). 근거 대조 불일치·보존된 기록에 리뷰 판정 없음은 stderr 경고만
   steward worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]
                                             --note에 경로·비밀을 넣지 마세요
   steward worker feedback <slug> --kind <redo|reject|wrong> [--category <spec|verify|scope|style|other>] [--repo <경로>] [--json]

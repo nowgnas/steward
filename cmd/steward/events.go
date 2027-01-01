@@ -17,13 +17,25 @@ import (
 // detail에는 코드·경로·토큰을 넣지 않는다(짧은 비민감 요약만).
 // Repo가 비어 있고 slug의 워커 기록이 있으면 그 저장소의 정규화 원격 식별자를 채운다(원격이 없으면 빈 값).
 func (a app) recordEvent(cfg config.Config, e state.Event) {
+	e = a.fillEvent(cfg, e)
+	a.warnEventErr(e, state.Open(cfg.StateDir).AppendEvent(e))
+}
+
+// fillEvent는 recordEvent처럼 비어 있는 At·Repo를 채운다. Repo를 채우려고 워커 기록을 읽으므로(workers.json 공유 잠금)
+// 이벤트·워커 잠금을 쥐기 전에 부른다.
+func (a app) fillEvent(cfg config.Config, e state.Event) state.Event {
 	if e.At.IsZero() {
 		e.At = a.clock()
 	}
 	if e.Repo == "" && e.Slug != "" {
 		e.Repo = a.workerRepo(cfg, e.Slug)
 	}
-	if err := state.Open(cfg.StateDir).AppendEvent(e); err != nil {
+	return e
+}
+
+// warnEventErr는 이벤트 기록 실패를 경고로만 알린다.
+func (a app) warnEventErr(e state.Event, err error) {
+	if err != nil {
 		fmt.Fprintf(a.stderr, "steward: 경고: 이벤트를 기록하지 못했습니다(%s): %v\n", e.Type, err)
 	}
 }
