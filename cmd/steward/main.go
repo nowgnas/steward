@@ -37,7 +37,7 @@ const (
 	exitNoCLI        = 3 // route --live: 후보 CLI가 모두 쿨다운
 	exitUnknownModel = 4 // review check: 등급표에 없는 모델이 있어 판단 불가
 	exitCheckFail    = 5 // review check: 등급 미달·같은 계열
-	exitPolicy       = 5 // retro --create-pr: 정책 차단(retro.enabled·allowedRepos)
+	exitPolicy       = 5 // retro --create-pr: 정책 차단(retro.enabled·allowedRepos·저장소 범위 원격 인증·전송 설정)
 )
 
 const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
