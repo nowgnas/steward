@@ -80,7 +80,8 @@ func TestReviewUsesDifferentFamily(t *testing.T) {
 
 // TestModelsStayDefault는 배정표가 기본 모델만 쓰는지 확인한다(상위 티어는 사용자가 요청할 때만 쓴다).
 func TestModelsStayDefault(t *testing.T) {
-	allowed := map[string]bool{ModelClaude: true, ModelCodex: true, ModelAgy: true}
+	// 상수가 바뀌어도 잡도록 기대값은 상수 대신 문자열로 적는다.
+	allowed := map[string]bool{"claude-opus-5-5": true, "gpt-6.1-sol": true, "agy-run": true}
 	for _, r := range rules {
 		for _, c := range append([]Choice{r.Primary}, r.Fallback...) {
 			if !allowed[c.Model] {
