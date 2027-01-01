@@ -159,7 +159,7 @@ make bench-build                      # bin/steward-bench
 bin/steward-bench compare --before before-C.jsonl --after after-C.jsonl --config C
 ```
 
-사람용 출력은 한국어이고, `--json`을 주면 `version` 필드가 있는 기계용 JSON을 출력합니다.
+사람용 출력은 한국어이고, `--json`을 주면 기계용 JSON을 출력합니다. 대부분의 `--json` 출력(`status`·`worker`·`review`·`report`·`route --live`·`route report` 등)에는 스키마 `version` 필드가 있지만, `--live` 없는 `route --task ... --json`과 `wt create|list|clean --json`에는 아직 없습니다.
 
 ## 종료 코드
 
