@@ -184,6 +184,29 @@ func TestReviewGates(t *testing.T) {
 				}
 			}
 		})
+		// 닫힌 판정 보관 상한: state.PruneGateEvents는 reviewGates가 다시 열릴 수 없게 닫힌 것으로 보는 판정(dismissed·
+		// worker_removed·superseded)만 닫힌 지(closedAt) GateHistoryRetention이 지나면 지운다. 열린 판정과, 워커 상태가
+		// 바뀌면 다시 열리는 worker_done·expired는 언제든 남긴다.
+		t.Run(c.name+"/보관 상한", func(t *testing.T) {
+			var ws []Worker
+			var sws []state.Worker
+			if c.worker != nil {
+				ws = []Worker{*c.worker}
+				sws = []state.Worker{{Slug: c.worker.Slug, Status: c.worker.Status, CreatedAt: c.worker.CreatedAt, UpdatedAt: c.worker.UpdatedAt}}
+			}
+			kept := state.KeepGateEvents(append([]state.Event(nil), c.events...))
+			for _, at := range []time.Time{now, now.Add(state.GateHistoryRetention - 6*time.Hour), now.Add(state.GateHistoryRetention + 48*time.Hour)} {
+				wantDrop := false
+				for _, g := range reviewGates(kept, ws, at) {
+					final := g.Closed == GateDismissed || g.Closed == GateWorkerRemoved || g.Closed == GateSuperseded
+					wantDrop = final && g.ClosedAt.Before(at.Add(-state.GateHistoryRetention))
+				}
+				got := state.PruneGateEvents(kept, sws, true, at)
+				if dropped := len(got) == 0 && len(kept) > 0; dropped != wantDrop || (!dropped && len(got) != len(kept)) {
+					t.Fatalf("at %v: kept %d → %d, want drop=%v", at, len(kept), len(got), wantDrop)
+				}
+			}
+		})
 	}
 }
 

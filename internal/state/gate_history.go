@@ -8,11 +8,13 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // gateHistoryFile은 이벤트 로그 회전으로 지워질 세대에서 리뷰 게이트 판정에 필요한 이벤트만 옮겨 둔 파일이다.
 // events.jsonl은 한 세대(events.jsonl.1)만 남기므로, 이 파일이 없으면 판정 뒤 로그가 두 번 돌아갈 때 열린 게이트가
-// 사라진다. 회전하지 않는 대신 slug마다 마지막 판정과 그 뒤 정리 이벤트만 남겨 크기를 묶는다.
+// 사라진다. 회전하지 않는 대신 slug마다 마지막 판정과 그 뒤 정리 이벤트만 남기고, 다시 열리지 않게 닫힌 지
+// GateHistoryRetention이 지난 판정은 지워(PruneGateEvents) 크기를 묶는다.
 // 쓰기·읽기 모두 events.jsonl 잠금 안에서 한다(회전과 같은 잠금이라 회전 중간 상태를 읽지 않음).
 const gateHistoryFile = "review-gates.json"
 
@@ -29,35 +31,7 @@ type gateHistoryDoc struct {
 // KeepGateEvents(X) 뒤에 Y를 이어 읽은 결과는 X 뒤에 Y를 읽은 결과와 같다. 같은 이벤트가 두 번 들어와도 결과는 같다.
 // 판정 규칙(internal/status/gate.go)을 바꾸면 여기도 함께 맞춘다.
 func KeepGateEvents(events []Event) []Event {
-	type kept struct {
-		verdict                  *Event
-		dismissed, removed, done *Event
-	}
-	bySlug := map[string]*kept{}
-	for i := range events {
-		e := &events[i]
-		if e.Slug == "" {
-			continue
-		}
-		k := bySlug[e.Slug]
-		switch e.Type {
-		case EventReviewPassed, EventReviewFailed, EventReviewUnknown:
-			bySlug[e.Slug] = &kept{verdict: e}
-		case EventReviewDismissed:
-			if k != nil {
-				k.dismissed = e
-			}
-		case EventWorkerRemoved:
-			if k != nil {
-				k.removed = e
-			}
-		case EventWorkerUpdated:
-			// reviewGates와 같이 상태가 실제로 done으로 바뀐 갱신(Detail 있음)만 done 전환이다.
-			if k != nil && e.Status == "done" && e.Detail != "" { // worker.StatusDone(worker가 state를 가져와 상수를 못 씀)
-				k.done = e
-			}
-		}
-	}
+	bySlug := lastGateEvents(events)
 	var groups [][]Event
 	for _, k := range bySlug {
 		if k.verdict.Type == EventReviewPassed {
@@ -88,6 +62,99 @@ func KeepGateEvents(events []Event) []Event {
 	var out []Event
 	for _, g := range groups {
 		out = append(out, g...)
+	}
+	return out
+}
+
+// gateEvents는 slug 하나의 마지막 판정과 그 뒤 reviewGates가 보는 정리 이벤트(각각 마지막 것)다.
+type gateEvents struct {
+	verdict                  *Event
+	dismissed, removed, done *Event
+}
+
+// lastGateEvents는 events(오래된 순)를 reviewGates와 같은 규칙으로 slug별 gateEvents로 묶는다.
+func lastGateEvents(events []Event) map[string]*gateEvents {
+	bySlug := map[string]*gateEvents{}
+	for i := range events {
+		e := &events[i]
+		if e.Slug == "" {
+			continue
+		}
+		k := bySlug[e.Slug]
+		switch e.Type {
+		case EventReviewPassed, EventReviewFailed, EventReviewUnknown:
+			bySlug[e.Slug] = &gateEvents{verdict: e}
+		case EventReviewDismissed:
+			if k != nil {
+				k.dismissed = e
+			}
+		case EventWorkerRemoved:
+			if k != nil {
+				k.removed = e
+			}
+		case EventWorkerUpdated:
+			// reviewGates와 같이 상태가 실제로 done으로 바뀐 갱신(Detail 있음)만 done 전환이다.
+			if k != nil && e.Status == workerStatusDone && e.Detail != "" {
+				k.done = e
+			}
+		}
+	}
+	return bySlug
+}
+
+// workerStatusDone은 worker.StatusDone이다(worker가 state를 가져와 상수를 못 씀).
+const workerStatusDone = "done"
+
+// GateHistoryRetention은 review-gates.json에 다시 열리지 않는 닫힌 판정을 남기는 기간이다. 닫힌 지(reviewGates의
+// closedAt) 이 기간이 지난 판정은 회전 때 지운다(PruneGateEvents).
+const GateHistoryRetention = 90 * 24 * time.Hour
+
+// PruneGateEvents는 KeepGateEvents의 결과에서 다시 열릴 수 없게 닫힌 판정 중 닫힌 지 GateHistoryRetention이 지난
+// 판정의 이벤트를 뺀다. 판정 규칙은 reviewGates(internal/status/gate.go)와 같다(바꾸면 여기도 맞춘다).
+//
+// 지우는 것은 이벤트만으로 닫힘이 정해져 워커 기록이 나중에 어떻게 바뀌어도 닫힌 채인 경우뿐이다.
+//   - review dismiss 뒤(dismissed): 워커 기록과 상관없이 닫힘.
+//   - worker remove 뒤 워커 기록이 없거나 그 뒤에 새로 만든 기록만 있음(worker_removed·superseded): 기록을 새로
+//     만들면 생성 시각이 remove 뒤라 superseded가 된다.
+//
+// worker_done은 워커를 done에서 되돌리면, expired는 같은 slug로 워커를 등록하면 다시 열리므로 지우지 않는다.
+// 회전은 workers.json 잠금 없이 워커 기록을 읽으므로(workers가 직전 기록일 수 있음) 워커 상태에 기대는 닫힘을
+// 지우면 동시에 되돌린 워커의 게이트를 잃는다. workers로는 remove보다 먼저 만든 같은 slug 기록이 남아 있는지(그런
+// 기록은 remove 전부터 있었으므로 직전 기록에도 있다)와 superseded의 닫힌 시각만 본다. 직전 기록이라 새로 만든
+// 기록을 못 보면 remove 시각으로 정할 뿐 닫힌 것은 같다. workersKnown이 거짓이면(읽지 못함) dismissed만 지운다.
+func PruneGateEvents(events []Event, workers []Worker, workersKnown bool, now time.Time) []Event {
+	cutoff := now.Add(-GateHistoryRetention)
+	byWorker := make(map[string]Worker, len(workers))
+	for _, w := range workers {
+		byWorker[w.Slug] = w
+	}
+	drop := map[string]bool{}
+	for slug, k := range lastGateEvents(events) {
+		if k.verdict.Type == EventReviewPassed {
+			continue
+		}
+		switch {
+		case k.dismissed != nil:
+			drop[slug] = k.dismissed.At.Before(cutoff)
+		case k.removed != nil && workersKnown:
+			closedAt := k.removed.At // worker_removed
+			if w, ok := byWorker[slug]; ok {
+				if w.CreatedAt.Before(k.removed.At) {
+					continue // remove 전부터 있던 기록: reviewGates는 워커 상태로 정함
+				}
+				closedAt = w.CreatedAt // superseded
+			}
+			drop[slug] = closedAt.Before(cutoff)
+		}
+	}
+	out := make([]Event, 0, len(events))
+	for _, e := range events {
+		if !drop[e.Slug] {
+			out = append(out, e)
+		}
+	}
+	if len(out) == len(events) {
+		return events
 	}
 	return out
 }
@@ -144,6 +211,10 @@ func (s *Store) carryGateHistory() error {
 		return err
 	}
 	next := KeepGateEvents(append(prev, dropping...))
+	// 닫힌 판정의 보관 상한. 워커 기록은 잠금 없이 읽는다(events 잠금 안에서 workers 잠금을 기다리면 워커 갱신과
+	// 잠금 순서가 엇갈릴 수 있음). 그래서 PruneGateEvents는 워커 상태에 기대는 닫힘을 지우지 않는다.
+	workers, err := s.PeekWorkers()
+	next = PruneGateEvents(next, workers, err == nil, time.Now())
 	if next == nil {
 		next = []Event{}
 	}

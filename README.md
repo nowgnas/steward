@@ -248,7 +248,7 @@ Attention은 지금 조치할 일만 보여 줍니다. slug별 마지막 `review
 | 사람이 `steward review dismiss --slug <slug> --reason <사유>`로 재리뷰하지 않기로 정함 | 빠짐 | `dismissed`(사유는 `reason`) |
 | 워커 기록도 정리 이벤트도 없음(등록 없이 `review check`만 쓴 경우·예전 데이터) | 판정 뒤 24시간 동안만 올림 | `""`, 지나면 `expired` |
 
-판정과 그 뒤 정리 이벤트는 이벤트 로그가 돌아가도 `review-gates.json`에 남아 위 판단에 그대로 쓰입니다(아래 [이벤트 로그](#이벤트-로그-eventsjsonl)). 이 기능 전에 이미 지워진 판정은 되살리지 않습니다.
+판정과 그 뒤 정리 이벤트는 이벤트 로그가 돌아가도 `review-gates.json`에 남아 위 판단에 그대로 쓰입니다(아래 [이벤트 로그](#이벤트-로그-eventsjsonl)). 이 기능 전에 이미 지워진 판정은 되살리지 않습니다. 단, 다시 열릴 수 없게 닫힌 판정(`dismissed`·`worker_removed`·`superseded`)은 닫힌 지(`closedAt`) 90일이 지나면 그 뒤 로그가 돌아갈 때 `review-gates.json`에서 지워져 `status --json`의 `reviewGates`에서 빠지고, 그 slug에 `review dismiss`를 하면 "이미 닫혀 있습니다" 대신 "닫을 리뷰 게이트 불통과·판단 불가 판정이 없습니다"로 실패합니다(종료 코드는 같이 1). 열린 판정과, 워커를 done에서 되돌리거나 같은 slug로 워커를 등록하면 다시 열리는 `worker_done`·`expired`는 기간과 상관없이 지우지 않습니다.
 
 이벤트 로그나 `review-gates.json`을 읽지 못하거나(손상·모르는 버전) 손상돼 옮긴 `review-gates.json.corrupt-<시각>`이 남아 있으면 빠진 판정이 있을 수 있어, `review_gate` 항목이 없어도 열린 게이트가 없다는 뜻이 아닙니다. 이때 Attention에 `review gate unknown`(`review_gate_unknown`, slug 없음)을 올리고 `--json`에 `reviewGatesUnknown: true`를 넣습니다(원인은 `errors`). 옮긴 파일은 내용을 확인한 뒤 지우면 표시가 사라집니다. `review dismiss`도 이때는 판정을 찾지 않고 실행 오류(1)로 멈춥니다.
 
@@ -345,7 +345,7 @@ steward 명령이 상태 폴더의 `events.jsonl`에 한 줄씩 자동으로 남
 - 워커 관련 이벤트에는 워커 저장소 `origin`을 정규화한 `repo`(`host/owner/repo`, 예: `github.com/owner/repo`)를 붙입니다(github.com이면 owner·repo를 소문자로). 원격이 없으면 비우고, 로컬 경로로 대신하지 않습니다. 선택 필드라 이전 로그와 호환됩니다. `steward retro`가 저장소별 집계에 씁니다.
 - 이벤트 기록에 실패해도 경고만 내고 명령 결과는 바꾸지 않습니다.
 - 읽을 때 해석할 수 없는 줄은 건너뜁니다. 1MB를 넘으면 `events.jsonl.1`로 돌리고(한 세대만 남김) 새로 씁니다.
-- 돌릴 때 지워지는 세대에서 리뷰 게이트 판정에 필요한 이벤트(slug별 마지막 불통과·판단 불가 판정과 그 뒤의 `review_dismissed`·`worker_removed`·done 전환 `worker_updated`)만 상태 폴더 `review-gates.json`(같은 잠금, 원자적 쓰기, 권한 600)으로 옮깁니다. 그래서 판정 뒤 로그가 여러 번 돌아가도 리뷰 게이트와 `review dismiss`는 같은 결과를 냅니다(최근 이벤트·`report`·`retro`는 이 파일을 읽지 않음). 통과한 slug는 옮기지 않고, dismiss된 판정은 판정과 dismiss만, 이벤트는 판정에 쓰는 필드만 남깁니다. 닫힌 판정도 `reviewGates`에 남으므로 지우지 않아, 파일은 마지막 판정이 통과가 아닌 slug 수만큼 커집니다. 이 파일을 옮기지 못하면(모르는 버전 등) 로그를 돌리지 않고 이벤트 기록이 실패합니다. 손상된 파일은 그 기록을 실패시키며 `review-gates.json.corrupt-<시각>`으로 옮기고, 다음 회전부터 새로 쌓습니다(옮긴 파일이 남아 있는 동안은 위 `review gate unknown`).
+- 돌릴 때 지워지는 세대에서 리뷰 게이트 판정에 필요한 이벤트(slug별 마지막 불통과·판단 불가 판정과 그 뒤의 `review_dismissed`·`worker_removed`·done 전환 `worker_updated`)만 상태 폴더 `review-gates.json`(같은 잠금, 원자적 쓰기, 권한 600)으로 옮깁니다. 그래서 판정 뒤 로그가 여러 번 돌아가도 리뷰 게이트와 `review dismiss`는 같은 결과를 냅니다(최근 이벤트·`report`·`retro`는 이 파일을 읽지 않음). 통과한 slug는 옮기지 않고, dismiss된 판정은 판정과 dismiss만, 이벤트는 판정에 쓰는 필드만 남깁니다. 다시 열릴 수 없게 닫힌 판정(`dismissed`·`worker_removed`·`superseded`)만 닫힌 지 90일이 지나면 회전 때 지우고, 열린 판정과 `worker_done`·`expired`는 남깁니다. 회전은 `workers.json`을 잠금 없이 읽으므로(동시에 바뀌는 중이면 직전 기록) 워커 상태에 기대는 닫힘은 지우지 않으며, `workers.json`은 remove 전부터 있던 같은 slug 기록이 남았는지와 `superseded` 시각에만 씁니다(읽지 못하면 그 회전에서는 `dismissed`만 지움). 그래서 파일은 열린 판정, `worker_done`·`expired` 판정(워커를 remove하면 `worker_removed`가 되어 90일 뒤 지워짐), 최근 90일 안에 닫힌 판정 수만큼 커집니다. 이 파일을 옮기지 못하면(모르는 버전 등) 로그를 돌리지 않고 이벤트 기록이 실패합니다. 손상된 파일은 그 기록을 실패시키며 `review-gates.json.corrupt-<시각>`으로 옮기고, 다음 회전부터 새로 쌓습니다(옮긴 파일이 남아 있는 동안은 위 `review gate unknown`).
 
 ### Slack 알림 (선택)
 
