@@ -3,7 +3,7 @@
 에이전트 작업을 **관리만 하는 비서(Chief of Staff) 세션** 하나로 모아, 요청 접수·스펙 정리·모델 배정·워커 관리·보고 취합을 맡기는 개인용 도구입니다.
 Go 표준 라이브러리만 쓰는 단일 바이너리 `steward`와 Claude Code 스킬 `cos`(`skills/cos/SKILL.md`)로 구성됩니다.
 
-- 관리 세션은 코드를 고치지 않습니다. hook이 쓰기 도구와 쓰기성 Bash를 막고, 코드 수정은 git worktree마다 격리된 워커 세션(claude·codex·cursor 등)에 맡깁니다.
+- 관리 세션은 작업을 직접 하지 않습니다. 설계·구현·문서 작성·조사·일반 작업까지 모든 작업을 git worktree마다 격리된 워커 세션(claude·codex·cursor 등)에 맡기고, 관리 세션은 지시·판단·리뷰·머지 판단만 합니다([작업 위임 원칙](docs/delegation.md)). hook이 쓰기 도구와 쓰기성 Bash를 막습니다.
 - 워커 상태·CLI 쿨다운·리뷰 게이트·세션 컨텍스트 사용량은 `steward status` 한 화면에서 봅니다(별도 앱 없음).
 - 구현과 다른 계열·동급 이상의 모델이 리뷰했는지 리뷰 게이트로 확인하고, 재지시·불수용 신호를 회고(`steward retro`)로 모아 스킬·코드 개선안을 만듭니다.
 
@@ -22,8 +22,8 @@ flowchart TD
 
 | 구성 | 역할 |
 | --- | --- |
-| `steward` 세션(관리 세션) | 요청 접수, 복잡한 요청의 의도 확인, 스펙 정리, CLI 배정, 워커 관리, 보고 취합. 코드는 고치지 않음 |
-| 워커 세션 | 작업마다 git worktree로 격리해 구현·테스트·PR 생성 |
+| `steward` 세션(관리 세션) | 요청 접수, 복잡한 요청의 의도 확인, 지시문 정리, CLI 배정, 워커 관리, 결과 판단·리뷰 취합, 보고. 설계·구현·문서·조사 등 작업은 직접 하지 않음 |
+| 워커 세션 | 작업마다 git worktree로 격리해 설계·구현·테스트·문서 작성·조사·일반 작업, PR 생성 |
 | `steward status` | 확인 필요 항목·워커·세션 컨텍스트 사용량·CLI 쿨다운·worktree·최근 이벤트를 한 화면에 표시 |
 
 ## 기능
@@ -182,6 +182,7 @@ bin/steward-bench compare --before before-C.jsonl --after after-C.jsonl --config
 | --- | --- |
 | [docs/configuration.md](docs/configuration.md) | 경로 결정 규칙, 설정 파일의 모든 키, 터미널 설정 |
 | [docs/claude-code-hook.md](docs/claude-code-hook.md) | 관리 세션 hook 연결과 판정 규칙, session-touch·Codex 세션 등록 |
+| [docs/delegation.md](docs/delegation.md) | 작업 위임 원칙: 관리 세션과 워커의 나눔, 작업 유형별 `--task`, 직접 해도 되는 예외 |
 | [docs/manager-session.md](docs/manager-session.md) | 관리 세션(cos)의 완료 보고·인계 메모, `handoff check`·`task check`·`harness check` |
 | [docs/workers.md](docs/workers.md) | 워커 상태 추적, `worker start`·`doctor`·`run`, Cursor 워커, `repos` |
 | [docs/review.md](docs/review.md) | 리뷰 게이트(`review record`·`check`·`dismiss`), 등급표, `review format`·`risk` |

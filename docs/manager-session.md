@@ -1,6 +1,6 @@
 # 관리 세션(cos)
 
-관리 세션은 Claude Code 스킬 `cos`(원본 `skills/cos/SKILL.md`)로 동작합니다. 이 문서는 완료 보고 형식, 인계 메모와 충돌 검사(`handoff check`), 지시문 점검(`task check`), 하네스 지시 점검(`harness check`)을 다룹니다. 관리 세션에 거는 hook은 [Claude Code hook 연결](claude-code-hook.md)을 봅니다.
+관리 세션은 Claude Code 스킬 `cos`(원본 `skills/cos/SKILL.md`)로 동작합니다. 이 문서는 완료 보고 형식, 인계 메모와 충돌 검사(`handoff check`), 지시문 점검(`task check`), 하네스 지시 점검(`harness check`)을 다룹니다. 관리 세션이 직접 하는 일과 워커에 맡기는 일의 나눔은 [작업 위임 원칙](delegation.md)을, 관리 세션에 거는 hook은 [Claude Code hook 연결](claude-code-hook.md)을 봅니다.
 
 ## 스킬 설치
 
