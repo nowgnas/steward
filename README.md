@@ -1019,6 +1019,8 @@ ReworkRatio 분모는 기간 안에 `worker_added`가 있는 작업 수다.
 hook 기록은 잠금 충돌이나 파일 오류로 빠질 수 있으므로 **hook 차단 수는 하한값**이다.
 설정 오류 때는 hook 차단 이벤트를 기록하지 않는다. hook 차단은 report에서 사유와 도구별로
 집계하며 status 최근 목록에서는 제외한다.
+Bash 차단 이벤트의 `kind`에는 처음 막힌 명령의 종류만 남긴다(고정 목록의 흔한 개발 명령 이름,
+그 밖은 `other`·`path`·`indirect`·`syntax`). 명령 원문·인자·경로는 남기지 않는다.
 
 `worker intervene <slug> --kind <test|commit|fix|rerun|other> [--note <text>]`로
 수동 개입을 남긴다. `--kind`는 필수이며 **`--note`에 경로·비밀을 넣지 마세요**.
