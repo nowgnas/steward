@@ -38,9 +38,11 @@ var (
 	citedCommitPattern = regexp.MustCompile(`[0-9A-Za-z_]+`)
 )
 
-// Citation은 근거에서 찾은 인용 하나다. Commit이 있으면 커밋, 아니면 파일(Line·EndLine은 0이면 없음)이다.
+// Citation은 근거에서 찾은 인용 하나다. Commit이 있으면 커밋, 아니면 파일이다. HasLine이 참이면 Line~EndLine 줄을
+// 인용한 것이다(범위가 없으면 EndLine은 Line과 같음). `a.go:0`처럼 적은 값 그대로라 0이나 거꾸로 된 범위일 수 있다.
 type Citation struct {
 	Path    string
+	HasLine bool
 	Line    int
 	EndLine int
 	Commit  string
@@ -48,24 +50,38 @@ type Citation struct {
 
 // Citations는 텍스트에서 명확히 식별할 수 있는 파일 경로(`경로/이름.확장자`, `이름.확장자:줄`, `경로:줄-줄`)와 커밋
 // 이름을 찾는다. URL과 도메인처럼 보이는 경로(첫 폴더 이름에 '.'이 있음, `.github`처럼 '.'로 시작하는 것은 제외)는 뺀다.
+// 경로 바로 뒤에 이름이 이어지는 것(`internal/worktree.CommitExists`가 잘린 것), 확장자가 대문자로 시작하는 Go
+// 식별자(`os/exec.Command`), 폴더 이름 안에 `..`이 든 범위 표기(`origin/main...HEAD`)도 뺀다.
 // 같은 인용은 한 번만, 종류마다 maxCitations개까지다.
 func Citations(text string) []Citation {
 	text = urlPattern.ReplaceAllString(text, " ")
 	var out []Citation
 	seen := map[string]bool{}
 	files := 0
-	for _, m := range citedPathPattern.FindAllStringSubmatch(text, -1) {
-		p, line, end := m[1], m[2], m[3]
+	for _, m := range citedPathPattern.FindAllStringSubmatchIndex(text, -1) {
+		group := func(i int) string {
+			if m[2*i] < 0 {
+				return ""
+			}
+			return text[m[2*i]:m[2*i+1]]
+		}
+		p, line, end := group(1), group(2), group(3)
 		if !strings.Contains(p, "/") && line == "" {
+			continue
+		}
+		if !pathEndBoundary(text, m[1]) || !plausiblePath(p, line != "") {
 			continue
 		}
 		first, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
 		if strings.Contains(p, "/") && strings.Contains(first, ".") && !strings.HasPrefix(first, ".") {
 			continue // 도메인처럼 보임(example.com/a.html)
 		}
-		c := Citation{Path: p}
+		c := Citation{Path: p, HasLine: line != ""}
 		c.Line, _ = strconv.Atoi(line)
-		c.EndLine, _ = strconv.Atoi(end)
+		c.EndLine = c.Line
+		if end != "" {
+			c.EndLine, _ = strconv.Atoi(end)
+		}
 		key := p + ":" + line + "-" + end
 		if seen[key] || files >= maxCitations {
 			continue
@@ -85,6 +101,36 @@ func Citations(text string) []Citation {
 		out = append(out, Citation{Commit: h})
 	}
 	return out
+}
+
+// pathEndBoundary는 경로 인용이 text[:end]에서 끝나는지 본다. 뒤에 이름 글자·'/'·'-'가 이어지거나 '.' 뒤에 이름
+// 글자가 이어지면 더 긴 이름의 앞부분이다. 문장 끝 마침표, 닫는 괄호·따옴표, 한글 조사 등은 끝으로 본다.
+func pathEndBoundary(text string, end int) bool {
+	if end >= len(text) {
+		return true
+	}
+	next := text[end]
+	if next == '.' {
+		return end+1 >= len(text) || !isPathByte(text[end+1])
+	}
+	return !isPathByte(next) && next != '/' && next != '\\'
+}
+
+func isPathByte(b byte) bool {
+	return b == '_' || b == '-' || ('0' <= b && b <= '9') || ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
+}
+
+// plausiblePath는 경로 모양의 p가 파일 인용일 만한지 본다. `..` 폴더는 보안 확인(확인 못 함)으로 넘기려고 남기고,
+// 이름 안의 `..`(`main...HEAD` 같은 커밋 범위)와 대문자로 시작하는 확장자(`exec.Command` 같은 Go 식별자)는 뺀다.
+// 줄 번호가 붙으면(`x.R:3`) 식별자로 보지 않는다.
+func plausiblePath(p string, hasLine bool) bool {
+	for _, part := range strings.Split(p, "/") {
+		if part != ".." && strings.Contains(part, "..") {
+			return false
+		}
+	}
+	ext := p[strings.LastIndexByte(p, '.')+1:]
+	return hasLine || ext[0] < 'A' || ext[0] > 'Z'
 }
 
 // isCommitName은 h가 숫자와 a~f 글자를 모두 가진 7~40자 소문자 16진수인지 본다.
@@ -151,6 +197,9 @@ func CheckCitations(ctx context.Context, in CitationInput) CitationResult {
 		changed[filepath.ToSlash(filepath.Clean(c.Path))] = true
 	}
 	for _, c := range cites {
+		if c.Commit == "" && diffPrefixed(in.Dir, c.Path) {
+			continue
+		}
 		r.Checked++
 		if !dirOK {
 			r.Unverified++
@@ -180,6 +229,19 @@ func CheckCitations(ctx context.Context, in CitationInput) CitationResult {
 	return r
 }
 
+// diffPrefixed는 p가 diff 머리의 `a/`·`b/` 접두어가 붙은 경로(`a/foo.go b/foo.go`)로 보이는지 본다. worktree 맨 위에
+// 실제로 `a`·`b`가 있으면(심볼릭 링크 포함) 접두어가 아니라 그 폴더의 인용으로 보고 그대로 확인한다.
+func diffPrefixed(dir, p string) bool {
+	if !strings.HasPrefix(p, "a/") && !strings.HasPrefix(p, "b/") {
+		return false
+	}
+	if dir == "" {
+		return true
+	}
+	_, err := os.Lstat(filepath.Join(dir, p[:1]))
+	return errors.Is(err, os.ErrNotExist)
+}
+
 type citeState int
 
 const (
@@ -206,7 +268,10 @@ func checkCitedFile(dir string, c Citation, changed map[string]bool, changesKnow
 		cur = filepath.Join(cur, part)
 		fi, err := os.Lstat(cur)
 		if errors.Is(err, os.ErrNotExist) {
-			if changesKnown && changed[p] {
+			if !changesKnown {
+				return citeUnverified // 이번 작업에서 지웠는지 알 수 없음
+			}
+			if changed[p] {
 				return citeOK // 이번 작업에서 지운 파일
 			}
 			return citeMissing
@@ -221,15 +286,17 @@ func checkCitedFile(dir string, c Citation, changed map[string]bool, changesKnow
 			return citeUnverified
 		}
 	}
-	if c.Line == 0 {
+	if !c.HasLine {
 		return citeOK
 	}
-	last := max(c.Line, c.EndLine)
+	if c.Line < 1 || c.EndLine < c.Line {
+		return citeMissing
+	}
 	n, err := countLines(cur)
 	if err != nil {
 		return citeUnverified
 	}
-	if c.Line < 1 || last > n || (c.EndLine != 0 && c.EndLine < c.Line) {
+	if c.EndLine > n {
 		return citeMissing
 	}
 	return citeOK

@@ -20,9 +20,9 @@ func TestCitations(t *testing.T) {
 		"UUID 123e4567-e89b-42d3-a456-426614174000, 숫자 1234567, 단어 deadbeef, .github/workflows/ci.yml, ../secret.txt, /etc/hosts.conf"
 	got := Citations(text)
 	want := []Citation{
-		{Path: "internal/worker/evidence.go", Line: 100, EndLine: 145},
+		{Path: "internal/worker/evidence.go", HasLine: true, Line: 100, EndLine: 145},
 		{Path: "docs/workers.md"},
-		{Path: "README.md", Line: 12},
+		{Path: "README.md", HasLine: true, Line: 12, EndLine: 12},
 		{Path: ".github/workflows/ci.yml"},
 		{Path: "../secret.txt"},
 		{Path: "/etc/hosts.conf"},
@@ -34,6 +34,58 @@ func TestCitations(t *testing.T) {
 	}
 	if got := Citations("같은 파일 a/b.go a/b.go a/b.go:3"); len(got) != 2 {
 		t.Fatalf("중복: %+v", got)
+	}
+}
+
+// TestCitationsNotPaths는 흔한 근거 문장 속 파일이 아닌 표기(Go 식별자, 커밋 범위, 잘린 이름, diff 접두어는
+// CheckCitations에서)를 파일 인용으로 읽지 않는지 본다.
+func TestCitationsNotPaths(t *testing.T) {
+	for _, text := range []string{
+		"git diff origin/main...HEAD",
+		"git diff origin/main...feature 확인",
+		"internal/worktree.CommitExists로 확인",
+		"os/exec.Command 호출",
+		"crypto/sha256.Sum256(x)",
+		"net/url.URL 사용",
+		"pkg/x.abcdefghijkl",
+		"pkg/a.go-old",
+		"pkg/a.go.bak2x/y",
+	} {
+		if got := Citations(text); len(got) != 0 {
+			t.Errorf("%q: %+v", text, got)
+		}
+	}
+}
+
+// TestCitationsRealPaths는 실제 파일 인용이 감싼 문자·문장 부호·줄 범위와 함께여도 그대로 인식되는지 본다.
+func TestCitationsRealPaths(t *testing.T) {
+	start := Citation{Path: "internal/worker/start.go"}
+	at := func(l, e int) Citation {
+		return Citation{Path: "internal/worker/start.go", HasLine: true, Line: l, EndLine: e}
+	}
+	cases := []struct {
+		text string
+		want Citation
+	}{
+		{"internal/worker/start.go", start},
+		{"internal/worker/start.go:157", at(157, 157)},
+		{"internal/worker/start.go:10-20", at(10, 20)},
+		{"`internal/worker/start.go`", start},
+		{"(internal/worker/start.go:157)", at(157, 157)},
+		{"[internal/worker/start.go]", start},
+		{"\"internal/worker/start.go\"", start},
+		{"internal/worker/start.go를 고쳤다.", start},
+		{"internal/worker/start.go.", start},
+		{"internal/worker/start.go:157. 다음", at(157, 157)},
+		{"internal/worker/start.go:157:3 컬럼", at(157, 157)},
+		{"internal/worker/start.go, docs", start},
+		{"x.R:3", Citation{Path: "x.R", HasLine: true, Line: 3, EndLine: 3}},
+		{"a.go:0", Citation{Path: "a.go", HasLine: true}},
+	}
+	for _, c := range cases {
+		if got := Citations(c.text); !reflect.DeepEqual(got, []Citation{c.want}) {
+			t.Errorf("%q: %+v, want %+v", c.text, got, c.want)
+		}
 	}
 }
 
@@ -95,11 +147,21 @@ func TestCheckCitations(t *testing.T) {
 		{"pkg/a.go/x.go", nil, CitationResult{Checked: 1, Missing: 1}},
 		{"pkg/link.go ext/outside.go ../a.go /etc/x.conf 커밋 fedcba9", nil, CitationResult{Checked: 5, Unverified: 5}},
 		{"README.md만, 일반 문장", nil, CitationResult{}},
+		{"pkg/a.go:0", nil, CitationResult{Checked: 1, Missing: 1}},
+		{"pkg/a.go:0-2", nil, CitationResult{Checked: 1, Missing: 1}},
+		{"pkg/a.go:3-2", nil, CitationResult{Checked: 1, Missing: 1}},
+		{"pkg/a.go:1-3", nil, CitationResult{Checked: 1}},
+		{"diff --git a/pkg/a.go b/pkg/a.go, a/foo.go b/foo.go", nil, CitationResult{}},
+		{"os/exec.Command·internal/worktree.CommitExists·git diff origin/main...HEAD", nil, CitationResult{}},
 	}
 	for _, c := range cases {
 		if got := run(c.text, c.changes...); got != c.want {
 			t.Errorf("%q: %+v, want %+v", c.text, got, c.want)
 		}
+	}
+	unknown := CheckCitations(context.Background(), CitationInput{Dir: dir, Text: "pkg/none.go pkg/a.go:9 pkg/a.go:2", CommitExists: commits})
+	if unknown != (CitationResult{Checked: 3, Missing: 1, Unverified: 1}) {
+		t.Errorf("변경 목록 모름: 없는 파일은 확인 못 함, 있는 파일의 없는 줄은 없음이어야: %+v", unknown)
 	}
 	gone := CheckCitations(context.Background(), CitationInput{Dir: filepath.Join(dir, "없음"), Text: "pkg/a.go 커밋 abc1234", CommitExists: commits})
 	if gone != (CitationResult{Checked: 2, Unverified: 2}) {
@@ -108,6 +170,21 @@ func TestCheckCitations(t *testing.T) {
 }
 
 // TestAddCitations는 없는 인용은 불일치(확인 필요), 확인 못 한 인용은 확인 못 함 항목이 되고 파일 이름이 남지 않는지 본다.
+// TestCheckCitationsDiffPrefixDir는 worktree 맨 위에 실제 `a` 폴더가 있으면 `a/…`를 diff 접두어로 빼지 않고 확인하는지 본다.
+func TestCheckCitationsDiffPrefixDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", "x.go"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := CheckCitations(context.Background(), CitationInput{Dir: dir, Text: "a/x.go a/none.go b/x.go", ChangesKnown: true})
+	if got != (CitationResult{Checked: 2, Missing: 1}) {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestAddCitations(t *testing.T) {
 	c := CheckEvidence(EvidenceInput{Result: ResultDone, Evidence: "docs/x.md 확인"})
 	AddCitations(c, CitationResult{Checked: 2, Missing: 1, Unverified: 1})
