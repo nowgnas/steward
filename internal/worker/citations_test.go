@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nowgnas/steward/internal/state"
 	"github.com/nowgnas/steward/internal/worktree"
@@ -272,4 +274,69 @@ func runGit(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// TestCountLinesSwapped는 확인(Lstat)과 열기 사이에 파일이 심볼릭 링크·FIFO·다른 파일로 바뀌면
+// 줄을 세지 않고 오류를 내며, FIFO에서 멈추지 않는지 본다.
+func TestCountLinesSwapped(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.md")
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("1\n2\n3\n4\n5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write := func() os.FileInfo {
+		t.Helper()
+		_ = os.Remove(p)
+		if err := os.WriteFile(p, []byte("a\nb\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi
+	}
+
+	want := write()
+	if n, err := countLines(p, want); err != nil || n != 2 {
+		t.Fatalf("그대로: n=%d err=%v", n, err)
+	}
+
+	want = write()
+	_ = os.Remove(p)
+	if err := os.Symlink(outside, p); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := countLines(p, want); err == nil {
+		t.Fatalf("심볼릭 링크로 바뀐 파일을 셈: n=%d", n)
+	}
+
+	want = write()
+	_ = os.Remove(p)
+	if err := syscall.Mkfifo(p, 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := countLines(p, want); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("FIFO로 바뀐 파일을 셈")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("FIFO에서 멈춤")
+	}
+
+	// 새 파일을 먼저 만든 뒤 덮어써서, 지운 파일의 inode 번호가 다시 쓰이지 않게 한다.
+	want = write()
+	if err := os.WriteFile(p+".new", []byte("x\ny\nz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p+".new", p); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := countLines(p, want); err == nil {
+		t.Fatalf("다른 파일로 바뀐 파일을 셈: n=%d", n)
+	}
 }

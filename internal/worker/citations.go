@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/nowgnas/steward/internal/worktree"
 )
@@ -278,6 +279,7 @@ func checkCitedFile(dir string, c Citation, changed map[string]bool, changesKnow
 	}
 	cur := dir
 	parts := strings.Split(p, "/")
+	var leaf os.FileInfo
 	for i, part := range parts {
 		cur = filepath.Join(cur, part)
 		fi, err := os.Lstat(cur)
@@ -299,6 +301,7 @@ func checkCitedFile(dir string, c Citation, changed map[string]bool, changesKnow
 		if i == len(parts)-1 && !fi.Mode().IsRegular() {
 			return citeUnverified
 		}
+		leaf = fi
 	}
 	if !c.HasLine {
 		return citeOK
@@ -306,7 +309,7 @@ func checkCitedFile(dir string, c Citation, changed map[string]bool, changesKnow
 	if c.Line < 1 || c.EndLine < c.Line {
 		return citeMissing
 	}
-	n, err := countLines(cur)
+	n, err := countLines(cur, leaf)
 	if err != nil {
 		return citeUnverified
 	}
@@ -317,12 +320,31 @@ func checkCitedFile(dir string, c Citation, changed map[string]bool, changesKnow
 }
 
 // countLines는 파일의 줄 수다(마지막 줄에 줄바꿈이 없어도 센다). maxCitedReadBytes를 넘으면 오류다.
-func countLines(path string) (int, error) {
-	f, err := os.Open(path)
+// want는 확인 단계에서 Lstat으로 본 일반 파일이다. 확인과 열기 사이에 심볼릭 링크로 바뀌면 worktree 밖을,
+// FIFO로 바뀌면 열기에서 멈출 수 있으므로 countUntrackedLines와 같이 O_NOFOLLOW|O_NONBLOCK으로 열고,
+// 연 파일이 일반 파일이며 확인한 파일과 같은지(os.SameFile) 다시 본다.
+func countLines(path string, want os.FileInfo) (int, error) {
+	if want == nil || !want.Mode().IsRegular() {
+		return 0, errors.New("일반 파일이 아닙니다")
+	}
+	if want.Size() > maxCitedReadBytes {
+		return 0, errors.New("파일이 너무 큽니다")
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return 0, err
 	}
 	defer f.Close()
+	got, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !got.Mode().IsRegular() || !os.SameFile(want, got) {
+		return 0, errors.New("확인한 뒤 파일이 바뀌었습니다")
+	}
+	if got.Size() > maxCitedReadBytes {
+		return 0, errors.New("파일이 너무 큽니다")
+	}
 	buf := make([]byte, 32<<10)
 	var n, read int64
 	var lastByte byte
