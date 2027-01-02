@@ -237,6 +237,80 @@ func TestInstallScriptReinstallUnchanged(t *testing.T) {
 	}
 }
 
+// TestInstallScriptAllSkillFiles는 skills/cos의 파일(본문과 분리된 상황별 절차 파일)을 모두 설치하고, 로컬 규칙은
+// SKILL.md에만 덧붙이며, 내용이 다른 기존 절차 파일도 <파일>.bak.<시각>으로 백업한 뒤 덮어쓰는지 확인한다.
+func TestInstallScriptAllSkillFiles(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short: install.sh 빌드 생략")
+	}
+	run, _, skillDir := installEnv(t)
+	home := filepath.Dir(filepath.Dir(filepath.Dir(skillDir)))
+	rules := filepath.Join(home, ".config", "steward", "cos.local.md")
+	mustMkdir(t, filepath.Dir(rules))
+	mustMkdir(t, skillDir)
+	if err := os.WriteFile(rules, []byte("- 로컬 규칙 한 줄\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(skillDir, "handoff.md")
+	if err := os.WriteFile(old, []byte("old handoff"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srcDir := filepath.Join("..", "..", "skills", "cos")
+	ents, err := os.ReadDir(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range ents {
+		if e.Type().IsRegular() {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) < 3 {
+		t.Fatalf("skills/cos 파일이 너무 적습니다: %v", names)
+	}
+
+	out, err := run("--dry-run")
+	if err != nil {
+		t.Fatalf("dry-run: %v\n%s", err, out)
+	}
+	for _, n := range names {
+		if !strings.Contains(out, filepath.Join(skillDir, n)) {
+			t.Fatalf("dry-run에 %s가 없습니다:\n%s", n, out)
+		}
+	}
+	if !strings.Contains(out, old+" (기존 파일 백업 후 덮어씀)") {
+		t.Fatalf("dry-run에 백업 안내가 없습니다:\n%s", out)
+	}
+
+	if out, err = run(); err != nil {
+		t.Fatalf("설치: %v\n%s", err, out)
+	}
+	for _, n := range names {
+		src, err := os.ReadFile(filepath.Join(srcDir, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(skillDir, n))
+		if err != nil {
+			t.Fatalf("%s가 설치되지 않았습니다: %v\n%s", n, err, out)
+		}
+		if n == "SKILL.md" {
+			if !strings.HasPrefix(string(got), string(src)) || !strings.HasSuffix(string(got), "- 로컬 규칙 한 줄\n") {
+				t.Fatal("SKILL.md에 로컬 규칙이 덧붙지 않았습니다")
+			}
+			continue
+		}
+		if string(got) != string(src) {
+			t.Fatalf("%s 내용이 원본과 다릅니다(로컬 규칙은 SKILL.md에만 붙어야 함)", n)
+		}
+	}
+	bak := old + ".bak.20261222000000"
+	if b, err := os.ReadFile(bak); err != nil || string(b) != "old handoff" || !strings.Contains(out, "백업했습니다: "+bak) {
+		t.Fatalf("handoff.md 백업 = %q %v\n%s", b, err, out)
+	}
+}
+
 func mustMkdir(t *testing.T, p string) {
 	t.Helper()
 	if err := os.MkdirAll(p, 0o700); err != nil {

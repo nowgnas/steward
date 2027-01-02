@@ -1,7 +1,10 @@
 #!/bin/sh
 # steward를 로컬에서 빌드해 설치한다(macOS·Linux). 터미널 실행 도우미 steward-open(zsh)과 Claude Code 스킬 cos도 함께 설치한다.
 # 설치 위치: ${STEWARD_INSTALL_DIR:-$HOME/.local/bin}/steward, .../steward-open
-#            ${STEWARD_SKILL_DIR:-$HOME/.claude/skills/cos}/ 아래 skills/cos의 파일(SKILL.md, token-usage.md) (내용이 다른 기존 파일은 <파일>.bak.<시각>[.<번호>]로 백업 후 덮어씀)
+#            ${STEWARD_SKILL_DIR:-$HOME/.claude/skills/cos}/ 아래 skills/cos의 모든 파일 (내용이 다른 기존 파일은 <파일>.bak.<시각>[.<번호>]로 백업 후 덮어씀)
+#            — 본문 SKILL.md와 본문이 가리키는 상황별 절차 파일(handoff.md, failure-recovery.md, worktree-cleanup.md,
+#              worker-launch.md, multi-repo.md, concurrent-workers.md, token-usage.md). 관리 세션이 필요한 시점에 같은 폴더에서 읽는다.
+#              파일 이름을 나열하지 않고 skills/cos/* 를 모두 설치하므로 절차 파일을 새로 나눠도 이 스크립트는 바꾸지 않는다.
 #            설치 대상이 디렉터리·디렉터리 링크 등 일반 파일이 아니면 아무것도 바꾸지 않고 멈춘다.
 #            설정 폴더(STEWARD_CONFIG의 폴더 → $XDG_CONFIG_HOME/steward → ~/.config/steward)에 cos.local.md가 있으면
 #            설치하는 SKILL.md 끝에 덧붙인다(사용자별 규칙. 저장소의 스킬 원본은 바꾸지 않음).
@@ -53,6 +56,7 @@ if [ -e "$local_rules" ] && [ ! -f "$local_rules" ]; then
 fi
 
 # skill_content는 설치할 스킬 파일 내용을 출력한다. SKILL.md면 로컬 규칙(cos.local.md)이 있을 때 끝에 덧붙인다.
+# 상황별 절차 파일에는 덧붙이지 않는다(로컬 규칙은 본문과 함께 매번 읽혀야 하므로).
 skill_content() {
   cat "$1"
   if [ "$(basename "$1")" = SKILL.md ] && [ -f "$local_rules" ]; then
@@ -152,7 +156,7 @@ trap - EXIT INT TERM
 echo "설치했습니다: $install_dir/steward"
 echo "설치했습니다: $install_dir/steward-open"
 
-# 스킬 설치: 백업 파일은 SKILL.md가 아닌 이름으로 같은 폴더에 두어 스킬로 다시 읽히지 않게 한다.
+# 스킬 설치(SKILL.md와 상황별 절차 파일 모두): 백업 파일은 SKILL.md가 아닌 이름으로 같은 폴더에 두어 스킬로 다시 읽히지 않게 한다.
 mkdir -p "$skill_dir"
 for f in "$skill_src"/*; do
   [ -f "$f" ] || continue

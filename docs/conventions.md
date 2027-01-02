@@ -92,7 +92,7 @@ steward를 구현·리뷰·테스트하는 사람과 에이전트가 함께 따�
 
 이슈 본문이 쓰인 뒤 구현이 진행되면서 아래가 바뀌었습니다. 규약의 뜻은 그대로이고 이름·범위만 달라졌습니다.
 
-- 스킬 폴더: 본문은 `skills/steward/SKILL.md`이지만 지금은 `skills/cos/`(설치 이름 `cos`, `token-usage.md` 포함)입니다.
+- 스킬 폴더: 본문은 `skills/steward/SKILL.md`이지만 지금은 `skills/cos/`(설치 이름 `cos`, 본문 `SKILL.md`와 상황별 절차 파일·`token-usage.md` 포함)입니다.
 - CLI 식별자: "리뷰 반영" 절은 `claude`, `codex`, `agy`였고, Cursor 워커 지원으로 `cursor`가 더해졌습니다.
 - 명령: 본문의 CLI 목록은 Phase 1 시점 것입니다. 지금 명령은 `steward help`를 기준으로 합니다(`worker`, `review`, `status`, `repos`, `git`, `handoff`, `task`, `harness`, `report`, `terminal` 등).
 - 종료 코드 5: "리뷰 반영" 절은 `review check`만 적었고, 지금은 `handoff check` 충돌, `worker doctor`·`project doctor` 막는 항목, `retro --create-pr` 정책 차단(#96)도 5를 씁니다.

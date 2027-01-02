@@ -62,8 +62,15 @@ func TestHarnessCheckRepoDocs(t *testing.T) {
 	if err != nil || len(docs) == 0 {
 		t.Fatalf("docs/*.md = %v, %v", docs, err)
 	}
-	files := []string{"skills/cos/SKILL.md", "skills/cos/token-usage.md", "routing.md", "README.md"}
+	skills, err := filepath.Glob(filepath.Join(root, "skills", "cos", "*.md"))
+	if err != nil || len(skills) < 2 {
+		t.Fatalf("skills/cos/*.md = %v, %v", skills, err)
+	}
+	files := []string{"routing.md", "README.md"}
 	args := []string{"harness", "check", "--json"}
+	for _, p := range skills {
+		args = append(args, "--file", p)
+	}
 	for _, p := range files {
 		args = append(args, "--file", filepath.Join(root, p))
 	}
@@ -87,8 +94,29 @@ func TestHarnessCheckRepoDocs(t *testing.T) {
 			checked++
 		}
 	}
-	if checked != len(files)+len(docs) {
+	if checked != len(skills)+len(files)+len(docs) {
 		t.Fatalf("점검한 파일 %d개: %+v", checked, res.Files)
+	}
+}
+
+// TestHarnessSkillFilesMatchRepo는 harness check가 기본으로 점검하는 스킬 파일 목록이 install.sh가 설치하는
+// 저장소의 skills/cos/*.md와 같은지 본다(상황별 절차 파일을 새로 나누고 목록에 넣지 않으면 여기서 실패한다).
+func TestHarnessSkillFilesMatchRepo(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join("..", "..", "skills", "cos", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repo []string
+	for _, p := range paths {
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+			repo = append(repo, filepath.Base(p))
+		}
+	}
+	sort.Strings(repo)
+	want := append([]string(nil), cosSkillFiles...)
+	sort.Strings(want)
+	if !reflect.DeepEqual(repo, want) {
+		t.Fatalf("skills/cos 파일 %v, harness check 대상 %v", repo, want)
 	}
 }
 
@@ -124,6 +152,9 @@ func TestHarnessCheck(t *testing.T) {
 	localText := "## 로컬\n\n```sh\nsteward status --compact --verbose\n```\n설정 `maxWorkerz`를 4로 둔다.\n"
 	cfgText := "{\n  \"maxWorkers\": 3,\n  \"maxWorkerz\": 4\n}\n"
 	write(filepath.Join(skill, "SKILL.md"), skillText)
+	handoffText := "# 인계\n\n저장한 뒤 `steward handoff check --strict`로 확인한다.\n"
+	write(filepath.Join(skill, "handoff.md"), handoffText)
+	write(filepath.Join(skill, "SKILL.md.bak.20260101000000"), skillText)
 	write(filepath.Join(cfgDir, "cos.local.md"), localText)
 	write(cfgPath, cfgText)
 	extra := filepath.Join(home, "routing.md")
@@ -151,6 +182,7 @@ func TestHarnessCheck(t *testing.T) {
 		{"cos.local.md", 6, harness.KindUnknownConfigRef},
 		{"config.json", 3, harness.KindUnknownConfigKey},
 		{"SKILL.md", 4, harness.KindUnknownCommand},
+		{"handoff.md", 3, harness.KindUnknownFlag},
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		return keys[i].file+string(rune(keys[i].line)) < keys[j].file+string(rune(keys[j].line))
@@ -161,13 +193,21 @@ func TestHarnessCheck(t *testing.T) {
 	if !reflect.DeepEqual(keys, want) {
 		t.Fatalf("결과 = %+v\n%s", keys, out)
 	}
-	if len(res.Files) != 5 {
+	// 기본 대상은 분리된 스킬 파일 전부 + cos.local.md + 설정 파일이고, 백업 파일은 점검하지 않는다.
+	if len(res.Files) != len(cosSkillFiles)+3 {
 		t.Fatalf("대상 = %+v", res.Files)
+	}
+	for _, f := range res.Files {
+		if strings.Contains(f.Path, ".bak.") {
+			t.Fatalf("백업 파일을 점검함: %+v", f)
+		}
 	}
 
 	// 사람용 출력은 파일:줄과 이유를 보인다.
 	code, out, _ = runApp("", "harness", "check")
-	if code != exitOK || !strings.Contains(out, "경고 4건") ||
+	if code != exitOK || !strings.Contains(out, "경고 5건") ||
+		!strings.Contains(out, "점검: "+filepath.Join(skill, "handoff.md")) ||
+		!strings.Contains(out, "건너뜀: "+filepath.Join(skill, "failure-recovery.md")+" (없음)") ||
 		!strings.Contains(out, filepath.Join(skill, "SKILL.md")+":4: 없는 하위 명령 steward worker spawn") ||
 		!strings.Contains(out, cfgPath+":3: steward가 모르는 설정 키 \"maxWorkerz\"") ||
 		!strings.Contains(out, "steward status에 없는 플래그 --verbose") {
@@ -175,7 +215,7 @@ func TestHarnessCheck(t *testing.T) {
 	}
 
 	// 읽기 전용: 파일 내용이 그대로다.
-	for p, s := range map[string]string{filepath.Join(skill, "SKILL.md"): skillText, filepath.Join(cfgDir, "cos.local.md"): localText, cfgPath: cfgText} {
+	for p, s := range map[string]string{filepath.Join(skill, "SKILL.md"): skillText, filepath.Join(skill, "handoff.md"): handoffText, filepath.Join(cfgDir, "cos.local.md"): localText, cfgPath: cfgText} {
 		if b, _ := os.ReadFile(p); string(b) != s {
 			t.Fatalf("%s가 바뀜", p)
 		}
