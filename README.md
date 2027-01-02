@@ -72,7 +72,7 @@ cd steward
 ```
 
 - `~/.local/bin/steward`와 `~/.local/bin/steward-open`을 설치합니다(`STEWARD_INSTALL_DIR`로 변경, 같은 이름의 파일은 덮어씀). 설치 위치가 PATH에 없으면 추가할 줄을 안내합니다.
-- 스킬 `skills/cos/`를 `~/.claude/skills/cos/`에 설치합니다(`STEWARD_SKILL_DIR`로 변경). 내용이 다른 기존 파일은 `<파일>.bak.<시각>`으로 백업한 뒤 덮어씁니다.
+- 스킬 `skills/cos/`의 모든 파일(본문 `SKILL.md`와 본문이 가리키는 상황별 절차 파일)을 `~/.claude/skills/cos/`에 설치합니다(`STEWARD_SKILL_DIR`로 변경). 내용이 다른 기존 파일은 `<파일>.bak.<시각>`으로 백업한 뒤 덮어씁니다.
 - 스킬과 `steward-open`의 원본은 이 저장소입니다. 설치된 사본을 고치지 말고 저장소를 고쳐 다시 설치합니다.
 - 사용자별 규칙(보고 언어 등)은 설정 폴더(기본 `~/.config/steward/`)의 `cos.local.md`에 적습니다. 있으면 설치하는 `SKILL.md` 끝에 `## 로컬 규칙`으로 덧붙습니다. 고친 뒤에는 다시 설치합니다.
 
@@ -196,7 +196,7 @@ bin/steward-bench compare --before before-C.jsonl --after after-C.jsonl --config
 | [docs/conventions.md](docs/conventions.md) | 공통 규약(범위·기술 스택·CLI·경로·보안·협업 규칙) |
 | [routing.md](routing.md) | 작업 유형(설계·구현·수정·리뷰·조사·문서·일반 작업) × CLI 배정표, 쿨다운과 `--live` |
 | [bench/README.md](bench/README.md) | 평가 벤치마크 과제·실행·채점·전후 비교 |
-| [skills/cos/SKILL.md](skills/cos/SKILL.md) | 관리 세션 스킬 원본(토큰 절감 규칙 [token-usage.md](skills/cos/token-usage.md)) |
+| [skills/cos/SKILL.md](skills/cos/SKILL.md) | 관리 세션 스킬 원본(필수 규칙). 상황별 절차: [handoff.md](skills/cos/handoff.md)(인계 메모), [failure-recovery.md](skills/cos/failure-recovery.md)(실패 복구), [worktree-cleanup.md](skills/cos/worktree-cleanup.md)(worktree 정리), [worker-launch.md](skills/cos/worker-launch.md)(워커 실행 세부), [multi-repo.md](skills/cos/multi-repo.md)(여러 저장소), [concurrent-workers.md](skills/cos/concurrent-workers.md)(동시 워커), 토큰 절감 규칙 [token-usage.md](skills/cos/token-usage.md) |
 
 ## 레포 구조
 
@@ -218,7 +218,7 @@ e2e/                장애 주입(make e2e)·정책 우회(make e2e-live) 시나
 cmd/steward-bench/  평가 벤치마크 러너(steward 본체와 따로 빌드)
 internal/bench/     벤치마크 과제·작업 폴더·채점·요약·전후 비교
 bench/              벤치마크 데이터(예제 저장소·과제·구성, 별도 모듈)
-skills/cos/         Chief of Staff 스킬(설치 이름 cos, 토큰 절감 규칙 token-usage.md 포함)
+skills/cos/         Chief of Staff 스킬(설치 이름 cos, 필수 규칙 SKILL.md + 상황별 절차 파일·token-usage.md)
 routing.md          배정표(사람이 읽는 기준)
 scripts/install.sh  macOS·Linux 설치(steward + steward-open + cos 스킬, --dry-run 지원)
 scripts/steward-open  관리 세션·대시보드·워커를 새 터미널 탭으로 여는 zsh 도우미(설정 terminal)
