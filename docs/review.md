@@ -51,3 +51,5 @@ steward review risk fix-login [--json]                              # 변경 위
   | 변경 파일 수(`size_files`) 10·20 이상 | +1·+2 |
 
   합계 5 이상 높음(`high`), 2 이상 보통(`medium`), 그 아래 낮음(`low`). 인증·결제 등 단어는 폴더·파일 이름을 구분자와 camelCase로 나눈 단어와 정확히 맞을 때만 봅니다(`tokenizer`는 아님). 이진 파일과 크기 상한으로 세지 않은 미추적 파일은 줄 수에 넣지 않습니다. `--json`은 `version`, `slug`, `level`, `score`, `reasons[]`(`rule`·`points`·`count`·`paths` 최대 10개·`patterns`), `files`, `additions`, `deletions`, `lines`, `binaryFiles`, `codeFiles`, `testFiles`, `testsChanged`입니다.
+
+  **리뷰 관점:** 감지된 규칙에 맞춰 리뷰어가 특히 볼 관점을 `리뷰 관점:` 한 줄로 함께 보여 줍니다(`--json`은 `focus[]`: `key`·`label`·`rules`, 관점이 없으면 빠짐). 인증·결제·보안 경계·hook은 **보안**(`security`), 마이그레이션·의존성 파일·CI·인프라는 **설계와 호환성**(`design`), 테스트 변경 없음은 **테스트**(`tests`)이고, 같은 관점은 한 번만 나옵니다. 규모 규칙과 `reviewSensitivePathsByRepo`에는 관점이 붙지 않습니다. 점수·등급·리뷰 게이트와는 무관한 안내입니다. 교차 리뷰를 맡길 때는 지시문에 기본 점검(스펙 대비 의도 일치, 불필요한 변경, 설계 위반)과 이 관점을 한 줄로 넣습니다.
