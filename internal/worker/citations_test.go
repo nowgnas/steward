@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -169,7 +170,6 @@ func TestCheckCitations(t *testing.T) {
 	}
 }
 
-// TestAddCitations는 없는 인용은 불일치(확인 필요), 확인 못 한 인용은 확인 못 함 항목이 되고 파일 이름이 남지 않는지 본다.
 // TestCheckCitationsDiffPrefixDir는 worktree 맨 위에 실제 `a` 폴더가 있으면 `a/…`를 diff 접두어로 빼지 않고 확인하는지 본다.
 func TestCheckCitationsDiffPrefixDir(t *testing.T) {
 	dir := t.TempDir()
@@ -185,6 +185,44 @@ func TestCheckCitationsDiffPrefixDir(t *testing.T) {
 	}
 }
 
+// TestCheckCitationsDiffPrefix는 diff 접두어(`a/`·`b/`)를 worktree가 있을 때만 빼고, 뺀 것은 인용 수 상한에
+// 세지 않으며, `..`·`.git`이 든 경로와 줄 번호가 붙은 인용은 접두어로 빼지 않는지 본다.
+func TestCheckCitationsDiffPrefix(t *testing.T) {
+	dir := citeRepo(t)
+	check := func(d, text string, changes ...string) CitationResult {
+		var ch []worktree.FileChange
+		for _, c := range changes {
+			ch = append(ch, worktree.FileChange{Path: c, Deletions: 1})
+		}
+		return CheckCitations(context.Background(), CitationInput{Dir: d, Text: text, Changes: ch, ChangesKnown: true})
+	}
+	for _, d := range []string{"", filepath.Join(dir, "없음")} {
+		if got := check(d, "a/foo.go b/foo.go"); got != (CitationResult{Checked: 2, Unverified: 2}) {
+			t.Errorf("worktree 없음(%q): a/·b/도 확인 못 함이어야: %+v", d, got)
+		}
+	}
+	var many []string
+	for i := 0; i < maxCitations+5; i++ {
+		many = append(many, "a/f"+strconv.Itoa(i)+".go")
+	}
+	if n := len(Citations(strings.Join(many, " "))); n != maxCitations {
+		t.Errorf("Citations 상한: %d", n)
+	}
+	if got := check(dir, strings.Join(many, " ")+" pkg/none.go"); got != (CitationResult{Checked: 1, Missing: 1}) {
+		t.Errorf("diff 접두어가 상한을 먼저 쓰면 안 됨: %+v", got)
+	}
+	if got := check(dir, "a/../secret.txt a/.git/config.bak"); got != (CitationResult{Checked: 2, Unverified: 2}) {
+		t.Errorf("`..`·`.git` 경로는 접두어로 빼지 않고 확인 못 함이어야: %+v", got)
+	}
+	if got := check(dir, "a/foo.go:12 b/pkg/x.go:3-4"); got != (CitationResult{Checked: 2, Unverified: 2}) {
+		t.Errorf("줄 번호가 붙은 a/·b/ 인용은 확인 못 함이어야: %+v", got)
+	}
+	if got := check(dir, "a/foo.go:12", "a/foo.go"); got != (CitationResult{Checked: 1}) {
+		t.Errorf("지운 파일의 줄 번호 인용은 통과여야: %+v", got)
+	}
+}
+
+// TestAddCitations는 없는 인용은 불일치(확인 필요), 확인 못 한 인용은 확인 못 함 항목이 되고 파일 이름이 남지 않는지 본다.
 func TestAddCitations(t *testing.T) {
 	c := CheckEvidence(EvidenceInput{Result: ResultDone, Evidence: "docs/x.md 확인"})
 	AddCitations(c, CitationResult{Checked: 2, Missing: 1, Unverified: 1})

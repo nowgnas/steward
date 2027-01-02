@@ -54,6 +54,11 @@ type Citation struct {
 // 식별자(`os/exec.Command`), 폴더 이름 안에 `..`이 든 범위 표기(`origin/main...HEAD`)도 뺀다.
 // 같은 인용은 한 번만, 종류마다 maxCitations개까지다.
 func Citations(text string) []Citation {
+	return citations(text, nil)
+}
+
+// citations는 Citations와 같되, skip이 참인 파일 인용은 결과에 넣지 않고 maxCitations 상한에도 세지 않는다.
+func citations(text string, skip func(Citation) bool) []Citation {
 	text = urlPattern.ReplaceAllString(text, " ")
 	var out []Citation
 	seen := map[string]bool{}
@@ -83,7 +88,7 @@ func Citations(text string) []Citation {
 			c.EndLine, _ = strconv.Atoi(end)
 		}
 		key := p + ":" + line + "-" + end
-		if seen[key] || files >= maxCitations {
+		if seen[key] || files >= maxCitations || (skip != nil && skip(c)) {
 			continue
 		}
 		seen[key] = true
@@ -178,15 +183,20 @@ type CitationInput struct {
 // 절대 경로·`..`·심볼릭 링크를 따라가지 않고(확인 못 함), 파일 내용은 줄 수만 세고 남기지 않는다.
 func CheckCitations(ctx context.Context, in CitationInput) CitationResult {
 	var r CitationResult
-	cites := Citations(in.Text)
-	if len(cites) == 0 {
-		return r
-	}
 	dirOK := false
 	if in.Dir != "" {
 		if fi, err := os.Stat(in.Dir); err == nil && fi.IsDir() {
 			dirOK = true
 		}
+	}
+	// worktree가 없으면 a/·b/가 접두어인지 알 수 없으므로 빼지 않고 모두 확인 못 함으로 센다.
+	var skip func(Citation) bool
+	if dirOK {
+		skip = func(c Citation) bool { return !c.HasLine && diffPrefixed(in.Dir, c.Path) }
+	}
+	cites := citations(in.Text, skip)
+	if len(cites) == 0 {
+		return r
 	}
 	exists := in.CommitExists
 	if exists == nil {
@@ -197,9 +207,6 @@ func CheckCitations(ctx context.Context, in CitationInput) CitationResult {
 		changed[filepath.ToSlash(filepath.Clean(c.Path))] = true
 	}
 	for _, c := range cites {
-		if c.Commit == "" && diffPrefixed(in.Dir, c.Path) {
-			continue
-		}
 		r.Checked++
 		if !dirOK {
 			r.Unverified++
@@ -218,6 +225,10 @@ func CheckCitations(ctx context.Context, in CitationInput) CitationResult {
 			}
 		} else {
 			st = checkCitedFile(in.Dir, c, changed, in.ChangesKnown)
+			// `a/foo.go:12`는 diff 줄(hunk)을 가리킨 것일 수 있어 worktree에 a가 없다고 없음으로 단정하지 않는다.
+			if st == citeMissing && c.HasLine && diffPrefixed(in.Dir, c.Path) {
+				st = citeUnverified
+			}
 		}
 		switch st {
 		case citeMissing:
@@ -230,13 +241,16 @@ func CheckCitations(ctx context.Context, in CitationInput) CitationResult {
 }
 
 // diffPrefixed는 p가 diff 머리의 `a/`·`b/` 접두어가 붙은 경로(`a/foo.go b/foo.go`)로 보이는지 본다. worktree 맨 위에
-// 실제로 `a`·`b`가 있으면(심볼릭 링크 포함) 접두어가 아니라 그 폴더의 인용으로 보고 그대로 확인한다.
+// 실제로 `a`·`b`가 있으면(심볼릭 링크 포함) 접두어가 아니라 그 폴더의 인용으로 보고 그대로 확인한다. `..`·`.`·`.git`·
+// 빈 폴더 이름이 든 경로는 접두어로 빼지 않는다(보안 확인으로 확인 못 함). dir은 있는 폴더여야 한다.
 func diffPrefixed(dir, p string) bool {
 	if !strings.HasPrefix(p, "a/") && !strings.HasPrefix(p, "b/") {
 		return false
 	}
-	if dir == "" {
-		return true
+	for _, part := range strings.Split(p, "/") {
+		if part == ".." || part == "" || part == "." || part == ".git" {
+			return false
+		}
 	}
 	_, err := os.Lstat(filepath.Join(dir, p[:1]))
 	return errors.Is(err, os.ErrNotExist)
