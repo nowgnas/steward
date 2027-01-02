@@ -429,6 +429,9 @@ func (a app) reviewRisk(args []string) int {
 	for _, r := range risk.Reasons {
 		fmt.Fprintf(a.stdout, "  - %s +%d%s\n", review.RiskRuleLabel(r.Rule, false), r.Points, riskReasonDetail(r))
 	}
+	if focus := risk.FocusLine(); focus != "" {
+		fmt.Fprintln(a.stdout, "리뷰 관점: "+focus)
+	}
 	fmt.Fprintln(a.stdout, "표시만 합니다. 자동으로 머지하거나 막지 않습니다.")
 	return exitOK
 }

@@ -73,7 +73,8 @@ func TestReviewRiskSmallChangeWithTestsIsLow(t *testing.T) {
 
 	code, out, stderr := runAt(fixedNow, "review", "risk", "job")
 	if code != exitOK || !strings.HasPrefix(out, "변경 위험도: 낮음 (점수 0) · job\n") || !strings.Contains(out, "변경: 파일 2개(테스트 1개) +2 -0") ||
-		!strings.Contains(out, "근거: 없음(작은 변경)") || !strings.Contains(out, "자동으로 머지하거나 막지 않습니다") {
+		!strings.Contains(out, "근거: 없음(작은 변경)") || !strings.Contains(out, "자동으로 머지하거나 막지 않습니다") ||
+		strings.Contains(out, "리뷰 관점") {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
 	}
 	code, out, _ = runAt(fixedNow, "review", "risk", "--slug", "job", "--json")
@@ -100,7 +101,8 @@ func TestReviewRiskSensitivePathsAreHigh(t *testing.T) {
 		!strings.Contains(out, "  - hook +5: internal/hook/guard.go\n") ||
 		!strings.Contains(out, "  - CI·인프라 +5: .github/workflows/ci.yml\n") ||
 		!strings.Contains(out, "  - 의존성 파일 +5: go.mod\n") ||
-		!strings.Contains(out, "  - 테스트 변경 없음 +2: 코드 파일 1개\n") {
+		!strings.Contains(out, "  - 테스트 변경 없음 +2: 코드 파일 1개\n") ||
+		!strings.Contains(out, "리뷰 관점: 보안(hook), 설계와 호환성(CI·인프라·의존성 파일), 테스트\n") {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
 	}
 	code, out, _ = runAt(fixedNow, "review", "risk", "job", "--json")
@@ -111,6 +113,13 @@ func TestReviewRiskSensitivePathsAreHigh(t *testing.T) {
 	}
 	if strings.Contains(out, content) {
 		t.Fatalf("JSON에 파일 내용이 들어감: %s", out)
+	}
+	var keys []string
+	for _, f := range r.Focus {
+		keys = append(keys, f.Key)
+	}
+	if !slices.Equal(keys, []string{review.FocusSecurity, review.FocusDesign, review.FocusTests}) {
+		t.Fatalf("JSON focus = %+v", r.Focus)
 	}
 }
 
