@@ -29,6 +29,7 @@ steward worker remove fix-login                     # 완료된 기록 삭제
 - **worker run 연동:** 기록된 워커의 worktree에서 `steward worker run`을 실행하면 시작과 종료 때 갱신 시각이 바뀌고, 실행 중에는 PID가 기록됩니다.
 - **작업 리소스:** `worker add --read <경로>`·`--write <폴더>`로 이 작업에만 worktree 밖 경로를 줍니다(등록된 프로젝트의 승인 범위 안만). [project](projects.md)의 [워커 작업과 프로젝트](projects.md#워커-작업과-프로젝트) 참고.
 - **모델:** `--model`은 표시용입니다(`worker add`·`update`). 리뷰 게이트 기록은 `steward review record`가 따로 맡습니다.
+- **effort:** `--effort <low|medium|high|xhigh|max>`(`worker add`·`update`, 지우려면 `update --effort default`)는 워커 기록의 선택 필드입니다. claude 헤드리스 `worker start`만 `--effort`로 넘기고(`--allowedTools` 앞), claude 터미널 모드·codex·cursor는 넘기지 않고 `--dry-run`과 실행 전에 경고합니다. 기록이 없으면 CLI 기본 effort이고, 자동으로 바꾸지 않습니다. 높이는 조건은 [`skills/cos/token-usage.md`](../skills/cos/token-usage.md)에 있습니다.
 - **알림:** `update`로 완료·사람 리뷰·막힘이 되면(에이전트 리뷰 제외) 설정 `notify`에 따라 Slack 알림을 보냅니다(기본 꺼짐).
 - **remove:** 기록만 지우고 worktree와 세션은 그대로 둡니다. 완료가 아닌 기록은 `--force`가 필요합니다.
 

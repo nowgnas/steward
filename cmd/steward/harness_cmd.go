@@ -35,8 +35,8 @@ var commandSpec = harness.Spec{
 	"worker": {NeedsSub: true, Subs: map[string]harness.Command{
 		"run":       {Flags: []string{"cli", "dir", "stdin", "writable-dirs", "git-dirs", "slug"}},
 		"start":     {Flags: []string{"prompt-file", "mode", "terminal", "base-from", "dry-run"}},
-		"add":       {Flags: []string{"cli", "worktree", "session", "model", "json", "read", "write"}},
-		"update":    {Flags: []string{"status", "session", "model", "force", "json"}},
+		"add":       {Flags: []string{"cli", "worktree", "session", "model", "effort", "json", "read", "write"}},
+		"update":    {Flags: []string{"status", "session", "model", "effort", "force", "json"}},
 		"intervene": {Flags: []string{"kind", "note"}},
 		"feedback":  {Flags: []string{"kind", "category", "repo", "json"}},
 		"list":      {Flags: []string{"json"}},

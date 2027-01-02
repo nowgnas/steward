@@ -39,26 +39,20 @@
 
 모델·effort를 고르는 규칙(기본값으로 시작, effort를 높이는 조건, route 추천·폴백 안에서만 바꾸고 상위 티어로 올리지 않음, 이유를 스펙 메모에 남김)은 COS 스킬 본문(`SKILL.md`) 4단계 "모델·effort"가 기준입니다. 이 절은 effort를 바꾸는 방법과 제약만 다룹니다.
 
-**지금 effort를 바꾸는 방법(제약):** `worker start`는 조립 명령이 고정이라 effort를 넘기지 않습니다. `worker start`에서 effort를 지정하는 기능은 아직 없고, 필요하면 별도 이슈로 다룹니다.
+**지금 effort를 바꾸는 방법(제약):**
 
-- **claude·agy**: `worker run`으로 직접 조립할 때만 `--effort`를 넘길 수 있습니다. 관리 세션의 hook은 줄바꿈이 든 명령을 막으므로 이 경로로는 **한 줄 지시문만** 넘길 수 있습니다. 여러 줄 지시문(`notes/<slug>/task.md`)이 필요한 작업은 effort를 올리지 말고 사용자에게 알립니다. 한 줄 지시문으로 충분한 claude 작업이면 `worker start`가 해 주던 것을 직접 챙깁니다.
+- **claude 헤드리스(`worker start`)**: `steward worker add <slug> --cli claude --effort <low|medium|high|xhigh|max>`나 `steward worker update <slug> --effort <값>`로 워커 기록에 적으면, `worker start`가 여러 줄 지시문(`notes/<slug>/task.md`)과 함께 `--effort <값>`을 `--allowedTools` 앞에 붙여 실행합니다. `--dry-run`의 `effort:` 줄과 `명령:` 줄로 확인합니다. `worker update <slug> --effort default`로 지우면 CLI 기본 effort로 돌아갑니다. 자동으로 올리거나 내리지 않습니다.
+- **claude 터미널 모드·codex·cursor 워커**: 기록에 effort가 있어도 `worker start`는 넘기지 않고, `--dry-run`의 `effort:` 줄과 실행 전 stderr에 경고합니다(조용히 버리지 않음).
+- **agy**: `worker start`가 띄우지 못하므로 `worker run`으로 직접 조립할 때 `--effort`를 더합니다. 관리 세션의 hook은 줄바꿈이 든 명령을 막으므로 이 경로로는 **한 줄 지시문만** 넘길 수 있습니다.
 
   ```sh
-  steward worker start <slug> --prompt-file <slug>/task.md --dry-run   # tools: 줄의 허용 목록 확인
-  steward worker update <slug> --session <UUID>                         # 이전 실행 경로를 모은 뒤, 실행 전에 세션을 slug에 연결
-  steward worker run --cli claude --dir <worktree> --writable-dirs -- \
-    claude -p '<한 줄 지시문>' --model <모델> --effort <값> --session-id <UUID> \
-    --permission-mode acceptEdits --allowedTools "<dry-run의 tools: 목록>"
+  steward worker run --cli agy --dir <worktree> -- agy -p '<한 줄 지시문>' --model <모델> --effort <값>
   ```
 
-  - 위 예시는 읽기 쉽게 줄을 나눴지만 관리 세션에서는 한 줄로 실행합니다(hook이 줄바꿈을 막음).
-  - `worker run`은 워커가 끝날 때까지 기다리고 워커 출력을 그대로 내보냅니다. Bash **백그라운드 실행(`run_in_background`)**으로 띄우고, 끝난 뒤 필요한 부분만 봅니다. 포그라운드로 돌리면 관리 세션이 묶이고, 어느 쪽이든 워커 출력이 관리 세션으로 돌아와 그만큼 관리 세션 토큰을 씁니다(`worker start`는 `logs/<slug>.log`로 보냄). 이 비용도 effort를 올릴지 정할 때 따집니다.
-  - 지시문은 작은따옴표로 감쌉니다(큰따옴표 안의 `$`·백틱은 셸이 풀어 실행할 수 있음). 지시문에 작은따옴표가 들어가야 하면 이 경로를 쓰지 않습니다.
-  - `worker update --session`은 이전 세션 기록을 덮으므로, 이전 실행의 `transcriptPath`를 usage 파일에 먼저 모은 뒤 합니다. `worker run`이 검증에서 거부돼 실행되지 않았으면 `worker update --session`으로 기록을 바로잡습니다.
-  - `--writable-dirs`는 설정 `workerWritableDirs`가 필요한 작업일 때만 붙입니다(claude에 `--add-dir`를 직접 넘길 수 없음).
-  - `--session-id`만으로는 `status`가 그 세션을 slug에 연결하지 못하므로 `worker update --session`을 함께 합니다.
+  - 위 예시는 관리 세션에서 한 줄로 실행합니다(hook이 줄바꿈을 막음).
+  - `worker run`은 워커가 끝날 때까지 기다리고 워커 출력을 그대로 내보냅니다. Bash **백그라운드 실행(`run_in_background`)**으로 띄우고, 끝난 뒤 필요한 부분만 봅니다. 워커 출력이 관리 세션으로 돌아와 그만큼 관리 세션 토큰을 씁니다(`worker start`는 `logs/<slug>.log`로 보냄). 이 비용도 effort를 올릴지 정할 때 따집니다.
+  - 지시문은 작은따옴표로 감쌉니다(큰따옴표 안의 `$`·백틱은 셸이 풀어 실행할 수 있음).
   - 결과 줄 안내가 붙지 않아 실행 결과는 `run_result`로 판정되지 않습니다. worktree 변경과 검증으로 직접 확인합니다.
-  - agy는 `worker start`가 띄우지 못하므로 원래 `worker run`으로 띄우며, `--effort`만 더합니다.
 - **codex**: 추론 effort는 codex 설정 파일(기본 `~/.codex/config.toml`, 항목 이름은 codex 문서 확인)에서만 정할 수 있고, `worker run`은 `-c/--config`를 거부합니다. 사람이 바꿔야 하며, 그 설정은 그 사용자의 **모든 codex 세션**(다른 워커·대화형 포함)에 적용됩니다. 바꿀 때는 바꾼 값과 시각을 스펙 메모에 남기고, 작업이 끝나면 되돌리도록 사람에게 요청합니다. 비교 구간 중에 바꿨다면 그 구간의 codex 작업은 effort가 섞였다고 적습니다.
 - **cursor**: effort가 들어간 모델 id(예: `-high` 접미사)를 `worker update <slug> --model`로 고릅니다.
 
