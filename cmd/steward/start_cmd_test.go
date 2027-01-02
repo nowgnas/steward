@@ -589,8 +589,15 @@ echo "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT a
 		t.Fatal(err)
 	}
 	log := string(data)
-	for _, w := range []string{"[exec]\n[--add-dir]\n", "/.git/logs]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업", "'인용' \"따옴표\" $(rm -rf /) 줄바꿈" + worker.ResultInstruction + "]", "/job\n", "model is not supported", "=== 종료 코드 1 ==="} {
-		if !strings.Contains(log, w) {
+	// stdout과 stderr는 따로 복사돼 로그에 쓰이므로 stderr 줄이 stdout 인자 사이 어디에든 끼일 수 있다.
+	// stderr 줄이 있는지 따로 본 뒤, 그 줄을 뺀 나머지에서 stdout 인자가 이어져 있는지 본다.
+	const errLine = "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.\n"
+	if strings.Count(log, errLine) != 1 {
+		t.Errorf("로그에 stderr 줄이 한 번 있어야 함:\n%s", log)
+	}
+	stdoutLog := strings.Replace(log, errLine, "", 1)
+	for _, w := range []string{"[exec]\n[--add-dir]\n", "/.git/logs]\n[-m]\n[gpt-6.1-sol]\n[--sandbox]\n[workspace-write]\n[# 작업", "'인용' \"따옴표\" $(rm -rf /) 줄바꿈" + worker.ResultInstruction + "]", "/job\n", "=== 종료 코드 1 ==="} {
+		if !strings.Contains(stdoutLog, w) {
 			t.Errorf("로그에 %q 없음:\n%s", w, log)
 		}
 	}

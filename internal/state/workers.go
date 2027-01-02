@@ -88,6 +88,11 @@ type EvidenceCheck struct {
 	// VerificationUnspecified는 이 실행 중 명령 이름을 알 수 없는 검증 기록(메모 없는 worker intervene --kind test 등)이
 	// 있었는지다. 어떤 명령을 확인했는지 모르므로 Commands의 확인에는 쓰지 않는다.
 	VerificationUnspecified bool `json:"verificationUnspecified,omitempty"`
+	// CitationsChecked는 evidence·reason에서 찾아 확인한 파일·줄·커밋 인용 수, CitationsMissing은 그중 없는 것,
+	// CitationsUnverified는 확인하지 못한 것(worktree 밖 경로·심볼릭 링크 등)이다. 인용한 이름은 남기지 않는다.
+	CitationsChecked    int `json:"citationsChecked,omitempty"`
+	CitationsMissing    int `json:"citationsMissing,omitempty"`
+	CitationsUnverified int `json:"citationsUnverified,omitempty"`
 	// Findings는 불일치·확인 못 함 항목의 코드다(worker.Finding* 상수).
 	Findings []string `json:"findings,omitempty"`
 }

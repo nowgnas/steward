@@ -458,6 +458,8 @@ var evidenceFindingText = map[string]string{
 	worker.FindingNoEvidence:         "no evidence",
 	worker.FindingEvidenceUnrecorded: "evidence commands not in records (unverified)",
 	worker.FindingChangesUnknown:     "changes unreadable (unverified)",
+	worker.FindingCitedMissing:       "cited files/lines/commits missing",
+	worker.FindingCitedUnverified:    "citations unverified",
 }
 
 // evidenceCheckSummary는 근거 대조 결과를 짧게 적는다: 변경 통계, 기록으로 확인한 검증, 항목. 대조하지 않았으면 비운다.
@@ -479,6 +481,12 @@ func evidenceCheckSummary(c *state.EvidenceCheck) string {
 		text, ok := evidenceFindingText[f]
 		if !ok {
 			text = f
+		}
+		switch f {
+		case worker.FindingCitedMissing:
+			text += fmt.Sprintf(" (%d of %d)", c.CitationsMissing, c.CitationsChecked)
+		case worker.FindingCitedUnverified:
+			text += fmt.Sprintf(" (%d of %d)", c.CitationsUnverified, c.CitationsChecked)
 		}
 		parts = append(parts, text)
 	}

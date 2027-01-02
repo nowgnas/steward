@@ -32,6 +32,8 @@ var findingLabels = map[string]string{
 	FindingNoEvidence:         "검증 근거 없음",
 	FindingEvidenceUnrecorded: "근거에 적힌 검증이 기록에 없음(확인 못 함)",
 	FindingChangesUnknown:     "변경 확인 못 함",
+	FindingCitedMissing:       "근거에 인용한 파일·줄·커밋이 없음",
+	FindingCitedUnverified:    "근거에 인용한 파일·커밋을 확인 못 함",
 }
 
 // FindingLabel은 항목 코드의 한국어 설명이다. 모르는 코드는 그대로 돌려준다.
@@ -45,7 +47,22 @@ func FindingLabel(code string) string {
 // FindingIsUnknown은 "확인 못 함" 항목(기록·변경을 읽지 못해 판단하지 못한 것)인지다. 이런 항목만으로는
 // 불일치로 보지 않는다(기록에 없다는 것이 검증하지 않았다는 뜻은 아니다).
 func FindingIsUnknown(code string) bool {
-	return code == FindingEvidenceUnrecorded || code == FindingChangesUnknown
+	return code == FindingEvidenceUnrecorded || code == FindingChangesUnknown || code == FindingCitedUnverified
+}
+
+// AddCitations는 인용 확인 결과를 대조 결과에 더한다. 없는 인용은 불일치(cited_missing), 확인하지 못한 인용은
+// 확인 못 함(cited_unverified) 항목이다. 인용이 없으면 바꾸지 않는다.
+func AddCitations(c *state.EvidenceCheck, r CitationResult) {
+	if c == nil || r.Checked == 0 {
+		return
+	}
+	c.CitationsChecked, c.CitationsMissing, c.CitationsUnverified = r.Checked, r.Missing, r.Unverified
+	if r.Missing > 0 {
+		c.Findings = append(c.Findings, FindingCitedMissing)
+	}
+	if r.Unverified > 0 {
+		c.Findings = append(c.Findings, FindingCitedUnverified)
+	}
 }
 
 // EvidenceMismatch는 대조 결과에 불일치 항목("확인 못 함" 제외)이 있는지다. 있으면 확인 필요로 올린다.
