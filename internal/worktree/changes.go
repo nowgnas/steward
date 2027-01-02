@@ -363,3 +363,25 @@ func safeGitRaw(ctx context.Context, dir string, args ...string) (string, error)
 	}
 	return stdout.String(), nil
 }
+
+// CommitExists는 dir(worktree)의 저장소에 rev가 가리키는 커밋이 있는지 외부 프로그램을 끈 git 조회로 본다.
+// 없으면 (false, nil), 조회 자체가 실패하면(짧은 이름이 모호함 등) 오류다. rev는 16진수 커밋 이름만 받는다.
+func CommitExists(ctx context.Context, dir, rev string) (bool, error) {
+	for _, c := range rev {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false, fmt.Errorf("커밋 이름이 아닙니다: %q", rev)
+		}
+	}
+	if len(rev) < 4 || len(rev) > 64 {
+		return false, fmt.Errorf("커밋 이름이 아닙니다: %q", rev)
+	}
+	_, err := safeGitRaw(ctx, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", rev+"^{commit}")
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false, nil
+	}
+	return false, err
+}

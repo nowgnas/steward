@@ -1094,7 +1094,12 @@ func (a app) checkEvidence(cfg config.Config, rec state.Worktree, slugs []string
 		}
 		in.RecordedCommands = append(in.RecordedCommands, cmds...)
 	}
-	return worker.CheckEvidence(in)
+	c := worker.CheckEvidence(in)
+	// 근거·이유에 인용한 파일·줄·커밋이 worktree에 있는지 본다(#130). 코드 변경 없는 조사·문서 작업도 대상이다.
+	worker.AddCitations(c, worker.CheckCitations(context.Background(), worker.CitationInput{
+		Dir: rec.Path, Text: res.Report.Reason + "\n" + res.Report.Evidence, Changes: in.Changes, ChangesKnown: in.ChangesErr == nil,
+	}))
+	return c
 }
 
 // reportEvidenceCheck는 근거 대조 결과를 한 줄로 알린다(대조하지 않았으면 아무것도 쓰지 않는다).
@@ -1117,7 +1122,14 @@ func (a app) reportEvidenceCheck(w io.Writer, slugs []string, c *state.EvidenceC
 		parts = append(parts, "검증 개입 기록 있음(명령 미확인)")
 	}
 	for _, f := range c.Findings {
-		parts = append(parts, worker.FindingLabel(f))
+		label := worker.FindingLabel(f)
+		switch f {
+		case worker.FindingCitedMissing:
+			label += fmt.Sprintf("(%d/%d)", c.CitationsMissing, c.CitationsChecked)
+		case worker.FindingCitedUnverified:
+			label += fmt.Sprintf("(%d/%d)", c.CitationsUnverified, c.CitationsChecked)
+		}
+		parts = append(parts, label)
 	}
 	if len(c.Findings) == 0 {
 		parts = append(parts, "어긋난 항목 없음")
