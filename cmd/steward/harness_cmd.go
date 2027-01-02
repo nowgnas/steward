@@ -153,11 +153,24 @@ func (a app) runHarness(args []string) int {
 	return exitOK
 }
 
+// cosSkillFiles는 install.sh가 skills/cos/에서 설치하는 스킬 파일(본문과 상황별 절차 파일)이다.
+// 설치 폴더를 훑지 않고 이름을 고정해 백업(<파일>.bak.<시각>)은 점검하지 않는다. 저장소의 skills/cos/*.md와 같은지는 테스트가 본다.
+var cosSkillFiles = []string{
+	"SKILL.md",
+	"concurrent-workers.md",
+	"failure-recovery.md",
+	"handoff.md",
+	"multi-repo.md",
+	"token-usage.md",
+	"worker-launch.md",
+	"worktree-cleanup.md",
+}
+
 // harnessTargets는 기본 점검 대상(설치된 cos 스킬 파일, 설정 폴더의 cos.local.md, 설정 파일)과 --file 문서다.
 func harnessTargets(extra []string) ([]harnessFile, error) {
 	var out []harnessFile
 	if dir, err := skillDir(); err == nil {
-		for _, name := range []string{"SKILL.md", "token-usage.md"} {
+		for _, name := range cosSkillFiles {
 			out = append(out, harnessFile{Path: filepath.Join(dir, name), Kind: "skill"})
 		}
 	}
