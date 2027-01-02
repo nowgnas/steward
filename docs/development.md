@@ -21,7 +21,7 @@ make clean       # bin 삭제
 - 외부 모듈을 쓰지 않습니다(`go.mod`에 `require` 없음).
 - `internal/worktree` 테스트는 `t.TempDir()`에 실제 git 저장소를 만들어 돌리므로 `git`이 필요합니다.
 - 배정표를 바꾸면 `internal/route/route.go`를 고치고 `steward route --table --markdown` 출력으로 `routing.md`의 표를 바꿉니다. 둘이 다르면 테스트가 실패합니다.
-- CI는 PR에서 Linux(race 포함)와 macOS 검사를, main push에서 최소 Go 버전과 4개 대상 크로스컴파일을 더 돌립니다. 전체 OS·Go 조합은 수동 실행으로 돌립니다. 트리거별 범위와 사용량 기준은 [`docs/ci.md`](ci.md)에 있습니다.
+- CI는 draft가 아닌 PR에서 Linux(race 포함) 검사를 돌리고, macOS 검사는 PR에 `ci:macos` 라벨이 있을 때만 더합니다. main push에서는 macOS와 최소 Go 버전, 4개 대상 크로스컴파일까지 돌립니다. draft PR의 수정 라운드에서는 로컬 검증 5종(`make fmt-check`, `make vet`, `go test -race ./...`, `make e2e`, `make bench-check`)만 돌립니다. 전체 OS·Go 조합은 수동 실행으로 돌립니다. 트리거별 범위와 사용량 기준은 [`docs/ci.md`](ci.md)에 있습니다.
 
 ## hook 성능
 
