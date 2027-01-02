@@ -20,6 +20,8 @@ type Worker struct {
 	Session  string `json:"session,omitempty"`
 	// Model은 워커가 쓰는 모델 이름이다(선택).
 	Model string `json:"model,omitempty"`
+	// Effort는 worker start가 넘길 추론 노력(low·medium·high·xhigh·max)이다(선택). 비면 CLI 기본값이다.
+	Effort string `json:"effort,omitempty"`
 	// PID는 steward worker run이 띄운 워커 프로세스 번호다. 실행 중일 때만 있고 끝나면 0이다.
 	PID       int       `json:"pid,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`

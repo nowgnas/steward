@@ -61,11 +61,11 @@ const usageText = `steward — 관리만 하는 Chief of Staff 세션용 도구
                                             워커 기록의 CLI·모델·worktree로 지시문 파일을 넘겨 워커를 띄움
                                             (모델이 비면 route 추천 모델. headless: worker run 경로로 실행, 출력은
                                             상태 폴더 logs/<slug>.log. terminal: 설정 terminal의 새 탭, 기본 macOS Terminal.app)
-  steward worker add <slug> --cli <cli> [--model <모델>] [--worktree <경로>] [--session <id>] [--read <경로>]... [--write <폴더>]... [--json]
+  steward worker add <slug> --cli <cli> [--model <모델>] [--effort <low|medium|high|xhigh|max>] [--worktree <경로>] [--session <id>] [--read <경로>]... [--write <폴더>]... [--json]
                                             워커 기록 추가(상한 안이면 running, 넘으면 waiting)
                                             --read·--write: 이 작업에만 줄 worktree 밖 경로(등록된 프로젝트 안,
                                             쓰기는 그 프로젝트의 taskWritePaths 안만. claude·codex만)
-  steward worker update <slug> [--status <waiting|running|reviewing|review|blocked|done>] [--model <모델>] [--session <id>] [--force] [--json]
+  steward worker update <slug> [--status <waiting|running|reviewing|review|blocked|done>] [--model <모델>] [--effort <값|default>] [--session <id>] [--force] [--json]
                                             상태·모델·세션 변경. 값 없이 부르면 갱신 시각만 바꿈
                                             (reviewing=에이전트 교차 리뷰 중, review=사람 리뷰 대기)
                                             (완료·사람 리뷰·막힘으로 바뀌면 설정 notify에 따라 Slack 알림.

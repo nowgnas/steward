@@ -83,6 +83,9 @@ func Add(cur []state.Worker, w state.Worker, max int, now time.Time) ([]state.Wo
 	if !config.IsKnownCLI(w.CLI) {
 		return nil, state.Worker{}, fmt.Errorf("알 수 없는 CLI: %q (가능한 값: %s)", w.CLI, strings.Join(config.KnownCLIs(), ", "))
 	}
+	if !ValidEffort(w.Effort) {
+		return nil, state.Worker{}, fmt.Errorf("%w: %q (가능한 값: %s)", ErrUnknownEffort, w.Effort, strings.Join(Efforts(), ", "))
+	}
 	now = now.UTC().Truncate(time.Second)
 	next := make([]state.Worker, 0, len(cur)+1)
 	for _, c := range cur {
@@ -107,6 +110,8 @@ type Change struct {
 	Status  *string
 	Session *string
 	Model   *string
+	// Effort는 바꿀 effort다. 빈 문자열이면 지운다(CLI 기본값).
+	Effort *string
 	// PID는 worker run이 띄운 프로세스 번호다(0이면 지움).
 	PID *int
 }
@@ -143,6 +148,12 @@ func Update(cur []state.Worker, slug string, ch Change, max int, force bool, now
 	}
 	if ch.Model != nil {
 		w.Model = *ch.Model
+	}
+	if ch.Effort != nil {
+		if !ValidEffort(*ch.Effort) {
+			return nil, state.Worker{}, fmt.Errorf("%w: %q (가능한 값: %s)", ErrUnknownEffort, *ch.Effort, strings.Join(Efforts(), ", "))
+		}
+		w.Effort = *ch.Effort
 	}
 	if ch.PID != nil {
 		w.PID = *ch.PID

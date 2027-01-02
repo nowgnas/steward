@@ -32,8 +32,11 @@ type startPlan struct {
 	w           state.Worker
 	model       string
 	modelSource string
-	promptPath  string
-	prompt      string
+	// effortApplied는 워커 기록의 effort를 --effort로 넘겼는지, effortWarning은 넘기지 못한 이유다.
+	effortApplied bool
+	effortWarning string
+	promptPath    string
+	prompt        string
 	// promptBytes는 결과 줄 안내를 덧붙이기 전 지시문 파일의 크기다(바이트).
 	promptBytes int
 	// resultLine이면 지시문 끝에 결과 줄 안내(worker.ResultInstruction)를 덧붙였다(headless).
@@ -124,6 +127,9 @@ func (a app) workerStart(args []string) int {
 		a.printPlan(p)
 		return exitOK
 	}
+	if p.effortWarning != "" {
+		fmt.Fprintf(a.stderr, "steward: 경고: %s\n", p.effortWarning)
+	}
 	// 넓은 허용 도구는 막지 않고 실행 전에 stderr로 경고만 남긴다.
 	for _, w := range p.toolWarnings {
 		fmt.Fprintf(a.stderr, "steward: 경고: %s\n", w)
@@ -207,6 +213,13 @@ func (a app) planStart(cfg config.Config, slug, promptFile, mode string, dryRun 
 	p.argv, p.promptIdx, err = worker.StartArgv(p.w.CLI, mode, p.model, p.prompt, p.tools)
 	if err != nil {
 		return startPlan{}, err
+	}
+	// 워커 기록의 effort는 claude 헤드리스에만 --effort로 넘긴다. 다른 CLI·모드는 조용히 버리지 않고 경고한다.
+	if p.argv, p.effortApplied, err = worker.WithEffort(p.w.CLI, mode, p.argv, p.w.Effort); err != nil {
+		return startPlan{}, err
+	}
+	if p.w.Effort != "" && !p.effortApplied {
+		p.effortWarning = fmt.Sprintf("effort %s는 %s %s에서 넘기지 않습니다(claude 헤드리스만 지원). CLI 기본 effort로 실행합니다", p.w.Effort, p.w.CLI, mode)
 	}
 	// claude는 세션 id를 미리 정해 넘기고, 실행하면 그 id를 워커 기록에 남긴다(status가 추정 없이 그 기록을 읽음).
 	if worker.SupportsSessionID(p.w.CLI) {
@@ -387,6 +400,12 @@ func writeSnapshot(stateDir, slug, prompt string) (string, error) {
 func (a app) printPlan(p startPlan) {
 	fmt.Fprintf(a.stdout, "워커:      %s (%s)\n", p.w.Slug, p.w.CLI)
 	fmt.Fprintf(a.stdout, "모델:      %s (출처: %s)\n", p.model, p.modelSource)
+	switch {
+	case p.effortApplied:
+		fmt.Fprintf(a.stdout, "effort:    %s (워커 기록, --effort)\n", p.w.Effort)
+	case p.effortWarning != "":
+		fmt.Fprintf(a.stdout, "effort:    경고: %s\n", p.effortWarning)
+	}
 	fmt.Fprintf(a.stdout, "worktree:  %s\n", p.w.Worktree)
 	if p.baseFrom != "" {
 		fmt.Fprintf(a.stdout, "base-from: %s (기존 worktree의 생성 기준은 변경하지 않음)\n", p.baseFrom)

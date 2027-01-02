@@ -79,6 +79,7 @@ func (a app) workerAdd(args []string) int {
 	wtPath := fs.String("worktree", "", "")
 	session := fs.String("session", "", "")
 	model := fs.String("model", "", "")
+	effort := fs.String("effort", "", "")
 	asJSON := fs.Bool("json", false, "")
 	var resources []pathCheck
 	fs.Var(pathCheckList{access: project.AccessRead, list: &resources}, "read", "")
@@ -88,7 +89,12 @@ func (a app) workerAdd(args []string) int {
 		return a.usage("%s", flagError(err))
 	}
 	if len(rest) != 1 || !worktree.ValidSlug(rest[0]) {
-		return a.usage("사용법: steward worker add <slug> --cli <%s> [--model <모델>] [--worktree <경로>] [--session <id>] [--read <경로>]... [--write <폴더>]...", strings.Join(route.KnownCLIs(), "|"))
+		return a.usage("사용법: steward worker add <slug> --cli <%s> [--model <모델>] [--effort <%s>] [--worktree <경로>] [--session <id>] [--read <경로>]... [--write <폴더>]...", strings.Join(route.KnownCLIs(), "|"), strings.Join(worker.Efforts(), "|"))
+	}
+	effortSet := false
+	fs.Visit(func(f *flag.Flag) { effortSet = effortSet || f.Name == "effort" })
+	if *effort == "" && effortSet || !worker.ValidEffort(*effort) {
+		return a.usage("--effort 값이 잘못되었습니다: %q (가능한 값: %s)", *effort, strings.Join(worker.Efforts(), ", "))
 	}
 	if !config.IsKnownCLI(*cli) {
 		return a.usage("--cli가 필요합니다 (%s)", strings.Join(route.KnownCLIs(), "|"))
@@ -122,7 +128,7 @@ func (a app) workerAdd(args []string) int {
 	var added state.Worker
 	err = store.UpdateWorkers(func(cur []state.Worker) ([]state.Worker, error) {
 		next, w, err := worker.Add(cur, state.Worker{
-			Slug: slug, CLI: *cli, Model: strings.TrimSpace(*model), Worktree: wt.Path, RepoRoot: wt.RepoRoot, Branch: wt.Branch, Session: *session,
+			Slug: slug, CLI: *cli, Model: strings.TrimSpace(*model), Effort: *effort, Worktree: wt.Path, RepoRoot: wt.RepoRoot, Branch: wt.Branch, Session: *session,
 			Project: wt.Project, Resources: taskResources,
 		}, cfg.MaxWorkers, a.clock())
 		added = w
@@ -199,6 +205,7 @@ func (a app) workerUpdate(args []string) int {
 	status := fs.String("status", "", "")
 	session := fs.String("session", "", "")
 	model := fs.String("model", "", "")
+	effort := fs.String("effort", "", "")
 	force := fs.Bool("force", false, "")
 	asJSON := fs.Bool("json", false, "")
 	rest, err := parseInterspersed(fs, args)
@@ -206,7 +213,7 @@ func (a app) workerUpdate(args []string) int {
 		return a.usage("%s", flagError(err))
 	}
 	if len(rest) != 1 {
-		return a.usage("사용법: steward worker update <slug> [--status <%s>] [--model <모델>] [--session <id>] [--force]", strings.Join(worker.Statuses(), "|"))
+		return a.usage("사용법: steward worker update <slug> [--status <%s>] [--model <모델>] [--effort <%s|%s>] [--session <id>] [--force]", strings.Join(worker.Statuses(), "|"), strings.Join(worker.Efforts(), "|"), worker.EffortDefault)
 	}
 	var ch worker.Change
 	set := map[string]bool{}
@@ -223,6 +230,15 @@ func (a app) workerUpdate(args []string) int {
 	if set["model"] {
 		m := strings.TrimSpace(*model)
 		ch.Model = &m
+	}
+	if set["effort"] {
+		e := *effort
+		if e == worker.EffortDefault {
+			e = ""
+		} else if e == "" || !worker.ValidEffort(e) {
+			return a.usage("--effort 값이 잘못되었습니다: %q (가능한 값: %s, 기록을 지우려면 %s)", e, strings.Join(worker.Efforts(), ", "), worker.EffortDefault)
+		}
+		ch.Effort = &e
 	}
 
 	cfg, err := a.loadConfig()
