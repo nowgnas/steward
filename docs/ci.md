@@ -15,16 +15,15 @@
 - **macOS는 라벨로:** PR에서는 Linux만 돌립니다. OS별 동작(경로·터미널·프로세스)을 바꾼 PR처럼 macOS 검사가 필요하면 `ci:macos` 라벨을 붙입니다. ready PR에 라벨을 붙이면(`labeled`) macOS 작업만 돌고 Linux는 다시 돌리지 않습니다. draft PR에 붙인 라벨은 아무것도 돌리지 않고, ready로 바꿀 때나 ready 상태에서 새 커밋을 올릴 때 라벨이 있으면 Linux와 macOS를 함께 돌립니다. 라벨 `ci:macos`는 저장소에 한 번 만들어 둬야 합니다(`gh label create ci:macos`).
 - **다른 라벨:** `labeled` 이벤트는 라벨 이름으로 거를 수 없어 어떤 라벨이든 워크플로 실행이 생깁니다. `ci:macos`가 아닌 라벨의 실행은 모든 작업을 건너뛰고, concurrency 그룹을 실행마다 따로(`run_id`) 둬 진행 중인 CI를 취소하지 않습니다.
 - **main push:** 이 저장소는 항상 merge commit으로 병합하므로 main push는 GitHub PR 병합 커밋(`Merge pull request #…`)을 포함해 언제나 macOS를 돌립니다. PR에서 macOS를 기본으로 돌리지 않으므로 main이 macOS를 확인하는 기본 지점입니다. macOS가 main에서 실패하면 병합 뒤에 알게 되니, OS별 동작을 바꾸는 PR은 라벨로 미리 돌립니다.
-- **markdown만 바꾼 변경:** 테스트가 읽지 않는 markdown만 바꾼 PR·push는 워크플로를 돌리지 않습니다. `paths`를 `**` → `!**/*.md` → 테스트가 읽는 markdown 다시 포함 순서로 둡니다(뒤의 패턴이 앞의 패턴을 덮어씀). 지금 추적 파일 중에서는 `bench/README.md`와 `bench/fixture/README.md`만 해당합니다. 아래 파일은 테스트가 읽으므로 바꾸면 CI를 돌립니다.
+- **markdown만 바꾼 변경:** markdown만 바꾼 PR·push는 워크플로를 돌리지 않습니다. 예전부터 무시하던 `README.md`·`docs/**`·`bench/README.md`는 그대로 무시하고, 그 밖의 markdown(지금은 `bench/fixture/README.md`)도 무시합니다. `paths`를 `**` → `!**/*.md` → 테스트가 읽는 markdown 다시 포함 → `!docs/**` 순서로 둡니다(뒤의 패턴이 앞의 패턴을 덮어씀). 예전에도 CI를 돌렸고 테스트가 내용을 읽는 아래 파일은 계속 CI를 돌립니다.
 
   | 파일 | 읽는 테스트 | 무시하면 숨겨지는 실패 |
   | --- | --- | --- |
-  | `README.md`, `docs/*.md` | `cmd/steward/harness_cmd_test.go`의 `TestHarnessCheckRepoDocs`(`steward harness check`로 없는 명령·플래그·설정 키를 찾음) | 문서가 없는 플래그·하위 명령을 가리키는 것 |
-  | `skills/**`(`skills/cos/SKILL.md`, `token-usage.md`) | `TestHarnessCheckRepoDocs`, `cmd/steward/install_sh_test.go`(설치한 `SKILL.md`가 원본과 같은지) | 스킬이 없는 명령을 가리키는 것, 설치 결과 불일치 |
+  | `skills/**`(`skills/cos/SKILL.md`, `token-usage.md`) | `cmd/steward/harness_cmd_test.go`의 `TestHarnessCheckRepoDocs`, `cmd/steward/install_sh_test.go`(설치한 `SKILL.md`가 원본과 같은지) | 스킬이 없는 명령을 가리키는 것, 설치 결과 불일치 |
   | `routing.md` | `TestHarnessCheckRepoDocs`, `internal/route/route_test.go`(배정표가 코드와 같은지) | 배정표와 코드 불일치 |
   | `bench/tasks/**`(`prompt.md`, `solution/output.md`) | `cmd/steward-bench/main_test.go`(`../../bench`의 과제를 `list`·`check`·`run`) | 과제 형식 오류 |
 
-  `docs/` 아래 하위 폴더의 markdown은 `docs/*.md` 검사 대상이 아니라 무시합니다. 새 테스트가 markdown을 읽게 되면 이 목록과 `.github/workflows/ci.yml`의 `paths` 두 곳(pull_request·push)에 함께 더합니다.
+  `README.md`와 `docs/*.md`도 `TestHarnessCheckRepoDocs`가 읽지만(없는 명령·플래그·설정 키를 찾음) 원래부터 제외돼 있어 그대로 둡니다. 문서만 고친 PR에서 이 검사 실패는 로컬 `go test ./cmd/steward/`나 다음 CI 실행에서 드러납니다. 새 테스트가 markdown을 읽게 되면 이 목록과 `.github/workflows/ci.yml`의 `paths` 두 곳(pull_request·push)에 함께 더합니다.
 - **같은 PR의 이전 실행:** 새 커밋을 올리면 대기 중이거나 진행 중인 이전 실행을 취소합니다(`concurrency`, 그룹은 PR 번호). `ci:macos` 라벨 실행은 PR별 라벨 그룹(`<PR 번호>-label`)이라 진행 중인 Linux 검사를 취소하지 않고, 라벨을 다시 붙이면 이전 라벨 실행만 취소합니다. main push와 수동 실행은 실행마다 그룹을 `run_id`로 따로 두어 서로 취소하지 않습니다. 같은 그룹이면 `cancel-in-progress: false`여도 대기 중인 이전 실행은 새 실행이 취소하기 때문입니다.
   - **알려진 중복:** 라벨 실행의 macOS가 도는 중에 새 커밋을 올리면, 새 실행(Linux+macOS)과 그룹이 달라 이전 커밋의 macOS가 끝까지 돕니다. ready 상태로 PR을 열면서 라벨을 함께 붙이면 `opened` 실행의 페이로드에 라벨이 이미 들어 있을 때 macOS가 `opened`와 `labeled`에서 두 번 돌 수 있습니다. 워커는 draft로 열므로 보통은 생기지 않습니다.
 - **시간 제한:** 테스트가 멈춰도 기본 제한(6시간)까지 차감되지 않게 작업마다 `timeout-minutes`를 둡니다(전체 조합 20분, 나머지 15분).
