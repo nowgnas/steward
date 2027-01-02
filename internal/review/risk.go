@@ -71,6 +71,8 @@ type Risk struct {
 	TestFiles int `json:"testFiles"`
 	// TestsChanged는 테스트 파일 변경이 하나라도 있는지다.
 	TestsChanged bool `json:"testsChanged"`
+	// Focus는 감지된 위험 규칙에 맞춘 리뷰 관점이다(안내만, 점수와 무관). 대응하는 규칙이 없으면 빠진다.
+	Focus []ReviewFocus `json:"focus,omitempty"`
 }
 
 // sensitiveRule은 기본 민감 경로 분류 하나다. 경로를 단어(폴더·파일 이름을 구분자와 camelCase로 나눈 소문자
@@ -287,6 +289,7 @@ func assessRisk(changes []worktree.FileChange, submodules []string, extra []stri
 	default:
 		r.Level = RiskLow
 	}
+	r.Focus = reviewFocus(r.Reasons)
 	return r
 }
 
