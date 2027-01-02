@@ -20,7 +20,9 @@ func TestWorkerRunEvidenceCitations(t *testing.T) {
 		t.Fatalf("add: %s", stderr)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+basePath(t))
-	out, err := exec.Command("git", "-C", wt, "rev-parse", "--short=9", "HEAD").Output()
+	// 전체 40자 해시를 쓴다. 짧은 해시는 실행마다 달라 숫자나 a~f 한쪽만으로 이뤄지면(9자에서 약 1.5%)
+	// 커밋 인용으로 세지 않아 테스트가 간헐적으로 실패한다. 40자에서 그럴 확률은 무시할 만하다.
+	out, err := exec.Command("git", "-C", wt, "rev-parse", "HEAD").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
