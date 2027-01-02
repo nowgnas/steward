@@ -91,6 +91,12 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.draft == false &&
       contains(github.event.pull_request.labels.*.name, 'ci:macos') &&
       (github.event.action != 'labeled' || github.event.label.name == 'ci:macos'))
+    # 라벨 실행과 새 커밋 실행은 워크플로 그룹이 달라, 같은 PR의 이전 macOS 작업을 여기서 취소한다.
+    # 그룹 이름은 워크플로 그룹(ci-<이벤트>-…)과 겹치지 않게 ci-macos-로 시작한다(겹치면 자기 실행을 기다림).
+    # main push는 run_id로 실행마다 따로 둔다.
+    concurrency:
+      group: ci-macos-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

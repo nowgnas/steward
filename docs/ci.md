@@ -25,7 +25,7 @@
 
   `README.md`와 `docs/*.md`도 `TestHarnessCheckRepoDocs`가 읽지만(없는 명령·플래그·설정 키를 찾음) 원래부터 제외돼 있어 그대로 둡니다. 문서만 고친 PR에서 이 검사 실패는 로컬 `go test ./cmd/steward/`나 다음 CI 실행에서 드러납니다. 새 테스트가 markdown을 읽게 되면 이 목록과 `.github/workflows/ci.yml`의 `paths` 두 곳(pull_request·push)에 함께 더합니다.
 - **같은 PR의 이전 실행:** 새 커밋을 올리면 대기 중이거나 진행 중인 이전 실행을 취소합니다(`concurrency`, 그룹은 PR 번호). `ci:macos` 라벨 실행은 PR별 라벨 그룹(`<PR 번호>-label`)이라 진행 중인 Linux 검사를 취소하지 않고, 라벨을 다시 붙이면 이전 라벨 실행만 취소합니다. main push와 수동 실행은 실행마다 그룹을 `run_id`로 따로 두어 서로 취소하지 않습니다. 같은 그룹이면 `cancel-in-progress: false`여도 대기 중인 이전 실행은 새 실행이 취소하기 때문입니다.
-  - **알려진 중복:** 라벨 실행의 macOS가 도는 중에 새 커밋을 올리면, 새 실행(Linux+macOS)과 그룹이 달라 이전 커밋의 macOS가 끝까지 돕니다. ready 상태로 PR을 열면서 라벨을 함께 붙이면 `opened` 실행의 페이로드에 라벨이 이미 들어 있을 때 macOS가 `opened`와 `labeled`에서 두 번 돌 수 있습니다. 워커는 draft로 열므로 보통은 생기지 않습니다.
+  - **macOS 작업:** macOS 작업은 작업 단위 concurrency(그룹 `ci-macos-pull_request-<PR 번호>`)를 따로 둬, 라벨 실행의 macOS가 도는 중에 새 커밋을 올리면 새 실행의 macOS가 이전 macOS를 취소합니다. 워크플로 그룹(`ci-<이벤트>-…`)과 이름이 겹치지 않게 해 작업이 자기 실행을 기다리지 않습니다. ready 상태로 PR을 열면서 라벨을 함께 붙여 `opened`와 `labeled`에서 macOS가 함께 생겨도 나중 것이 먼저 것을 취소합니다(먼저 것이 이미 돈 시간만큼은 차감). 워커는 draft로 열므로 보통은 생기지 않습니다.
 - **시간 제한:** 테스트가 멈춰도 기본 제한(6시간)까지 차감되지 않게 작업마다 `timeout-minutes`를 둡니다(전체 조합 20분, 나머지 15분).
 - **race 범위:** race 검사는 Linux 작업에서만 합니다. macOS 작업은 OS별 동작(경로·터미널·프로세스)을 확인하는 데 집중합니다. macOS에서도 race까지 보려면 수동 실행을 씁니다.
 - **최소 Go 버전:** main push에서 한 번 확인합니다. PR에서 최소 버전에 없는 표준 라이브러리 기능을 쓰면 병합 뒤 main에서 실패할 수 있습니다.
