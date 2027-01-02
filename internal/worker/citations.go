@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/nowgnas/steward/internal/worktree"
 )
@@ -27,6 +28,9 @@ const (
 // maxCitations는 한 결과에서 확인하는 인용 수 상한이다(종류마다). 나머지는 확인하지 않는다.
 const maxCitations = 20
 
+// citationCommitDeadline은 한 결과의 커밋 인용을 모두 확인하는 전체 기한이다.
+var citationCommitDeadline = 30 * time.Second
+
 // maxCitedReadBytes는 줄 번호를 확인하려고 읽는 파일 크기 상한이다. 넘으면 그 인용은 확인 못 함이다.
 var maxCitedReadBytes int64 = 8 << 20
 
@@ -34,7 +38,7 @@ var (
 	// urlPattern은 인용을 찾기 전에 지우는 URL이다(네트워크 주소는 확인하지 않음).
 	urlPattern = regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9+.-]*://\S+`)
 	// citedPathPattern은 파일 경로(확장자 있음)와 선택 줄 번호다. 폴더 구분자가 있거나 줄 번호가 붙은 것만 인용으로 본다.
-	citedPathPattern = regexp.MustCompile(`(?:^|[\s(\[{<"'` + "`" + `,;])((?:/|\.{1,2}/)?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z][A-Za-z0-9]{0,9})(?::(\d{1,7})(?:-(\d{1,7}))?)?`)
+	citedPathPattern = regexp.MustCompile(`(?:^|[\s(\[{<>"'` + "`" + `,;=*|])((?:/|\.{1,2}/)?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z][A-Za-z0-9]{0,9})(?::(\d{1,7})(?:-(\d{1,7}))?)?`)
 	// citedCommitPattern은 16진수 커밋 이름(7~40자)이다. 숫자와 글자가 모두 있어야 하고, UUID·버전의 일부는 뺀다.
 	citedCommitPattern = regexp.MustCompile(`[0-9A-Za-z_]+`)
 )
@@ -77,6 +81,9 @@ func citations(text string, skip func(Citation) bool) []Citation {
 		}
 		if !pathEndBoundary(text, m[1]) || !plausiblePath(p, line != "") {
 			continue
+		}
+		if !strings.Contains(p, "/") && hostLike(p) {
+			continue // 호스트:포트처럼 보임(api.example.com:443)
 		}
 		first, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
 		if strings.Contains(p, "/") && strings.Contains(first, ".") && !strings.HasPrefix(first, ".") {
@@ -137,6 +144,18 @@ func plausiblePath(p string, hasLine bool) bool {
 	}
 	ext := p[strings.LastIndexByte(p, '.')+1:]
 	return hasLine || ext[0] < 'A' || ext[0] > 'Z'
+}
+
+// hostTLDs는 폴더 없는 `이름.끝:숫자`를 파일이 아닌 호스트:포트로 볼 흔한 최상위 도메인이다.
+var hostTLDs = map[string]bool{
+	"com": true, "net": true, "org": true, "io": true, "dev": true, "co": true, "ai": true, "app": true,
+	"cloud": true, "kr": true, "jp": true, "cn": true, "uk": true, "de": true, "internal": true, "local": true,
+	"localhost": true, "lan": true, "corp": true,
+}
+
+// hostLike는 폴더 없는 p가 호스트 이름처럼 보이는지(마지막 점 뒤가 흔한 최상위 도메인) 본다.
+func hostLike(p string) bool {
+	return hostTLDs[strings.ToLower(p[strings.LastIndexByte(p, '.')+1:])]
 }
 
 // isCommitName은 h가 숫자와 a~f 글자를 모두 가진 7~40자 소문자 16진수인지 본다.
@@ -203,6 +222,9 @@ func CheckCitations(ctx context.Context, in CitationInput) CitationResult {
 	if exists == nil {
 		exists = worktree.CommitExists
 	}
+	// 커밋 조회는 인용마다 git을 실행하므로 전체 기한을 둔다. 넘기면 남은 커밋 인용은 확인 못 함이다.
+	ctx, cancel := context.WithTimeout(ctx, citationCommitDeadline)
+	defer cancel()
 	changed := map[string]bool{}
 	for _, c := range in.Changes {
 		changed[filepath.ToSlash(filepath.Clean(c.Path))] = true
@@ -215,7 +237,10 @@ func CheckCitations(ctx context.Context, in CitationInput) CitationResult {
 		}
 		var st citeState
 		if c.Commit != "" {
-			ok, err := exists(ctx, in.Dir, c.Commit)
+			ok, err := false, ctx.Err()
+			if err == nil {
+				ok, err = exists(ctx, in.Dir, c.Commit)
+			}
 			switch {
 			case err != nil:
 				st = citeUnverified
@@ -277,6 +302,10 @@ func checkCitedFile(dir string, c Citation, changed map[string]bool, changesKnow
 			return citeUnverified
 		}
 	}
+	// 줄 번호 형식은 지운 파일 예외보다 먼저 본다(지운 파일의 `a.go:0`도 잘못된 인용).
+	if c.HasLine && (c.Line < 1 || c.EndLine < c.Line) {
+		return citeMissing
+	}
 	cur := dir
 	parts := strings.Split(p, "/")
 	var leaf os.FileInfo
@@ -305,9 +334,6 @@ func checkCitedFile(dir string, c Citation, changed map[string]bool, changesKnow
 	}
 	if !c.HasLine {
 		return citeOK
-	}
-	if c.Line < 1 || c.EndLine < c.Line {
-		return citeMissing
 	}
 	n, err := countLines(cur, leaf)
 	if err != nil {

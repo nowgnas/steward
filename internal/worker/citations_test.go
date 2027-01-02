@@ -340,3 +340,52 @@ func TestCountLinesSwapped(t *testing.T) {
 		t.Fatalf("다른 파일로 바뀐 파일을 셈: n=%d", n)
 	}
 }
+
+// TestCitationsReview135는 재리뷰 지적을 본다: 호스트:포트는 파일 인용이 아니고, `=`·`**`·`|` 뒤 경로는 찾으며,
+// 지운 파일도 잘못된 줄 번호는 없음이고, 커밋 조회는 전체 기한을 넘기면 확인 못 함이다.
+func TestCitationsReview135(t *testing.T) {
+	for _, text := range []string{"api.example.com:443에 연결", "example.com:8080", "db.internal:5432", "svc.local:80"} {
+		if got := Citations(text); len(got) != 0 {
+			t.Errorf("%q: 호스트:포트를 인용으로 봄: %+v", text, got)
+		}
+	}
+	if got := Citations("config.local.json:3"); len(got) != 1 {
+		t.Errorf("점이 여러 개인 파일 인용을 놓침: %+v", got)
+	}
+	for _, text := range []string{"file=internal/worker/a.go", "**internal/worker/a.go**", "|internal/worker/a.go|", "> internal/worker/a.go"} {
+		got := Citations(text)
+		if len(got) != 1 || got[0].Path != "internal/worker/a.go" {
+			t.Errorf("%q: %+v", text, got)
+		}
+	}
+
+	dir := t.TempDir()
+	deleted := []worktree.FileChange{{Path: "gone.go"}}
+	for _, text := range []string{"gone.go:0", "gone.go:5-3"} {
+		r := CheckCitations(context.Background(), CitationInput{Dir: dir, Text: text, Changes: deleted, ChangesKnown: true})
+		if r.Missing != 1 {
+			t.Errorf("%q: 지운 파일의 잘못된 줄 번호가 통과: %+v", text, r)
+		}
+	}
+	if r := CheckCitations(context.Background(), CitationInput{Dir: dir, Text: "gone.go:3", Changes: deleted, ChangesKnown: true}); r.Missing != 0 || r.Unverified != 0 {
+		t.Errorf("지운 파일 인용: %+v", r)
+	}
+
+	old := citationCommitDeadline
+	citationCommitDeadline = 50 * time.Millisecond
+	t.Cleanup(func() { citationCommitDeadline = old })
+	calls := 0
+	slow := func(ctx context.Context, _, _ string) (bool, error) {
+		calls++
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	start := time.Now()
+	r := CheckCitations(context.Background(), CitationInput{Dir: dir, Text: "커밋 abc1234 def5678 0a1b2c3", CommitExists: slow})
+	if r.Checked != 3 || r.Unverified != 3 || calls != 1 {
+		t.Errorf("기한 넘긴 커밋 조회: %+v calls=%d", r, calls)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("전체 기한이 지켜지지 않음: %v", d)
+	}
+}
